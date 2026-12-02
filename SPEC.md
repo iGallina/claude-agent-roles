@@ -1,8 +1,8 @@
 # rolekit Specification
 
-Summary: This document specifies `rolekit`, a replicable, code-controlled multi-agent coordination kit and Owner Desk. Code decides routing, door classification, spawns, leases, lifecycle transitions, permissions, liveness states, and alarms over one local SQLite store. A model writes task content and calls address-free verbs.
+Summary: `rolekit` is one Rust CLI over one local SQLite store that coordinates AI agent sessions by code. This document holds every shared name, every numbered requirement, the door table and the Owner Desk. The six plan files in `plans/` name one test for each requirement.
 
-**`rolekit` is one Rust CLI binary that acts as the single door over one local SQLite store.** A role is a state file plus a queue, and a session is only a temporary visit to that role. Two tools share this specification, envelope, and store: the core coordination kit (components C1 through C14) and the Owner Desk (`rolekit desk`, built last in Phase 5).
+**Code decides routing, doors, spawns, leases, lifecycle, liveness and what reaches the owner. A model writes task content and calls verbs that carry no receiver.** Two tools share this specification and this store. The kit is Sections 3 to 11 and 13. The Owner Desk is Section 12, and it is built last.
 
 ## Field names
 
@@ -11,9 +11,10 @@ This table is the single source for every name that code shares. A builder MUST 
 | Group | Name | Values and rule |
 |---|---|---|
 | Home | `ROLEKIT_HOME` | Environment variable that holds the store and payload files. When it is unset, every command exits non-zero. |
-| Exit codes | `0`, `2`, `1` | `0` = accepted. `2` = refused by a rule (the refusal names the rule and the valid command). `1` = any other error. |
+| Caller | `ROLEKIT_SESSION` | Environment variable that the adapter sets to the session id at `spawn`. Code resolves the caller lease from it. A call without it is an operator call. |
+| Exit codes | `0`, `2`, `1` | `0` = accepted. `2` = refused by a requirement (the refusal prints the requirement ID and the valid command). `1` = any other error. |
 | Time | `*_at`, `*_until` | UTC, RFC 3339 text (`2026-01-31T12:00:00Z`), stamped by the CLI clock. `tick --now <time>` injects the clock. |
-| Role key | `role_key` | Column and field name for a role key (grammar: Section 3). Examples: `cos`, `pm+checkout`. |
+| Role key | `role_key` | Column and field name for a role key (grammar: Section 3). Examples: `cos`, `am+client-a`, `pm+checkout`, `worker+fix-race`. |
 | Lease | `role_key`, `generation`, `state`, `holder_session_id`, `spawned_by_role`, `reply_to_role`, `scope` | `state` is one of `vacant`, `active`, `rotating`, `retired`. `generation` is an integer that grows by 1 on each bind. `holder_session_id` exists only in `leases`. |
 | Envelope | `id`, `idempotency_key`, `kind`, `from_role`, `to_role`, `reply_to_role`, `spawned_by_role`, `scope`, `generation`, `origin`, `door`, `decided`, `status`, `payload_path`, `due_at`, `created_at` | One row of `messages`. `generation` is the lease generation of the sender. `door` and `decided` are null on a row that is not an `ask`. |
 | Envelope `kind` | `report`, `ask`, `answer`, `escalate`, `delegate`, `stopped-no-report`, `alarm` | Closed set. |
@@ -25,51 +26,78 @@ This table is the single source for every name that code shares. A builder MUST 
 | Door | `door` | `two-way` or `one-way`. Lowercase, with a hyphen. No other value. |
 | Ask response | `PROCEED`, `WAIT <key>` | First line of `ask` stdout. `<key>` is `ASK-<id>`, where `<id>` is the envelope `id` of the `ask` row. |
 | Decided | `decided{rule, undo, override_until}` | Written by code on a `two-way` ask. `rule` = id of the door-table row that decided. `undo` = the undo command of the recommended option. `override_until` = `created_at` + 24 hours by default. |
-| Effector ids, `two-way` | `read`, `spawn-researcher`, `spawn-worker`, `worktree-write`, `push-unprotected`, `draft-pr`, `sandbox-test`, `internal-choice`, `job-pause`, `archive-ephemeral`, `docs-write`, `report` | Rows of the door table (Section 7.3). Each is `two-way` only inside its sandbox. |
+| Effector ids, `two-way` | `read`, `spawn-researcher`, `spawn-worker`, `worktree-write`, `push-unprotected`, `draft-pr`, `sandbox-test`, `internal-choice`, `job-pause`, `archive-ephemeral`, `docs-write`, `report` | Rows of the door table (Section 7.2). Each is `two-way` only inside its sandbox. |
 | Effector ids, `one-way` | `outward-send`, `protected-merge`, `deploy`, `destructive-delete`, `spend`, `credentials`, `client-write`, `scope-cross`, `strategy-change`, `owner-fact`, `unknown` | `unknown` is the result for any effector that the table does not list. |
 | Door counter | `false_one_way` | Count of `unknown` results that the operator later marked reversible. |
 | Monitor state | `ok`, `late`, `failing`, `needs-hands` | Column `monitors.state`. |
-| Beat kind | `ok`, `fail`, `needs-hands` | Column `monitors.last_beat_kind`. Flags: `--ok --count <N> --proof <p>`, `--fail --reason <r>`, `--needs-hands --runbook <step>`. |
+| Beat kind | `ok`, `fail`, `needs-hands` | Column `monitors.last_beat_kind`. Flags: `--ok --count <N> --proof <p>` (add `--canary` for a canary read), `--fail --reason <r>`, `--needs-hands --runbook <step>`. |
 | Monitor columns | `name`, `scope`, `interval_secs`, `late_after`, `state`, `last_ok_at`, `last_beat_at`, `last_beat_kind`, `last_count`, `last_proof`, `episode_id`, `repeat_count`, `runbook_step`, `canary_required`, `updated_at` | Table `monitors`. |
 | Event kind | `beat_ok`, `beat_fail`, `needs_hands`, `alarm_raised`, `alarm_suppressed`, `recovered`, `refused` | Column `events.kind`. Later phases add kinds. They never rename these. |
 | Monitor output | `ALARM <name> <state>`, `RECOVERED <name> <proof>` | One line of `tick` or `beat` stdout for each episode start and each episode end. |
 | Session labels | `role`, `spawned_by_role`, `scope` | The adapter attaches all three at `spawn`. |
-| Capability level | `enforced`, `detected`, `open` | One level for each verb: `spawn`, `send`, `report`, `rotate`, `archive`, `gate`. |
+| Capability level | `enforced`, `detected`, `open` | One level for each verb: `spawn`, `send`, `report`, `rotate`, `archive`, `gate`. `enforced` = a harness hook denies a call that does not pass through `rolekit`. `detected` = `tick` finds the effect in one tick and raises one alarm. `open` = neither. |
 | Tables | `roster`, `leases`, `messages`, `monitors`, `pools`, `events`, `desk_items` | One SQLite file under `ROLEKIT_HOME`. Each row of each table except `roster` has a non-empty `scope`. |
+| Desk item | `key`, `scope`, `project`, `kind`, `state`, `title`, `description`, `options`, `door`, `priority`, `due_at`, `latest_safe_answer_at`, `assignee`, `reporter`, `labels`, `notes`, `est_minutes`, `links`, `dedupe_key`, `origin_order_id`, `filter_evidence`, `created_at`, `updated_at` | One row of `desk_items` (Phase 5, Section 12.6). `kind` is `decision` or `hands`. `filter_evidence` is `hands` or `owner-only`. |
+| Desk item `state` | `admitted`, `advisor_review`, `owner_queue`, `decided`, `awaiting_receipt`, `closed`, `withdrawn`, `superseded`, `expired` | Closed set. |
+| Desk counters | `reached_owner_7d`, `closed_by_owner_7d`, `defects`, `misses`, `hops_per_ask`, `two_way_reached_owner` | Printed by `rolekit status`. |
 
 ## 1. Conventions
 
-The key words `MUST`, `MUST NOT`, `SHOULD`, `SHOULD NOT`, and `MAY` in this document follow RFC 2119 and RFC 8174.
+The key words `MUST`, `MUST NOT`, `SHOULD`, `SHOULD NOT` and `MAY` follow RFC 2119 and RFC 8174.
+
+**Requirements.** Each requirement has one ID, one tag and one phase. The tag `CODE` means that code decides and a test proves it. The tag `MODEL` means that a model chooses inside a closed set that code checks. Each ID has one named test in the plan file of its phase (`plans/phase-<Ph>-*.md`, section "Requirement tests"). A requirement without a named test is a defect of this document.
+
+**Terms.** Each concept has one term. This document uses no synonym for a term in this table.
 
 | Term | Meaning |
 |---|---|
-| `rolekit` | Single Rust CLI binary that enforces this specification. |
-| Role | Durable responsibility defined in the roster, identified by a `role-key`. |
-| Session | One live execution instance of a model harness, identified by an adapter `session_id`. |
-| Holder | Single session that currently owns a role's active lease. |
-| Operator | Human owner or an operator script acting under an operator identity. |
-| Adapter | Module implementing the six-call runner interface for a concrete harness or test fake. |
-| Door | Code-computed reversibility class (`two-way` or `one-way`) derived from a closed effector table. |
-| Owner Desk | Single controlled path (`rolekit desk`) for items that require the human owner. |
+| Owner | The human that the roles work for. |
+| Operator | The owner, or a script that runs with no `ROLEKIT_SESSION`. |
+| Role | A durable responsibility that the roster defines. A role is a state file plus a queue. |
+| Role key | The address of a role. Grammar in Section 3. |
+| Session | One live run of a model in a harness. A session is a temporary visit to a role. |
+| Lease | The store row that binds one role key to one session. |
+| Holder | The session that has the `active` lease of a role. |
+| Generation | The integer on a lease that grows by 1 on each bind. |
+| Envelope | One row of `messages` with the fields in the Field names table. |
+| Origin | The immutable record `origin{who, at, verbatim, source}` of a text that a principal wrote. |
+| Effector | A tool that changes something outside the sandbox of the session. The door table lists each effector. |
+| Door | The class that code computes for an effector: `two-way` or `one-way`. The term has no other meaning in this document. |
+| Sandbox | A place where an undo exists by construction: a worktree or non-protected branch, a draft, staging, a soft delete, a paused schedule. |
+| Desk item | One decision or one hands step that the Owner Desk holds for the owner. |
+| Waiter | A role that an open `ask` or an open desk item blocks. |
+| Episode | One continuous failure of one monitor, from its first alarm to its recovery. |
+| Scope | The label that separates the data of one client or area from the data of another. |
+| Adapter | The module that connects `rolekit` to one harness through the six runner calls. |
 
-## 2. Normative Rules (R1–R8)
+## 2. Rules R1 to R8
 
-Every component of `rolekit` enforces these eight numbered rules.
+These eight rules are the summary. The requirement groups carry the normative text.
 
-| # | Tag | Normative requirement |
+| # | Rule | Requirement groups |
 |---|---|---|
-| R1 | `CODE` | Every address MUST be a `role-key`. A `session_id` as target MUST fail to parse. Session verbs (`report`, `ask`, `answer`, `escalate`) carry no receiver argument. Code routes by `spawned_by_role` and `reply_to_role`. |
-| R2 | `CODE` | Door classifier: `ask` options MUST name an effect from the closed action-kind table. Code computes the door from the effectors. Two-way returns `PROCEED` immediately in the same turn, writes `decided{rule, undo, override_until}`, and adds one line to "Decided without you". One-way returns `WAIT <key>`, records resumable state so the asker takes other work, and NEVER auto-applies. Unknown effector defaults to one-way and increments the miss counter. Pure-judgment topic labeling uses bounded `MODEL` input that MAY raise a door to one-way and MUST NEVER lower it. |
-| R3 | `CODE` | Reversible by construction: two-way actions MUST run only inside a sandbox that provides an undo (worktree or branch, draft, staging, soft delete, paused schedule). Missing sandbox forces the door to one-way. |
-| R4 | `CODE` | Origin verbatim: code MUST copy an immutable `origin{who, at, verbatim, source}` record into every child brief and message. An owner approval travels as its `origin` row so the executing session checks it directly instead of refusing a relay. |
-| R5 | `CODE` | Silence is a failure: every reader and scheduled job MUST call `rolekit beat`. The monitor emits one alarm per failure episode, routes repeats to a counter, and wakes zero models. |
-| R6 | `CODE` | Lifecycle by code only: only `rolekit tick` and the operator MAY rotate or archive a lease. Rotation cold-starts from the ledger and role state file. The closer MUST NEVER archive a live lease holder. Active children MUST be listed before archiving a parent. |
-| R7 | `CODE` | One door per verb: spawn admission MUST check `may_spawn` (which also enforces the depth limit), scope/pool compatibility, provider-model option map, pool open state, unattended permission preset, and work-in-progress (WIP) limit. |
-| R8 | `CODE` | Single source of truth: every rule MUST exist once as data with a test. Prose is generated from data. Each new mechanism MUST name the legacy mechanism it retires in the same change. |
+| R1 | Every address is a role key. A session verb carries no receiver. | `KEY`, `VRB` |
+| R2 | Code computes the door from the effector. `two-way` proceeds now. `one-way` waits. | `DOOR` |
+| R3 | A `two-way` effect is reversible by construction, inside a sandbox. | `DOOR-3` |
+| R4 | The origin travels verbatim to every child and to the session that executes. | `ORG` |
+| R5 | Silence is a failure. One alarm for each episode. | `MON` |
+| R6 | Only `tick` and the operator rotate or archive. | `LSE`, `LIF` |
+| R7 | Each verb has one admission path with fixed checks. | `SPN`, `GRD` |
+| R8 | A rule exists once as data with a test. A new mechanism names the mechanism that it retires. | `DOOR-9`, `REL-5`, each plan file |
 
-## 3. Role-Key Grammar
+General requirements:
 
-Every address in commands, store rows, adapter labels, and briefs MUST be a `role-key` (R1). A `session_id` MUST NOT parse as a `role-key`.
+| ID | Tag | Ph | Requirement |
+|---|---|---|---|
+| GEN-1 | CODE | 1 | When `ROLEKIT_HOME` is unset, every command MUST exit non-zero and MUST write no file. |
+| GEN-2 | CODE | 1 | A test or a drill MUST run only on a `ROLEKIT_HOME` that `rolekit init --sandbox` made, and only with the `fake` adapter. |
+| GEN-3 | CODE | 1 | A command MUST exit `0` when accepted, `2` when a rule refuses it, and `1` on any other error. A refusal MUST print the requirement ID and the valid command. |
+| GEN-4 | CODE | 1 | The binary MUST embed its git SHA. `rolekit version` MUST print it. |
+| GEN-5 | CODE | 1 | The CLI clock MUST stamp every time field. `tick --now <time>` MUST replace the clock for that call. |
+| GEN-6 | CODE | 2 | Code MUST resolve the caller lease from `ROLEKIT_SESSION`. A call without `ROLEKIT_SESSION` is an operator call. |
+| GEN-7 | CODE | 2 | The same policy, store state, caller, command and observations MUST give the same decision. Payload text MUST NOT change a receiver, a door or a transition. |
+
+## 3. Role key
 
 ```abnf
 role-key  = role-type *( "+" segment )
@@ -79,443 +107,392 @@ label     = alnum *( alnum / "-" )
 alnum     = %x61-7A / %x30-39 ; lowercase ASCII a-z, digits 0-9
 ```
 
-Normative parser rules:
+| ID | Tag | Ph | Requirement |
+|---|---|---|---|
+| KEY-1 | CODE | 1 | A `label` MUST start and end with `alnum`, MUST NOT contain `--`, and MUST be 1 to 32 bytes long. |
+| KEY-2 | CODE | 1 | A role key MUST be at most 128 bytes long. |
+| KEY-3 | CODE | 1 | The parser MUST refuse a UUID-shaped string, an uppercase letter, whitespace, a colon, a slash and an underscore. |
+| KEY-4 | CODE | 2 | `role-type` MUST be a role type that the loaded roster declares. |
+| KEY-5 | CODE | 2 | Each address in a command, a store row, a session label and a brief MUST be a role key. |
 
-1. A `label` MUST start and end with `alnum`, MUST NOT contain consecutive hyphens (`--`), and MUST be 1 to 32 bytes long.
-2. A `role-key` MUST be at most 128 bytes long and MUST contain only lowercase ASCII letters, digits, hyphens, and `+`.
-3. The parser MUST reject any string matching standard UUID form (`<8hex>-<4hex>-<4hex>-<4hex>-<12hex>`), uppercase letters, whitespace, colons, slashes, or underscores.
-4. `role-type` MUST match a role type declared in the loaded roster (for example `cos`, `am`, `pm`, `pa`, `worker`, `researcher`).
-5. Valid examples: `cos`, `am+client-a`, `pm+checkout`, `worker+fix-race`, `researcher+auth`.
-6. `rolekit` MUST resolve a `session_id` from `leases` only at adapter call time and MUST store `session_id` nowhere else.
+## 4. Store and scope
 
-## 4. Store and Scope Model
-
-`rolekit` MUST use one local SQLite database per machine under `$ROLEKIT_HOME`.
-
-| Table | Purpose |
-|---|---|
-| `roster` | Role definitions, `may_spawn` edges, pool rules, door-table overrides, and lifecycle thresholds loaded from git-tracked config or presets. |
-| `leases` | Role-to-holder bindings with unique active `role_key` and monotonic `generation`. |
-| `messages` | Ledger rows for deliveries, receipts, outcomes, `origin` records, `decided` records, and outward send states. |
-| `monitors` | Registered liveness checks, deadlines, current state, episode id, and repeat counters. |
-| `pools` | Provider and account capacity state, open/closed timestamps, and scope allowances. |
-| `events` | Append-only audit log written by the door for every state transition, refusal, and policy change. |
-| `desk_items` | Phase 5 Owner Desk tickets, dedupe keys, filter evidence, and advisor shadow records. |
-
-Scope rules:
-
-1. Every operational row in `leases`, `messages`, `monitors`, `pools`, `events`, and `desk_items` MUST carry a non-empty `scope` column.
-2. The door MUST check `scope` compatibility before every spawn and every message delivery.
-3. Message payloads MUST remain in files referenced by `payload_path`. SQLite rows MUST NOT hold client text inline.
-4. When `$ROLEKIT_HOME` is unset, test and drill invocations MUST exit non-zero (P9).
-
-## 5. Message Envelope and Verbs
-
-### 5.1 Envelope Fields
-
-| Field | Type | Normative rule |
+| Table | Phase | Purpose |
 |---|---|---|
-| `id` | integer | Monotonic ledger identifier stamped by the store. |
-| `idempotency_key` | string | Required, unique per logical message. A duplicate enqueue MUST return the existing row and MUST NOT trigger a second delivery. |
-| `kind` | enum | One of `report`, `ask`, `answer`, `escalate`, `delegate`, `stopped-no-report`, `alarm`. |
-| `from_role` | `role-key` | Stamped by code from the caller's active lease. |
-| `to_role` | `role-key` | Computed by code from routing rules. Never read from session arguments. |
-| `reply_to_role` | `role-key` | Target `role-key` for replies, inherited from spawn metadata or roster hierarchy. |
-| `spawned_by_role` | `role-key` | `role-key` of the spawner, recorded at spawn time and attached as an adapter label. |
-| `scope` | string | Security scope checked at spawn and delivery. |
-| `generation` | integer | Lease `generation` of the sender or acknowledging holder. |
-| `origin` | object | Immutable `origin{who, at, verbatim, source}` record copied by code (Section 6). |
-| `decided` | object or null | Door-classifier output `decided{rule, undo, override_until}` for two-way `ask` rows (Section 7). |
-| `status` | enum | Current state in the message state machine (Section 9). |
-| `payload_path` | string or null | File path to message content, or null for payload-free alarms. |
-| `due_at` | timestamp or null | Optional UTC deadline for `ask` and `escalate` rows. |
-| `created_at` | timestamp | UTC timestamp stamped by the CLI clock. |
+| `monitors` | 1 | One row for each monitored source: deadline, state, episode, repeat counter. |
+| `events` | 1 | Append-only audit log. |
+| `roster` | 2 | Role types, `may_spawn` edges, thresholds, caps and the door table, loaded from a git-tracked file or a preset. |
+| `leases` | 2 | One row for each role key: holder, generation, state. |
+| `messages` | 2 | Envelopes: deliveries, receipts, outcomes, origin and decided records, outward sends. |
+| `pools` | 4 | Provider and account capacity: allowed scopes, `closed_until`, work-in-progress limit. |
+| `desk_items` | 5 | Desk items, dedupe keys, filter evidence, advisor records. |
 
-### 5.2 Session Verbs vs. Operator Verbs
+| ID | Tag | Ph | Requirement |
+|---|---|---|---|
+| STO-1 | CODE | 1 | `rolekit` MUST keep one SQLite file in WAL mode under `ROLEKIT_HOME`. |
+| STO-2 | CODE | 1 | Each row of each table except `roster` MUST have a non-empty `scope`. |
+| STO-3 | CODE | 1 | Code MUST write one `events` row for each state transition, each refusal and each policy change. No command MAY change or delete an `events` row. |
+| STO-4 | CODE | 2 | Message content MUST stay in the file at `payload_path`. A store row MUST NOT hold payload text. |
+| STO-5 | CODE | 2 | A session id MUST exist only in `leases.holder_session_id`. Code MUST read it only when it calls the adapter. |
 
-Agent sessions MUST call address-free verbs only (R1). A session MUST NOT name a receiver.
+## 5. Verbs
 
-| Verb | Caller | Receiver computed by code |
+A session calls verbs that carry no receiver. Code computes `to_role`.
+
+| Verb | Caller | `to_role` that code computes |
 |---|---|---|
-| `rolekit report --status <STATE> [--payload <PATH>]` | Session | `reply_to_role` of the caller's spawn. |
-| `rolekit ask --options <JSON_PATH> [--due <DURATION>]` | Session | Evaluated by the door classifier (Section 7). One-way routes to `reply_to_role` or owner desk. |
-| `rolekit answer --id <MSG_ID> --payload <PATH>` | Session | `from_role` of `<MSG_ID>`. |
-| `rolekit escalate --payload <PATH>` | Session | One level up in the roster hierarchy. |
-| `rolekit delegate --role <ROLE_KEY> --payload <PATH>` | Session | `<ROLE_KEY>`, checked against `may_spawn` and R7. |
-| `rolekit pending` | Session | Reads unacknowledged rows addressed to caller's `role_key`. |
-| `rolekit ack --id <MSG_ID>` | Session | Acknowledges `<MSG_ID>` if caller matches active `generation`. |
-| `rolekit send --to-role <ROLE_KEY> --payload <PATH>` | Operator only | `<ROLE_KEY>`. Refused for agent session identities. |
+| `rolekit report --status <STATE> [--payload <PATH>]` | Session | `reply_to_role` of the caller lease. |
+| `rolekit ask --options <JSON_PATH> [--due <DURATION>]` | Session | None for `two-way`. `reply_to_role` for `one-way` (Section 7). |
+| `rolekit answer --id <ID> --payload <PATH>` | Session | `from_role` of row `<ID>`. |
+| `rolekit escalate --payload <PATH>` | Session | The parent of `reply_to_role` in the roster. |
+| `rolekit delegate --role <ROLE_KEY> --payload <PATH>` | Session | `<ROLE_KEY>`, after spawn admission (Section 11). |
+| `rolekit pending` | Session | Lists rows for the caller role key that are not `acked`. |
+| `rolekit ack --id <ID>` | Session | Records the receipt of row `<ID>`. |
+| `rolekit send --to-role <ROLE_KEY> --payload <PATH>` | Operator | `<ROLE_KEY>`. |
+
+| ID | Tag | Ph | Requirement |
+|---|---|---|---|
+| VRB-1 | CODE | 2 | Code MUST compute `to_role` as the table above shows. A session verb MUST accept no receiver argument, except the child role key of `delegate`. |
+| VRB-2 | CODE | 2 | Code MUST stamp `id`, `from_role`, `generation`, `scope` and `created_at`. Code MUST NOT read them from an argument. |
+| VRB-3 | CODE | 2 | A session id as a target MUST exit `2` and MUST store no row. |
+| VRB-4 | CODE | 2 | `send --to-role` with `ROLEKIT_SESSION` set MUST exit `2`. |
+| VRB-5 | CODE | 2 | A second enqueue with the same `idempotency_key` MUST return the first row and MUST cause no second delivery. |
+| VRB-6 | CODE | 2 | `rolekit status` MUST print `hops_per_ask` and `two_way_reached_owner`. |
 
 ## 6. Origin
 
-Every human instruction and owner approval MUST preserve its original wording verbatim across every hop (R4).
-
-### 6.1 Origin Record
-
-| Field | Type | Normative rule |
-|---|---|---|
-| `who` | string | Principal identity that issued the original order or approval (for example `owner` or a verified operator identity). |
-| `at` | timestamp | UTC timestamp when the principal issued the text. |
-| `verbatim` | string | Exact, unedited text issued by `who`, preserving original language and phrasing. |
-| `source` | string | Stable provenance reference (for example channel message id, desk key, or CLI command log id). |
-
-### 6.2 Propagation and Approval Rules
-
-1. Code MUST treat `origin` as immutable after creation. No verb MAY edit, translate, or summarize the `origin` fields in place.
-2. When a role delegates or spawns a child, `rolekit` MUST copy `origin{who, at, verbatim, source}` verbatim into the child brief metadata and every descendant message envelope.
-3. A model MAY attach a summary or task plan beside `origin`, and MUST NEVER replace `origin` with prose written in the owner's voice.
-4. When the owner approves a one-way gate, `rolekit` stores the approval as an `origin` row bound to the exact action payload hash and source revision.
-5. The executing session reads the `origin` row directly from its own ledger row (hop count at most 2 from owner approval to executing worker). The worker verifies the `origin` record instead of refusing a relayed approval.
-
-## 7. Door Classifier
-
-General reversibility of arbitrary actions is undecidable, so `rolekit` never asks code to prove world reversibility. Code classifies a finite set of effectors, enforces reversibility by construction through sandboxes (R3), and bounds pure-judgment topics with a closed registry (R2).
-
-### 7.1 Classification Rules
-
-1. Every `ask` option MUST use structured data: `{label, effect, undo}`, plus one `recommended` option index. `effect` MUST be a command or action kind from the closed door table, never free prose.
-2. Code computes the `door` (`two-way` or `one-way`) from the effectors invoked by the recommended option via `rolekit check <verb> <args>`.
-3. Reversibility by construction (R3): a two-way action MUST run only inside a sandbox that provides an undo (worktree or non-protected branch, draft, staging environment, soft delete or trash, paused schedule). If the required sandbox is absent, code MUST classify the door as `one-way`.
-4. Fail closed: any unknown effector MUST classify as `one-way`. Code MUST increment a `false_one_way` counter when the operator later classifies it as reversible so the closed table grows from measured misses.
-5. Monotonicity: a model MAY raise a door from `two-way` to `one-way` and MUST NEVER lower a `one-way` door to `two-way`.
-6. Pure-judgment questions (no effector: strategy, client relations, taste, owner-only facts) use a bounded `MODEL` label drawn from the closed registry. The default routes with `WAIT` to the owner role (Project Manager or Account Manager), not the human owner. Only registry topics reach the Owner Desk.
-
-### 7.2 Outcomes (`PROCEED` vs. `WAIT`)
-
-| Computed door | CLI response | Normative behavior |
-|---|---|---|
-| `two-way` | `PROCEED` | Returned immediately. Asker executes the recommended option in the same turn with zero wait. Code records `decided{rule, undo, override_until}` (default `override_until` = 24 hours) and writes one line to "Decided without you". The `override_until` window bounds how long the undo stays offered. |
-| `one-way` | `WAIT <key>` | Returned with a tracking key. Asker records resumable state and switches to other work. The item enters the owner lane and MUST NEVER auto-apply past due. |
-
-No live answerer rule: if a `WAIT` row sees no state change after timeout `T` (default 15 minutes during working hours), `rolekit tick` escalates the row to the next role key in the hierarchy and emits one alarm on a one-way `ask` (R5).
-
-### 7.3 Closed Action-Kind Table
-
-This table lives as versioned data with one test per row (R8).
-
-| Action kind | Door | Required sandbox / condition |
-|---|---|---|
-| Read-only query or file inspection | `two-way` | Inside allowed `scope` |
-| Spawn a Researcher inside scope and open pool | `two-way` | Read-only preset, valid `may_spawn` |
-| Spawn a Task Worker inside an approved task | `two-way` | Dedicated worktree, valid `may_spawn` and WIP limit |
-| Edit, commit, or create a branch in own worktree | `two-way` | Isolated worktree, non-protected branch |
-| Push a non-protected branch or open a draft PR | `two-way` | Non-protected branch, draft state |
-| Run tests in a sandbox home | `two-way` | `$ROLEKIT_HOME` sandbox and fake runner (P9) |
-| Choose between internal designs inside approved scope | `two-way` | Within allowed model map and task scope |
-| Pause, retry, or resume own scheduled job | `two-way` | Reversible schedule state, no deletion |
-| Archive a finished non-role ephemeral session | `two-way` | Through lifecycle door after report accepted |
-| Update docs, plans, or state files in own repo | `two-way` | Non-protected branch in worktree |
-| Address-free `report` to parent role | `two-way` | Active holder lease |
-| Outward send to a person or shared external system | `one-way` | Always waits for owner approval of exact text |
-| Merge or push to a protected branch | `one-way` | Always waits for owner or gate rule |
-| Deploy, production data write, or schema migration | `one-way` | Always waits |
-| Destructive deletion without backup (`rm` outside worktree, force push, `branch -D`, drop) | `one-way` | Always waits |
-| Spend, paid usage increase, or new subscription | `one-way` | Always waits |
-| Credentials, keychain, hooks, allow-lists, system daemons, `sudo` | `one-way` | Always waits |
-| Write to a client host or client system, or cross a scope/pool boundary | `one-way` | Always waits (scope crossing denied at door) |
-| Strategy registry change (priorities, start/stop project, pricing, roster, authority table) | `one-way` | Always waits |
-| Owner-only fact or taste judgment | `one-way` | Always waits (requires proof lookup was tried) |
-| Unknown or unmapped effector | `one-way` | Fail closed, increment miss counter |
-
-### 7.4 Layer 2: Harness Permission Presets
-
-A ledger rule alone does not prevent interactive harness permission prompts. Role permission presets MUST be generated from the same closed door table (R7, R8) so two-way commands inside a role's sandbox run without prompting. Any permission prompt still open past `N` minutes MUST produce one `BLOCKED` row to the caller's `reply_to_role` carrying the exact command call.
-
-## 8. Lease State Machine
-
-At most one `active` lease MAY exist per `role_key`. Every bind or rotation MUST increment `generation` by 1 under a store write lock.
-
-| State | Meaning |
-|---|---|
-| `vacant` | No live holder holds the role. Queue items wait in storage. |
-| `active` | One live session holds the role at `generation = G`. |
-| `rotating` | Replacement is in progress under lock. |
-| `retired` | Previous holder ended. Any call with its `generation` is stale. |
-
-### 8.1 Transitions
-
-| From | Trigger | To | Normative behavior |
+| ID | Tag | Ph | Requirement |
 |---|---|---|---|
-| `vacant` | `bind` (spawn or assign) | `active` | Increment `generation`. Store `holder_session_id`, `spawned_by_role`, `reply_to_role`, and `scope`. |
-| `active` | `tick` or operator `rotate` | `rotating` then `active` | Acquire write lock so concurrent rotations produce exactly one holder. Cold start is the only path. A healthy old holder MAY attach one bounded note, and rotation MUST NOT wait for it. Retire old holder with zero required calls to it. Bind new holder with `generation + 1`. |
-| `active` | `tick` or operator `archive` | `retired` | List active child leases before archiving. Call adapter `archive`. Record `events` row. |
-| `active` | `tick` detects missing session or out-of-band archive | `vacant` | Raise one alarm within that tick. For perennial roles, lifecycle MAY spawn a cold-start replacement. |
+| ORG-1 | CODE | 2 | Code MUST refuse each change to an origin after its creation. No session verb MAY accept an origin field as an argument. |
+| ORG-2 | CODE | 2 | On `delegate` and on spawn, code MUST copy the origin of the parent row into the child brief and into each envelope that descends from it. |
+| ORG-3 | CODE | 2 | Code MUST store an owner approval of a `one-way` ask as an origin bound to the hash of the exact payload and to the source revision. |
+| ORG-4 | CODE | 2 | Code MUST deliver the approval origin to the row of the session that executes, in at most 2 hops from the owner. |
+| ORG-5 | CODE | 2 | `rolekit approval check --key <ASK-id>` MUST exit `0` only when an approval origin with the same payload hash exists. The session that executes calls it and needs no second approval. |
+| ORG-6 | MODEL | 2 | A model MAY write a summary or a plan beside the origin. Code MUST keep that text in the payload, apart from `origin.verbatim`. |
 
-### 8.2 Lease Invariants
+## 7. Door classifier
 
-1. Any `ack`, `report`, or mutating call with `generation < current_generation` or from a `retired` holder MUST fail with a non-zero exit code (P3).
-2. `rolekit rotate` and `rolekit archive` called under a session identity MUST exit non-zero (R6). Only `rolekit tick` and the operator MAY rotate or archive.
-3. The lifecycle closer MUST NEVER archive a session that holds an `active` lease unless triggered by an explicit rotation or valid archive transition (R6).
-4. Pending messages addressed to a role during rotation MUST deliver to the new holder (`generation + 1`) and MUST NOT wake the retired holder.
+No program decides whether an arbitrary action is reversible. Code therefore decides three narrower things. It decides which effector an option calls and whether the sandbox of that effector exists. It decides whether a judgment topic is in a closed registry.
 
-## 9. Message State Machine
+### 7.1 Requirements
 
-Delivery, receipt, and outcome MUST be recorded as three separate facts (P4).
+| ID | Tag | Ph | Requirement |
+|---|---|---|---|
+| DOOR-1 | CODE | 2 | Each `ask` option MUST be `{label, effect, undo}`, with one `recommended` index. An `effect` that is not an effector id MUST get the id `unknown`. |
+| DOOR-2 | CODE | 2 | Code MUST compute `door` from the effector of the recommended option and the door table. |
+| DOOR-3 | CODE | 2 | A `two-way` row MUST apply only when its sandbox exists. When the sandbox is absent, code MUST return `one-way`. |
+| DOOR-4 | CODE | 2 | On `two-way`, `ask` MUST print `PROCEED` in the same call, write `decided{rule, undo, override_until}`, and add one line to the list "Decided without you". |
+| DOOR-5 | CODE | 2 | On `one-way`, `ask` MUST print `WAIT <key>` and route the row to `reply_to_role`. Code MUST NOT apply a `one-way` option without an approval origin, also after `due_at`. |
+| DOOR-6 | CODE | 2 | The effector `unknown` MUST give `one-way`. Code MUST increment `false_one_way` when the operator marks that result reversible. |
+| DOOR-7 | MODEL | 2 | A model MAY raise a door to `one-way` with `ask --raise`. Code MUST refuse (`2`) each input that lowers a door. |
+| DOOR-8 | CODE | 2 | When a `WAIT` row has no state change for `T` (default 15 minutes), `tick` MUST route it to the parent of `to_role` and print one alarm. |
+| DOOR-9 | CODE | 2 | The door table MUST be data in the roster, with one test for each row. |
+| DOOR-10 | MODEL | 2 | For a question with no effector, a model MAY select one topic from the closed owner-topic registry. A topic outside the registry MUST exit `2`. With no topic, the row waits for `reply_to_role` and MUST NOT become a desk item. |
+| DOOR-11 | CODE | 2 | `rolekit decided` MUST list each `decided` row with its `undo` until `override_until`. |
+| DOOR-12 | MODEL | 2 | After `WAIT`, the asker SHOULD record a state from which it can continue, and SHOULD take other work. The `WAIT` output MUST print this instruction on its second line. |
+
+### 7.2 Door table
+
+| Effector id | Door | Effect | Sandbox or condition |
+|---|---|---|---|
+| `read` | `two-way` | Read-only query or file inspection | Inside the caller scope |
+| `spawn-researcher` | `two-way` | Spawn a Researcher | Read-only preset, open pool in scope, valid `may_spawn` |
+| `spawn-worker` | `two-way` | Spawn a Task Worker inside an approved task | Own worktree, valid `may_spawn`, below the work-in-progress limit |
+| `worktree-write` | `two-way` | Edit, commit or create a branch | Own worktree, non-protected branch |
+| `push-unprotected` | `two-way` | Push a non-protected branch | Non-protected branch |
+| `draft-pr` | `two-way` | Open a draft pull request | Draft state |
+| `sandbox-test` | `two-way` | Run tests | Sandbox `ROLEKIT_HOME` and `fake` adapter |
+| `internal-choice` | `two-way` | Select one of the internal designs inside the approved task | Inside the task scope and the model map |
+| `job-pause` | `two-way` | Pause, retry or resume an own scheduled job | No deletion |
+| `archive-ephemeral` | `two-way` | Archive a finished session that holds no standing role | Report accepted (`LIF-8`) |
+| `docs-write` | `two-way` | Change docs, plans or state files in the own repository | Own worktree, non-protected branch |
+| `report` | `two-way` | `report` to `reply_to_role` | Active lease |
+| `outward-send` | `one-way` | Send to a person or to a system that other persons read | Owner approves the exact text |
+| `protected-merge` | `one-way` | Merge or push to a protected branch | Owner or a gate rule approves |
+| `deploy` | `one-way` | Deploy, production data write, schema migration | Always waits |
+| `destructive-delete` | `one-way` | Delete with no backup: `rm` outside the worktree, force push, `branch -D`, drop | Always waits |
+| `spend` | `one-way` | Spend, more paid usage, new subscription | Always waits |
+| `credentials` | `one-way` | Credentials, keychain, hooks, allow-lists, system daemons, `sudo` | Always waits |
+| `client-write` | `one-way` | Write to a client host or a client system | Always waits |
+| `scope-cross` | `one-way` | Cross a scope or a pool boundary | Refused at admission |
+| `strategy-change` | `one-way` | Priorities, start or stop of a project, pricing, roster, authority table | Always waits |
+| `owner-fact` | `one-way` | A fact that only the owner has, or a taste judgment | Always waits, with proof that a lookup ran |
+| `unknown` | `one-way` | Each effector that this table does not list | Counted (`DOOR-6`) |
+
+## 8. Lease
+
+| From | Trigger | To | Behavior |
+|---|---|---|---|
+| `vacant` | `bind` | `active` | `generation` + 1. Store `holder_session_id`, `spawned_by_role`, `reply_to_role`, `scope`. |
+| `active` | `tick` or operator `rotate` | `rotating`, then `active` | Cold start under the write lock. The old lease becomes `retired`. The new lease has `generation` + 1. |
+| `active` | `tick` or operator `archive` | `retired` | List the active child leases. Call adapter `archive`. |
+| `active` | `tick` finds no session for the holder | `vacant` | One alarm in that `tick`. |
+
+| ID | Tag | Ph | Requirement |
+|---|---|---|---|
+| LSE-1 | CODE | 2 | At most one `active` lease MUST exist for each role key. |
+| LSE-2 | CODE | 2 | Each bind MUST increment `generation` by 1 under the store write lock. |
+| LSE-3 | CODE | 2 | A call that changes state with a stale generation, or from a `retired` lease, MUST exit `2`. |
+| LSE-4 | CODE | 2 | Rows for a role MUST go to the holder at delivery time. Code MUST send nothing to a `retired` session. |
+| LIF-1 | CODE | 3 | `rotate` and `archive` with `ROLEKIT_SESSION` set MUST exit `2`. Only `tick` and the operator rotate or archive. |
+| LIF-2 | CODE | 3 | Rotation MUST start the new holder from the ledger and the role state file, with zero calls to the old holder. |
+| LIF-3 | CODE | 3 | A healthy old holder MAY attach one bounded note. Rotation MUST NOT wait for it. |
+| LIF-4 | CODE | 3 | Concurrent rotations of one role key MUST leave exactly one `active` lease. |
+| LIF-5 | CODE | 3 | The closer MUST NOT archive a session that holds an `active` lease, except through a rotation or an `archive` transition. |
+| LIF-6 | CODE | 3 | `archive` MUST print each active child lease before it archives a parent. |
+| LIF-7 | CODE | 3 | When a holder session is absent or was archived outside `rolekit`, the next `tick` MUST set the lease `vacant` and print one alarm. |
+| LIF-8 | CODE | 3 | `tick` MUST rotate a holder that passes its context budget or cannot take a turn. `tick` MUST archive an ephemeral role only after the `done_when` command of its brief exits `0`. |
+
+## 9. Messages
+
+Delivery, receipt and outcome are three separate records.
 
 | Record | Internal message | Outward send |
 |---|---|---|
-| Delivery | Adapter `send` succeeded for active holder `generation`. | Channel send request submitted. |
-| Receipt | Live holder called `rolekit ack` with matching `generation`. | Channel probe read back permalink or message id. |
-| Outcome | Work accepted, question answered, or escalation closed. | Item closed with verified receipt link. |
+| Delivery | Adapter `send` succeeded for the holder. | The channel accepted the request. |
+| Receipt | The holder called `ack` with the current generation. | A probe read back the permalink or the message id. |
+| Outcome | Work accepted, question answered, or escalation closed. | Item closed with the receipt link. |
 
-### 9.1 Internal Messages
-
-| From | Trigger | To | Normative behavior |
+| From | Trigger | To | Behavior |
 |---|---|---|---|
-| (new) | Enqueue with `idempotency_key` | `queued` | Atomic insert. Duplicate `idempotency_key` returns existing row. |
-| `queued` | `deliver` with `active` lease | `delivered` | Resolve `holder_session_id` from `leases`, call adapter `send`, record delivery. Crash after enqueue and restart twice MUST yield one delivery. |
-| `queued` | `deliver` with no live holder | `queued` | Hold in target role's queue and emit one payload-free alarm. MUST NOT forward to another role. |
-| `delivered` | `ack` from active `generation` | `acked` | Record receipt. Stale `generation` MUST fail. |
-| `delivered` | `tick` passes `due_at` on `ask` | `delivered` | Raise one alarm per overdue episode. |
-| `acked` | Outcome recorded (done-when check or `answer`) | `closed` | Record outcome and close row. |
+| (new) | Enqueue | `queued` | Atomic insert. |
+| `queued` | `deliver`, `active` lease | `delivered` | Read `holder_session_id`, call adapter `send`, record the delivery. |
+| `queued` | `deliver`, no holder | `queued` | Hold the row. One alarm with no payload. |
+| `delivered` | `ack`, current generation | `acked` | Record the receipt. |
+| `acked` | `answer`, or accepted report | `closed` | Record the outcome. |
+| `pending_approval` | Owner approves the exact text | `approved` | Bind the approval origin (`ORG-3`). |
+| `approved` | Channel wrapper sends | `sending` | Record the attempt before the network call. |
+| `sending` | Probe reads back the receipt | `sent` | Record the receipt. |
+| `sending` | Timeout, error, or no receipt | `uncertain` | One alarm. |
 
-When a child session stops without calling `rolekit report`, lifecycle MUST insert one `stopped-no-report` row addressed to `reply_to_role`.
-
-### 9.2 Outward Sends
-
-| From | Trigger | To | Normative behavior |
+| ID | Tag | Ph | Requirement |
 |---|---|---|---|
-| `pending_approval` | Owner approves exact text | `approved` | Bind approval as an `origin` row to exact payload hash and source-thread revision. |
-| `approved` | Channel wrapper sends | `sending` | Record delivery attempt before network call. |
-| `sending` | Probe reads back permalink or message id | `sent` | Record verified receipt. |
-| `sending` | Timeout, error, or missing read-back receipt | `uncertain` | Record `uncertain` and raise one alarm. |
+| MSG-1 | CODE | 2 | Code MUST record delivery, receipt and outcome as three records. |
+| MSG-2 | CODE | 2 | A crash after enqueue and two restarts MUST give exactly one delivery. |
+| MSG-3 | CODE | 2 | `deliver` to a role with no holder MUST keep the row `queued`, print one alarm with no payload, and forward to no other role. |
+| MSG-4 | CODE | 2 | An `ask` that is not `acked` after `due_at` MUST raise one alarm for each episode. |
+| MSG-5 | CODE | 2 | When a child session ends with no `report`, code MUST insert one `stopped-no-report` row to its `reply_to_role`. |
+| MSG-6 | CODE | 2 | Code MUST refuse (`2`) a delivery when the `scope` of the row and the `scope` of the target lease differ. |
+| OUT-1 | CODE | 5 | An approval MUST bind to the payload hash and the source-thread revision. A new revision MUST return the row to `pending_approval`. |
+| OUT-2 | CODE | 5 | Code MUST set `sent` only after the probe reads back the permalink or the message id. |
+| OUT-3 | CODE | 5 | Code MUST NOT replay an `uncertain` row. Only the operator reconciles it. |
 
-An outward record in `uncertain` MUST NEVER be replayed automatically. Only an operator MAY reconcile an `uncertain` record after checking the external channel.
+## 10. Monitor
 
-## 10. Monitor Contract (`beat` and `tick`)
+Each reader, wrapper and scheduled job reports with `rolekit beat`. `rolekit tick` compares each deadline with the clock. The deadline of a monitor is `last_ok_at` + `interval_secs` × `late_after`.
 
-Every external reader, wrapper, or scheduled check reports health via `rolekit beat` (R5). `rolekit tick` evaluates deadlines against an injectable clock.
-
-### 10.1 States
-
-| State | Meaning |
-|---|---|
-| `ok` | Last healthy beat arrived inside the deadline window. |
-| `late` | Clock passed `last_ok_at + deadline` with no fresh `--ok` beat. |
-| `failing` | One or more `--fail` beats arrived since the last `--ok` beat. |
-| `needs-hands` | Condition requires human hands (pairing, keychain, firewall, payment). |
-
-### 10.2 Commands
-
-- `rolekit beat <name> --ok --count <N> --proof <proof>`: records a healthy check. An empty read (`--count 0`) is a healthy record and MUST keep state `ok`.
-- `rolekit beat <name> --fail --reason <reason>`: records a failed read. Empty reads (`--ok --count 0`) and failed reads (`--fail`) MUST be distinct records (P5).
-- `rolekit beat <name> --needs-hands --runbook <step>`: sets state `needs-hands` and stores the required manual step.
-- `rolekit tick`: compares the current clock against all monitor deadlines, updates states, and emits due alarms.
-
-### 10.3 Transitions and Alarm Rules
-
-| From | Event | To | Output and side effects |
+| From | Event | To | Output |
 |---|---|---|---|
-| `ok` | `--ok --count <N> --proof <p>` | `ok` | Update `last_ok_at` and cursor. Emit no alarm. |
-| `ok` | `tick` passes deadline | `late` | Open failure episode. Emit exactly one alarm. |
-| `late` | Subsequent `tick` | `late` | Increment repeat counter. Emit zero alarms. Wake zero models. |
-| `ok` or `late` | `--fail` | `failing` | Open episode (if none active) and emit one alarm. |
-| `failing` | Subsequent `--fail` beats | `failing` | Increment repeat counter. Emit zero alarms. Wake zero models. |
-| Any | `--needs-hands --runbook <step>` | `needs-hands` | Attach runbook step. Stop retries and model wakes. Hold non-critical alarms until quiet hours end. |
-| `late`, `failing`, or `needs-hands` | `--ok --count <N> --proof <p>` | `ok` | Close episode. Emit exactly one `recovered` line carrying the cursor/proof. |
+| `ok` | `--ok` beat | `ok` | Update `last_ok_at`, `last_count`, `last_proof`. No alarm. |
+| `ok` | `tick` after the deadline | `late` | Open an episode. One `ALARM` line. |
+| `ok`, `late` | `--fail` beat | `failing` | Open an episode if none is open. One `ALARM` line for each episode. |
+| `late`, `failing` | Later `tick` or `--fail` beat | same | `repeat_count` + 1. No alarm. No model wake. |
+| any | `--needs-hands` beat | `needs-hands` | Store `runbook_step`. Stop retries and model wakes. |
+| `late`, `failing`, `needs-hands` | `--ok` beat | `ok` | Close the episode. One `RECOVERED` line. |
 
-After any tool upgrade, a canary read MUST succeed before the monitor records `ok`.
+| ID | Tag | Ph | Requirement |
+|---|---|---|---|
+| MON-1 | CODE | 1 | `beat --ok --count 0` MUST be a healthy record and MUST keep state `ok`. |
+| MON-2 | CODE | 1 | An empty read and a failed read MUST be different records (`last_beat_kind` `ok` and `fail`). |
+| MON-3 | CODE | 1 | The first `tick` after the deadline MUST set `late` and print exactly one `ALARM` line. |
+| MON-4 | CODE | 1 | Each later `tick` or `--fail` beat in the same episode MUST print no alarm, MUST wake no model, and MUST increment `repeat_count`. |
+| MON-5 | CODE | 1 | The first `--fail` beat MUST set `failing` and print exactly one `ALARM` line. |
+| MON-6 | CODE | 1 | An `--ok` beat in an episode MUST close it and print exactly one `RECOVERED <name> <proof>` line. |
+| MON-7 | CODE | 1 | `beat --needs-hands --runbook <step>` MUST set `needs-hands`, store the step, and stop retries and model wakes for that monitor. |
+| MON-8 | CODE | 1 | After `rolekit monitor require-canary <name>`, only `beat --ok --canary` MUST clear `canary_required`. Until then an `--ok` beat MUST NOT close an episode. |
+| MON-9 | CODE | 1 | An alarm that is not critical SHOULD wait until the quiet hours of the owner end. |
+| MON-10 | CODE | 1 | Each reader and each scheduled job MUST call `beat` once for each run. |
 
-## 11. Owner Desk
+## 11. Spawn admission, guards and permission presets
 
-> Status: Owner Desk is a Phase 5 deliverable and builds last. The desk council may still change details of this section before Phase 5 implementation starts.
+A ledger rule does not reach the permission prompt of a harness. The permission preset closes that gap.
 
-The Owner Desk (`rolekit desk ...`) is the single controlled path from agents to the human owner. It runs as a separate module with separate drills and depends on the ledger (Section 9) and door classifier (Section 7).
+| ID | Tag | Ph | Requirement |
+|---|---|---|---|
+| SPN-1 | CODE | 4 | `rolekit spawn --role <key>` MUST exit `2` when the caller has no `may_spawn` edge to the role type. The edges also set the depth limit. |
+| SPN-2 | CODE | 4 | Spawn MUST exit `2` when the pool does not allow the `scope` of the role. |
+| SPN-3 | CODE | 4 | Spawn MUST exit `2` when the role spec has an option that the provider-model map does not list for its provider. |
+| SPN-4 | CODE | 4 | Spawn on a closed pool MUST exit `2` and print `closed until <T>`. Code MUST NOT move the work to a provider that the roster does not allow. |
+| SPN-5 | CODE | 4 | Spawn of an unattended role with no permission preset MUST exit `2`. |
+| SPN-6 | CODE | 4 | Spawn above the work-in-progress limit of the pool MUST exit `2`. |
+| SPN-7 | CODE | 4 | An accepted spawn MUST record `spawned_by_role`, copy the origin (`ORG-2`), write the fixed report line into the brief, and attach the labels `role`, `spawned_by_role`, `scope`. |
+| SPN-8 | MODEL | 4 | A model selects the role of a child and writes the brief text. Code MUST accept only a role from the `may_spawn` set of the caller. |
+| PRE-1 | CODE | 4 | Code MUST generate one permission preset for each role from the door table. With it, a `two-way` command inside the sandbox of the role MUST raise no prompt. |
+| PRE-2 | CODE | 4 | A permission prompt that stays open longer than `N` minutes (default 10) MUST become one `report` row with state `BLOCKED` to `reply_to_role`, with the exact call. |
+| GRD-1 | CODE | 4 | `rolekit check <verb> <args>` MUST be a pure function that prints allow, or deny with the valid `rolekit` command. |
+| GRD-2 | CODE | 4 | When a command matches a `one-way` effector, the guard MUST deny it and open one `WAIT` row. |
+| GRD-3 | CODE | 4 | Where the adapter declares `spawn` as `enforced`, a harness hook MUST deny a session-create call that does not pass through `rolekit spawn`. |
+| GRD-4 | CODE | 4 | The push guard MUST run the leak scan and deny the push on a hit. |
 
-### 11.1 Typed Executor
+## 12. Owner Desk
 
-1. Execution MUST run through registered action templates only. Arbitrary shell commands are forbidden.
-2. Every execution carries an `idempotency_key` and checks source `revision` and `policy_version` at commit time.
-3. Worst-case cost and the template's `undo` action MUST be reserved in the same transaction as execution.
-4. When the owner overrides a resolved item, code MUST verify the inverse action before dispatching the new answer.
-5. A failed inverse MUST freeze all dependent items and open exactly one recovery item for the owner.
+The Owner Desk (`rolekit desk`) is the only path from a role to the owner. It is a separate module with its own drills. It uses the ledger (Section 9) and the door classifier (Section 7). It is the last deliverable of Phase 5, and it runs in shadow first.
 
-### 11.2 Admission, Dedupe, and Caps
+### 12.1 Admission, dedupe key, caps and inflow ceiling
 
-| Control | Normative rule |
-|---|---|
-| Authorized creators | Only the top role (Chief of Staff), Account Managers, and code guards MAY create desk items. |
-| Justification required | Every create MUST reference an `origin_order_id` (no unrequested work creates a ticket) or a code-recorded trigger plus a live waiter. |
-| Dedupe key | Unique constraint over `scope + project + controlled_decision_kind + stable_subject + decision_epoch`. Code MUST NOT merge items on title similarity. |
-| Closed-key cooldown | Re-asking a closed dedupe key MUST fail for 7 days unless the source revision changed. |
-| Rate and volume caps | Caps apply per role, per project, and per burst window. Every refusal is logged to `events`. |
-| Overflow behavior | Overflow queues items and throttles new spawns. The desk MUST NEVER hide or silently drop a valid item (Decision 10). |
+`inflow_ceiling` = measured owner throughput ÷ owner share. The start value is 3 for each day ÷ 0.30 = 10 for each day.
 
-### 11.3 Inflow Ceiling
+| ID | Tag | Ph | Requirement |
+|---|---|---|---|
+| DSK-1 | CODE | 5 | Only the owner-facing role, a role with `desk_creator` in the roster, and a code guard MAY create a desk item. Each other caller MUST exit `2`. |
+| DSK-2 | CODE | 5 | Each create MUST carry an `origin_order_id`, or a trigger that code recorded plus one live waiter. Work that nobody ordered makes no desk item. |
+| DSK-3 | CODE | 5 | `dedupe_key` MUST be `scope` + `project` + controlled decision kind + stable subject + decision epoch, under a unique constraint. Concurrent creates MUST attach to one desk item and keep each waiter. |
+| DSK-4 | CODE | 5 | Code MUST NOT merge desk items because their titles are similar. |
+| DSK-5 | CODE | 5 | A create with a closed `dedupe_key` MUST fail for 7 days and print the recorded outcome, unless the source revision changed. |
+| DSK-6 | CODE | 5 | Caps MUST apply for each role, each project and each burst window. The cap values are roster data. Each refusal MUST write one `events` row. |
+| DSK-7 | CODE | 5 | Above a cap, code MUST queue the desk item and refuse (`2`) a spawn that adds work, with the reason and the next check time. Code MUST NOT hide or drop a valid desk item. |
+| DSK-8 | MODEL | 5 | A model selects the project of a free-text order from the closed project set. An unknown project MUST exit `2`. |
+| DSK-9 | CODE | 5 | Code MUST compute `inflow_ceiling` from the two roster numbers. `rolekit status` MUST print `reached_owner_7d` and `closed_by_owner_7d`. |
+| DSK-10 | CODE | 5 | While inflow is above `inflow_ceiling`, the spawn refusal of `DSK-7` MUST apply. |
 
-Code computes the daily inflow ceiling from measured throughput:
+### 12.2 Filter and counters
 
-```text
-inflow_ceiling = measured_owner_desk_throughput / owner_share
-```
+| ID | Tag | Ph | Requirement |
+|---|---|---|---|
+| DSK-11 | CODE | 5 | A desk item MUST reach the owner only with `filter_evidence` `hands` or `owner-only`, each with a registry record. |
+| DSK-12 | CODE | 5 | `hands` MUST name a step from the hands registry: device pairing, keychain, hardware token, firewall prompt, payment confirmation. |
+| DSK-13 | CODE | 5 | `owner-only` MUST name a `one-way` row of the door table or a topic of the owner-topic registry (`DOOR-10`). `owner-fact` MUST also have a record that the lookup ran. |
+| DSK-14 | CODE | 5 | Code MUST count `defects` (reached the owner and failed the filter) and `misses` (closed without the owner, then the owner overrode). `rolekit status` MUST print both. |
 
-The starting default is `3/day / 0.30 = 10/day`. `rolekit status` MUST compare `reached_owner_7d` against `closed_by_owner_7d`. Exceeding the inflow ceiling trips the spawn throttle until inflow returns below ceiling.
+### 12.3 Advisor promotion
 
-### 11.4 Code-Checkable Filter and Counters
+An advisor MAY answer for the owner in one slice. A slice is one project × one decision class.
 
-An item MAY reach the human owner only when code verifies registry evidence for one of two categories:
+| ID | Tag | Ph | Requirement |
+|---|---|---|---|
+| DSK-15 | CODE | 5 | A slice MUST stay in `shadow` until 20 desk items show at least 95 % agreement with the owner. |
+| DSK-16 | CODE | 5 | Code MUST return a slice to `shadow` on more than 5 % overrides in its last 20 desk items, or on 2 consecutive overrides. |
+| DSK-17 | CODE | 5 | A rule that sends more desk items to the owner MUST apply at once. A rule that sends fewer MUST wait for an owner approval. |
+| DSK-18 | CODE | 5 | Code MUST NOT use a confidence that a model reports as a condition for promotion or for execution. |
+| DSK-19 | CODE | 5 | The `undo` of an advisor action MUST come from its registered action template. The advisor MUST NOT write an `undo`. |
 
-1. `hands`: a physical or manual step that only human hands can perform (phone pairing, keychain unlock, hardware token, firewall prompt, payment confirmation).
-2. `his-by-nature`: a one-way door from R2's closed table, money or spend, an outward send in the owner's name, client relations, a strategy registry change, or an owner-only fact accompanied by proof that the lookup was tried.
+### 12.4 Typed executor
 
-Two paired counters measure filter quality so hiding items cannot improve the score:
+| ID | Tag | Ph | Requirement |
+|---|---|---|---|
+| DSK-20 | CODE | 5 | Only a registered action template MAY execute. Each execution MUST carry an `idempotency_key`. |
+| DSK-21 | CODE | 5 | At commit, code MUST check the source revision and the policy version. A stale value MUST exit `2`. |
+| DSK-22 | CODE | 5 | Code MUST reserve the worst-case cost and the `undo` in the same transaction as the execution. |
+| DSK-23 | CODE | 5 | On an owner override, code MUST run the inverse and check its result. Only then MAY code send the new answer to the waiters. |
+| DSK-24 | CODE | 5 | An inverse that fails MUST freeze each dependent desk item and open exactly one recovery desk item. |
+| DSK-25 | CODE | 5 | Code MUST disable advisor execution on an adapter that does not declare `gate` as `enforced`. |
 
-| Counter | Definition |
-|---|---|
-| `defects` | Items that reached the owner and failed the filter check. |
-| `misses` | Items resolved without the owner that the owner later overrode. |
+### 12.5 Chat path, under-escalation audit and client boundary
 
-### 11.5 Advisor Promotion
+The plan names the first control "the chat door". This document names it the chat path, because door has one meaning here.
 
-An optional advisor automates eligible slices (`project x decision_class`) under strict statistical gates:
+| ID | Tag | Ph | Requirement |
+|---|---|---|---|
+| DSK-26 | CODE | 5 | At the end of each turn, code MUST check for a question to the owner that is outside the desk. Code MUST convert it into a desk item or refuse it. |
+| DSK-27 | CODE | 5 | An answer that the owner gives inside a session MUST bind to the open desk item. It MUST reach each waiter exactly once, also after a rotation. |
+| DSK-28 | CODE | 5 | Code MUST write one `events` row for each refused create, each cap hit and each `ask` that a parent role answered. |
+| DSK-29 | CODE | 5 | `rolekit desk audit-sample` MUST select a random sample of those rows each week for the owner. |
+| DSK-30 | CODE | 5 | Code MUST raise one alarm when the escalation rate of a role falls below the roster threshold. The default is 50 % of its rate in the last 28 days. |
+| DSK-31 | CODE | 5 | Client text MUST stay in storage that its `scope` owns. A session MUST read it only through the scoped CLI. |
+| DSK-32 | CODE | 5 | The aggregate store file MUST be readable only by the operator account. `rolekit doctor` MUST report a wider file mode as a release blocker. |
+| DSK-33 | CODE | 5 | A reader of scope `client-b` MUST see zero text of scope `client-a` in each desk view and in `desk.md`. |
 
-1. Every slice MUST start in `shadow` mode until at least 20 consecutive or trailing tickets reach at least 95% agreement with the owner.
-2. Code MUST auto-revert a promoted slice to `shadow` if overrides exceed 5% over the last 20 tickets or reach 2 consecutive overrides.
-3. Rules that tighten automation (more items wait for owner) apply immediately. Rules that widen automation require explicit owner approval.
-4. Model self-reported confidence MUST NEVER act as a promotion or execution gate.
-5. The advisor MUST NEVER write its own `undo` action. Every `undo` MUST come strictly from the registered action template.
+### 12.6 Fields, owner view and expiry
 
-### 11.6 Ticket Fields
-
-| Field | Owner (`CODE` or `MODEL`) | Normative rule |
+| Field | Filled by | Rule |
 |---|---|---|
-| `key` | `CODE` | Reuses an external issue key (for example `EXT-101`) when one exists, otherwise assigns monotonic `DESK-n`. |
-| `scope` | `CODE` | Non-empty security scope checked on every read and write. |
-| `project` | `CODE` | Validated against the closed project set. |
-| `dedupe_key` | `CODE` | Unique key defined in Section 11.2. |
-| `door` | `CODE` | Computed by the door classifier (Section 7). |
-| `priority` | `CODE` | Computed ordering weight. |
-| `due_at` | `CODE` | Optional UTC deadline from source or trigger. |
-| `latest_safe_answer_at` | `CODE` | Computed as `due_at - execution_lead`. |
-| `assignee` | `CODE` | Owner or owning role key. |
-| `reporter` | `CODE` | `role-key` of the reporting role. |
-| `created_at` / `updated_at` | `CODE` | UTC timestamps stamped by the CLI clock. |
-| `title` | `MODEL` | Short decision headline drafted by the reporting role. |
-| `description` | `MODEL` | SMART description carrying context and exact stakes. |
-| `options` | `MODEL` | Structured options with the recommended default marked and effector fields populated. |
-| `labels` / `notes` / `links` | `MODEL` / `CODE` | Metadata, references, and links to source threads or artifacts. |
-| `est_minutes` | `MODEL` / `CODE` | Estimated human time required for `hands` items. |
+| `key` | CODE | The external key when one exists (for example `EXT-101`). Otherwise `DESK-<n>`. |
+| `scope`, `project`, `dedupe_key`, `origin_order_id` | CODE | Section 12.1. |
+| `kind`, `door`, `filter_evidence` | CODE | `kind` is `decision` or `hands`. `door` from Section 7. |
+| `priority` | CODE | Position in the owner view (`DSK-35`). |
+| `due_at`, `latest_safe_answer_at` | CODE | `latest_safe_answer_at` = `due_at` − execution lead time. |
+| `assignee`, `reporter` | CODE | `assignee` is the owner or a role key. `reporter` is a role key. |
+| `state`, `created_at`, `updated_at` | CODE | States in the Field names table. |
+| `title`, `description`, `options` | MODEL | The description is specific and measurable. One option is marked as the default. Each option names an effector id. |
+| `labels`, `notes`, `links` | MODEL | A label gives no priority and no authority. |
+| `est_minutes` | MODEL | Estimated owner time for a `hands` desk item. |
 
-### 11.7 Owner View and Expiry
+| ID | Tag | Ph | Requirement |
+|---|---|---|---|
+| DSK-34 | MODEL | 5 | A model drafts `title`, `description`, `options`, `labels`, `notes`, `links` and `est_minutes`. Code MUST fill each other field and MUST refuse a create that supplies one. |
+| DSK-35 | CODE | 5 | The owner view MUST sort by `latest_safe_answer_at`, reserve one slot for the oldest open desk item, and pack `hands` desk items into one time box. |
+| DSK-36 | CODE | 5 | Delivery to the owner MUST batch two times each day and respect quiet hours. The times are roster data. |
+| DSK-37 | CODE | 5 | Code MUST generate the decisions UI view and one `desk.md` from the same query. |
+| DSK-38 | CODE | 5 | A mootness probe MUST close a desk item when its source is resolved, and MUST inform each waiter. |
+| DSK-39 | CODE | 5 | A desk item with money or with an external due date MUST NOT expire. |
+| DSK-40 | CODE | 5 | Each desk list MUST run in shadow beside the legacy list, with a cursor and a rollback. A legacy list retires only after its shadow counts match. |
 
-1. The owner view orders open items by `latest_safe_answer_at`, reserves one slot for the oldest open item, and packs `hands` items into a bounded time box.
-2. Non-urgent delivery batches twice per day and respects configured quiet hours.
-3. Projections render the interactive decisions UI (button actions) and one generated `desk.md` file replacing hand-maintained owner lists.
-4. Mootness probes automatically close items whose source issue or thread resolved.
-5. Items involving money or an external due date MUST NEVER expire automatically.
+## 13. Runner interface and adapters
 
-### 11.8 Chat-Door Check, Silent Under-Escalation Audit, and Client Boundary
+| # | Call | Input | Output |
+|---|---|---|---|
+| 1 | `spawn` | Role spec, provider, model, option map, permission preset, labels, prompt path | Session id |
+| 2 | `send` | Session id, message text | Delivery status |
+| 3 | `list` | None | Live sessions with labels |
+| 4 | `inspect` | Session id | Context size, turn health, age of an open prompt, labels |
+| 5 | `archive` | Session id | Archive status |
+| 6 | `observe` | Cursor | Events and the next cursor: turn failure, archive outside `rolekit`, permission prompt, unsupported model, exit with no report |
 
-| Risk | Normative control |
-|---|---|
-| Chat door | A turn-end check converts or refuses any question addressed to the owner outside `rolekit desk`. An answer the owner gives inside any session binds to the open desk item and delivers to every waiter. |
-| Silent under-escalation | Code logs every refused create, cap hit, and parent-answered `ask` to `events`. A weekly random sample is audited. An alarm fires when a role's escalation rate drops far below its baseline. |
-| Client boundary | Client text lives in storage owned by its `scope`. Agents reach it only through the scoped CLI. Direct file access to an aggregate store is a release blocker. A drill reads all desk views as a `client-b` reader and asserts zero `client-a` text appears. |
+Three adapters ship: `fake` (tests and drills), `paseo` (a harness with a daemon) and `cli` (a harness with no daemon).
 
-## 12. Runner Interface (6 Calls) and Adapter Capabilities
+| ID | Tag | Ph | Requirement |
+|---|---|---|---|
+| RUN-1 | CODE | 1 | The `fake` adapter MUST implement the six calls in memory, with no account, no network and no model. |
+| RUN-2 | CODE | 1 | Adapter `spawn` MUST attach the labels `role`, `spawned_by_role`, `scope`, and set `ROLEKIT_SESSION`. |
+| ADP-1 | CODE | 5 | Each adapter MUST declare one capability level for each verb: `spawn`, `send`, `report`, `rotate`, `archive`, `gate`. Each adapter MUST pin its runner version. |
+| ADP-2 | CODE | 5 | The conformance suite MUST pass on `fake` and on `cli`. |
+| ADP-3 | CODE | 5 | The `paseo` adapter MUST pass a replay of recorded observations with no daemon, and MUST send nothing to a `retired` session. |
+| ADP-4 | CODE | 5 | `rolekit doctor` MUST print the capability level of each verb and the installed SHA against the repository head. It MUST print each literal session id outside `leases`, each lease with no session and each session with no lease. It MUST print the count and the oldest age of open desk items. |
+| ADP-5 | CODE | 5 | CLI output and docs MUST claim only that code controls what passes through `rolekit`. They MUST NOT claim full enforcement while a verb is `detected` or `open`. |
+| TRI-1 | CODE | 5 | Triage MUST select, group by task, role and kind, suppress closed items, and route. The raw view MUST always be available. |
+| TRI-2 | MODEL | 5 | A small model MAY write one summary for each group. On bad output, code MUST show the raw view and raise no alarm. |
 
-### 12.1 Six-Call Runner Interface
+## 14. Release
 
-Every harness adapter MUST implement these six calls and pin its supported runner version.
+| ID | Tag | Ph | Requirement |
+|---|---|---|---|
+| REL-1 | CODE | 6 | Each drill MUST pass on a clean machine from `README.md` alone, with no account, no model and no network. |
+| REL-2 | CODE | 6 | `presets/solo.json` MUST load as the default roster with no private file. `presets/six-roles.json` MUST load as the second preset. |
+| REL-3 | CODE | 6 | CI MUST run `cargo test`, each drill, the Python tests and the leak scan on each push. |
+| REL-4 | CODE | 6 | The live fleet MUST run a tagged release binary, not a working tree. |
+| REL-5 | CODE | 6 | `rolekit build` SHOULD generate `PROTOCOL.md` and the role prompts from the roster. A rule that code enforces SHOULD leave the prose. |
+| REL-6 | CODE | 6 | The docs MUST include a runbook, an adapter guide, the limits of Section 16 and an anonymized failure catalog. |
 
-| # | Call | Input | Output | Normative contract |
-|---|---|---|---|---|
-| 1 | `spawn` | Role spec, provider, model, option map, permission mode, labels (`role`, `spawned_by_role`, `scope`), prompt path | `session_id` | MUST reject unmapped provider options and attach all three labels. |
-| 2 | `send` | `session_id`, rendered message text | delivery status | Delivers one message to a live session. |
-| 3 | `list` | (none) | List of live sessions with labels | Used by `tick` and `doctor` to find vanished holders and untracked sessions. |
-| 4 | `inspect` | `session_id` | Context size, turn health, pending prompt age, labels | Reports when a holder cannot take a turn or exceeds context budget. |
-| 5 | `archive` | `session_id` | archive status | Retires a session. Invoked only by lifecycle or operator through the door. |
-| 6 | `observe` | `cursor` | Events list, `next_cursor` | Emits turn failure, manual/out-of-band archive, permission prompt, unsupported model, and exit without report. |
+Done, for each phase, means merged, installed, and one drill passed on the installed binary.
 
-Three adapters ship with the reference kit: `fake` (offline tests and drills), `paseo` (daemon CLI calls, labels, and events), and plain-CLI (for harnesses with no daemon).
+## 15. Code and model boundary
 
-### 12.2 Capability Declaration per Adapter
+Code owns each control decision. A model owns task content, and five bounded selections.
 
-Each adapter MUST declare an enforcement level for every controlled verb: `spawn`, `send`, `report`, `rotate`, `archive`, and `gate`.
-
-| Level | Meaning |
-|---|---|
-| `enforced` | Harness hook or boundary denies calls outside the `rolekit` door before execution and prints the valid `rolekit` command. |
-| `detected` | Harness cannot block a bypass at call time. `rolekit tick` detects the out-of-band effect within one tick and raises one alarm. |
-| `open` | Harness neither blocks nor reliably detects a bypass. |
-
-Normative rules:
-
-1. `rolekit doctor` MUST print the full verb-by-verb capability matrix (`enforced`, `detected`, or `open`) for the active adapter.
-2. `rolekit doctor` MUST compare installed binary git SHA against repo HEAD and flag literal session ids. It MUST also report leases with no live holder, sessions with no lease, and owner-desk count and oldest item age.
-3. `rolekit` MUST claim only "code controls what passes the door". Documentation and CLI output MUST NOT claim full enforcement where any verb is `detected` or `open`.
-
-## 13. Supporting Principles (P1–P11) and Code vs. Model Boundary
-
-### 13.1 Supporting Engineering Principles (P1–P11)
-
-| # | Requirement | Maps to |
+| Decision | Owner | Requirement |
 |---|---|---|
-| P1 | Every address MUST be a `role-key`. `session_id` resolves at delivery only and is stored nowhere else. | R1 |
-| P2 | Orders live in the ledger and role context in a state file. Cold start needs nothing from the old holder. | R6 |
-| P3 | Authority binds to `role_key` and `generation`. Stale acknowledgements MUST fail. | R6 |
-| P4 | Delivery, receipt, and outcome are three records. Internal delivery is at-least-once by `idempotency_key`. Outward `uncertain` never auto-replays. | R2, R4 |
-| P5 | Silence is a failure. Empty read and failed read are distinct records. One alarm per episode, zero model wakes on repeats. | R5 |
-| P6 | One door governs each verb (`spawn`, `report`, `rotate`, `archive`). Bypasses denied where hooks exist and detected in one tick otherwise. | R7 |
-| P7 | Spawn admission checks all six gates (`may_spawn`, scope/pool, provider option map, pool open, unattended preset, WIP limit). | R7 |
-| P8 | Same policy, state, caller, command, and observations MUST yield the same decision. Adversarial drill replays task text asking to redirect, spawn, permit, archive, and mute, asserting identical transitions. | R1, R2 |
-| P9 | The test and drill suite MUST refuse to run without a sandbox `$ROLEKIT_HOME` and the fake runner. | R3 |
-| P10 | Every rule exists once as data with a test. Prose is generated from it. New mechanisms retire old ones in the same change. | R8 |
-| P11 | Done means merged, installed, and one drill passed on the installed binary. The binary embeds its git SHA and `rolekit doctor` checks it against repo HEAD. | R8 |
+| Receiver of a report, a question or an answer | CODE | `VRB-1` |
+| Door of an `ask` | CODE. A model MAY only raise it. | `DOOR-2`, `DOOR-7` |
+| Topic of a question with no effector | MODEL, from the closed owner-topic registry | `DOOR-10` |
+| Provider, model, options and permission preset of a role | CODE | `SPN-3`, `PRE-1` |
+| Role of a child, and the brief text | MODEL, from the `may_spawn` set | `SPN-8` |
+| Text beside an origin | MODEL | `ORG-6` |
+| Acceptance of a child report | CODE first (`done_when`). Deeper review stays with a reviewer role. | `LIF-8` |
+| Time and executor of a rotation or an archive | CODE | `LIF-1`, `LIF-8` |
+| Content of the cold start | CODE: store, state file, origin, git. One optional note. | `LIF-2`, `LIF-3` |
+| Desk admission, dedupe, filter, caps, order | CODE | `DSK-1` to `DSK-14`, `DSK-35` |
+| Project of a free-text order | MODEL, from the closed project set | `DSK-8` |
+| Text of a desk item | MODEL | `DSK-34` |
+| Summary of a triage group | MODEL, optional | `TRI-2` |
+| A claim of `ok`, `sent`, a time or a count | CODE | `MON-1`, `OUT-2`, `GEN-5` |
+| A `one-way` command | CODE | `GRD-2` |
+| Raise, repeat or mute an alarm | CODE | `MON-3` to `MON-7` |
+| "Merged, so done" | CODE | `ADP-4`, Section 14 |
 
-### 13.2 Code vs. Model Decision Boundary
+## 16. Limits that `rolekit` shows and does not fix
 
-Code owns all control-plane decisions. Bounded task-plane decisions remain with models.
-
-| # | Decision | Owner | Enforcement |
-|---|---|---|---|
-| 1 | Receiver of a report, question, or answer | `CODE` | `reply_to_role`, sender of referenced row, or one level up for `escalate`. |
-| 2 | Door classification (`PROCEED` vs. `WAIT`) | `CODE` | Closed effector table plus sandbox check. Model MAY only raise, never lower. |
-| 3 | Provider, model, options, and permission mode | `CODE` | Roster maps each role to them. Builders and reviewers are separate roles. |
-| 4 | Which role a delegated child gets | `MODEL` (bounded) | Model selects one role from the closed `may_spawn` set. |
-| 5 | Whether to delegate, and brief content | `MODEL` (bounded) | Model plans task text while code copies `origin` verbatim and controls target/pool. |
-| 6 | Answer a question, label a pure-judgment topic, or escalate | `MODEL` (bounded) | Closed topic registry, fixed receiver, gates excluded, escalation count shown in `status`. |
-| 7 | Accept a child's report | `CODE` first | Brief's done-when command runs first. Deeper review stays with reviewer role. Row state and archive are code. |
-| 8 | When to rotate or archive, and who executes it | `CODE` | `tick` thresholds and operator commands. No session holds the verb. |
-| 9 | Handoff content | `CODE` | Built from store, state file, `origin`, and git. Optional bounded note from healthy old holder. |
-| 10 | Owner Desk admission, dedupe, filtering, grouping, and caps | `CODE` | Code validates evidence, dedupe key, and caps. Model drafts ticket text and optional group summaries. |
-| 11 | Claim `ok`, `sent`, time, or count | `CODE` | Wrapper emits `beat` from exit code and read-back. CLI stamps time. |
-| 12 | Gated action (merge, deploy, spend, outward send, credentials) | `CODE` | Guard matches command against door table, denies it, and opens one `WAIT` / desk item. |
-| 13 | Which sessions receive a policy change | `CODE` | Filtered by `scope`. |
-| 14 | Raise, repeat, escalate, or mute an alarm | `CODE` | Monitor state machine. |
-| 15 | Claim "merged, so done" | `CODE` | `rolekit doctor` plus a passing drill on the installed copy. |
-| 16 | Project of a free-text owner order | `MODEL` (bounded) | Model selects from a closed project set. Unknown names fail. Operator MAY pass `--project`. |
-
-## 14. Limits `rolekit` Shows and Does Not Fix
-
-| `rolekit` does not | What the operator sees instead |
+| `rolekit` does not | What the operator sees |
 |---|---|
-| Decide pure strategy or owner-only facts for the owner | `rolekit status` shows desk count, overdue count, oldest item, `reached_owner_7d` vs. `closed_by_owner_7d`, defects, and misses. Spawn throttle activates above ceiling. |
-| Perform steps needing human hands (pair a phone, keychain, firewall, payment) | Monitor enters `needs-hands` with the runbook step. Retries and model wakes stop. Non-critical alarms wait until quiet hours end. |
-| Absorb decision churn | One roster commit and one `events` row per policy change. `rolekit status` shows changes in the last 24 h. A `freeze` switch stops tooling deploys. |
-| Judge an outward draft | Each draft binds to its source-thread revision and turns stale when the thread moves. The owner decides the send. |
-| Create capacity or shift work to another account | `pools` shows `closed until T`. Spawn exits non-zero with `T`. A disallowed provider stays disallowed during an outage. |
-| Work around a safety classifier or answer a one-way permission prompt | A denial or a prompt older than N minutes becomes one `BLOCKED` row to the caller's role carrying the exact call. |
-| Isolate data across the host OS or between machines | Published list of enforced points and uncovered channels. `rolekit` enforces `scope` at spawn, delivery, desk views, and push. |
-| Read external channels or act as the interactive UI | Readers and UI stay external. Each reader owes the monitor one `beat`. |
-| Report its own host failure | Documented limit: a local monitor requires an independent observer to detect power loss. |
-| Build itself with the fleet it runs | The fleet runs a tagged release, never the working tree. One Project Manager and one builder work on `rolekit` at a time. |
+| Decide strategy or owner-only facts | `rolekit status`: desk count, overdue count, oldest desk item, the counters of the Field names table. |
+| Do a step that needs hands | The monitor state `needs-hands` with the runbook step. |
+| Judge an outward draft | A draft bound to its source revision. It becomes stale when the thread moves. |
+| Make capacity | `closed until <T>` on spawn. A provider that the roster does not allow stays not allowed. |
+| Answer a `one-way` permission prompt | One `BLOCKED` row with the exact call (`PRE-2`). |
+| Isolate data across the host OS or across machines | The capability matrix of `rolekit doctor`. `rolekit` checks `scope` at spawn, delivery, desk views and push. |
+| Read external channels or draw the UI | Readers and the UI stay external. Each reader owes one `beat`. |
+| Report the failure of its own host | A documented limit. A local monitor needs an independent observer. |
+| Build itself with the fleet that it runs | The fleet runs a tagged release (`REL-4`). |
 
-## 15. Approved Decisions (1–12)
+## 17. Phases, components and decisions
 
-The owner approved all twelve architecture decisions. Reopening any row requires an explicit owner decision.
-
-| # | Question | Decision | Reason |
-|---|---|---|---|
-| 1 | Core language and store | Rust binary (`rolekit`) with compiled-in SQLite, seeded as a fresh import without private git history. | Static binary runs cleanly inside per-tool hooks with no Python venv to rot and reuses existing lock and isolation fixtures. |
-| 2 | Home repository | Grow `claude-agent-roles` (public, MIT). | Keeps one public surface with the existing leak gate. "Claude only" becomes one preset. |
-| 3 | Store file layout | One SQLite file per machine with a `scope` column on every row. | Top role reads across scopes while payloads stay in files so SQLite rows hold no client text. |
-| 4 | Verbs a session may call | Address-free verbs only. | Naming a receiver is a model routing decision. Operator scripts retain `send --to-role` under an operator identity. |
-| 5 | Report to a role with no live holder | Hold in that role's queue and emit one payload-free alarm. | Forwarding silently changes payload access and ownership at the moment ownership is uncertain. |
-| 6 | Rotation authority and handoff | `tick` and operator only. Cold start is the only path. A healthy old holder MAY attach one bounded note without delaying rotation. | One cold-start path that works when the holder is dead removes separate rescue rotations. |
-| 7 | Default topology | Topology-neutral kit. Small default preset (`presets/solo.json`: owner-facing role, Worker, Researcher). Six roles as a second preset. | Avoids forcing standing roles until the cold-start drill proves them. |
-| 8 | Triage grouping and summaries | Code selects, groups, closes, and routes. Optional small-model text per group with raw view fallback. | Moves every triage decision to code while preserving optional summary text and failing safe to raw view. |
-| 9 | Enforcement level in v0 | Hooks deny, `tick` detects, and each adapter declares per-verb `enforced`, `detected`, or `open`. | Separate OS users per subscription CLI carry high upfront cost, so honesty about open doors replaces false guarantees. |
-| 10 | Owner queue behavior | Throttle new spawns at owner limit or inflow ceiling. Never hide or drop an item. | Refusing or hiding a valid gate breaks the rule against failing by absence. |
-| 11 | Work before kit code | Land pending fixes in existing tools (Phase 0) and adopt `SPEC.md` field names first. | Closes active silent-failure and lost-id gaps immediately during the core binary build. |
-| 12 | First build phase | Monitor (`C3`) shipped together with `SPEC.md`, `plans/phase-*.md`, fresh `crates/rolekit`, fake runner, and isolation guard. | Closes the highest-ranked silent-failure gap with zero dependencies while putting the sandbox guard in place before the first test. |
+[plans/README.md](plans/README.md) is the single source for the phase table, the component map, the owner gates and the approved decisions. Where a plan file and this document differ on a name or a requirement, this document wins. Where they differ on what a phase ships, retires or proves, the phase table wins.

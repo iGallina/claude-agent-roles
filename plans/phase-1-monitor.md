@@ -1,96 +1,94 @@
-# Phase 1: Monitor, Spec Skeleton, Fake Runner, and Isolation Guard
+# Phase 1: monitor, fake adapter and sandbox guard
 
-Summary: Build the `rolekit` Rust CLI skeleton (`crates/rolekit/`), the liveness monitor (`C3`, `R5`), the offline fake runner, and the sandbox isolation guard (`P9`). Ship this phase first to close silent reader failures with zero internal kit dependencies.
+Summary: Phase 1 builds the `rolekit` crate, the store with `monitors` and `events`, the monitor (`beat`, `tick`), the `fake` adapter, the role key parser and the sandbox guard. It has no dependency on a later phase.
 
-**Phase 1 delivers the standalone `rolekit` binary foundation and the `beat`/`tick` monitor.** Every test and drill runs offline on a temporary `$ROLEKIT_HOME`, a fake runner, and an injected clock.
+**Phase 1 makes silence visible: each outage of a reader gives exactly one alarm and one recovery line.** Each test and each drill runs offline: `ROLEKIT_HOME` from `rolekit init --sandbox`, the `fake` adapter, an injected clock, no network. Names and requirement IDs come from [SPEC.md](../SPEC.md). Where this file and `SPEC.md` differ on a name or a requirement, `SPEC.md` wins.
 
 ## Scope
 
 | Area | Deliverable |
 |---|---|
-| Repo and `C1` skeleton | `SPEC.md`, `plans/phase-*.md`, and a fresh `crates/rolekit/` crate imported without git history from the private seed. Run `python3 scripts/leak_scan.py` before the first push. Embed the build git SHA (`P11`) and implement the `SPEC.md` Section 3 role-key parser (`R1`). |
-| `C3` monitor (`R5`) | Local SQLite store bootstrap (`monitors`, `events` tables with `scope`), `beat` and `tick` commands, states `ok`, `late`, `failing`, `needs-hands`, episode deduplication, repeat counters, `recovered` output with cursor/proof, and post-upgrade canary reads. Readers and CI billing each emit one `rolekit beat` line. |
-| Fake runner | `adapters/fake/` implementing all six runner interface calls (`spawn`, `send`, `list`, `inspect`, `archive`, `observe`) in memory for offline drills with zero model wakes and zero accounts. |
-| Isolation guard (`P9`) | Every command refuses to run and exits non-zero when `$ROLEKIT_HOME` is unset. Tests and drills refuse to run without a sandbox `$ROLEKIT_HOME` and the fake runner. |
+| Crate | A fresh `crates/rolekit/` from the seed crate, imported with no git history. The leak scan runs before the first push. The binary embeds its git SHA. |
+| Role key | The parser of `SPEC.md` Section 3 (`KEY-1` to `KEY-3`). The roster check (`KEY-4`) arrives in Phase 2. |
+| Store | `rolekit init` makes one SQLite file in WAL mode with `monitors` and `events`. |
+| Monitor (C3) | `beat`, `tick`, the four states, one alarm for each episode, the repeat counter, the `RECOVERED` line, the canary read. |
+| `fake` adapter | The six runner calls in memory under `adapters/fake/`. It counts model wakes. |
+| Sandbox guard | `GEN-1` and `GEN-2`. |
+| Live wiring | Each reader and the CI billing check call `rolekit beat` once for each run. |
 
 ## Commands
 
 | Command | Purpose |
 |---|---|
-| `rolekit init` | Creates the SQLite database under `$ROLEKIT_HOME` with `monitors` and `events` tables in WAL mode. |
-| `rolekit monitor register <name> --scope <scope> --interval <secs> --late-after <n>` | Registers one monitored source with its scope and deadline threshold. |
-| `rolekit beat <name> --ok --count <N> --proof <proof>` | Records a healthy check. `--count 0` is a valid empty read and keeps state `ok`. |
-| `rolekit beat <name> --fail --reason <reason>` | Records a failed read as a distinct record type from an empty read (`P5`). |
-| `rolekit beat <name> --needs-hands --runbook <step>` | Sets state `needs-hands`, stores the manual runbook step, and stops retries and model wakes. |
-| `rolekit tick [--now <utc-iso8601>]` | Evaluates every monitor deadline against the current or injected clock, updates states, and emits due alarms. |
-| `rolekit drill blind-reader` | Runs the offline acceptance drill on the fake runner and injected clock. |
-| `rolekit version` | Prints the compiled binary version and embedded git SHA. |
+| `rolekit init [--sandbox]` | Makes the store. `--sandbox` marks the home as a sandbox for tests and drills. |
+| `rolekit monitor register <name> --scope <scope> --interval <secs> --late-after <n>` | Registers one monitor. |
+| `rolekit monitor require-canary <name>` | Sets `canary_required` after a tool upgrade. |
+| `rolekit beat <name> --ok --count <N> --proof <p> [--canary]` | Records a healthy read. `--count 0` is healthy. |
+| `rolekit beat <name> --fail --reason <r>` | Records a failed read. |
+| `rolekit beat <name> --needs-hands --runbook <step>` | Records that the owner must do a step by hand. |
+| `rolekit tick [--now <time>]` | Compares each deadline with the clock and prints the alarms that are due. |
+| `rolekit drill blind-reader` | Runs the drill below. |
+| `rolekit version` | Prints the version and the embedded git SHA. |
 
-## Store Tables
+## Column types
 
-### `monitors`
+Names are in the Field names table of `SPEC.md`. This table adds the SQLite types.
 
-| Column | Type | Constraint and meaning |
+| Table | TEXT | INTEGER |
 |---|---|---|
-| `name` | TEXT | Primary key. Unique monitor identifier. |
-| `scope` | TEXT | Non-empty security scope (Decision 3). |
-| `interval_secs` | INTEGER | Expected check cadence in seconds. |
-| `late_after` | INTEGER | Number of missed intervals before `ok` transitions to `late`. |
-| `state` | TEXT | One of `ok`, `late`, `failing`, `needs-hands`. |
-| `last_ok_at` | TEXT | UTC timestamp of last `--ok` beat, or null. |
-| `last_beat_at` | TEXT | UTC timestamp of last beat of any kind. |
-| `last_beat_kind` | TEXT | One of `ok`, `fail`, `needs-hands` (separates empty read from failure). |
-| `last_count` | INTEGER | Item count from last `--ok` beat. |
-| `last_proof` | TEXT | Cursor or proof string from last `--ok` beat. |
-| `episode_id` | INTEGER | Active failure episode identifier, or null when `ok`. |
-| `repeat_count` | INTEGER | Suppressed repeat alarms or failed beats inside the current episode. |
-| `runbook_step` | TEXT | Manual step attached when state is `needs-hands`. |
-| `canary_required` | INTEGER | Boolean flag (`0` or `1`). Set to `1` after a tool upgrade until a canary read passes. |
-| `updated_at` | TEXT | UTC timestamp of last state mutation. |
+| `monitors` | `name` (primary key), `scope`, `state`, `last_ok_at`, `last_beat_at`, `last_beat_kind`, `last_proof`, `runbook_step`, `updated_at` | `interval_secs`, `late_after`, `last_count`, `episode_id` (null when `ok`), `repeat_count`, `canary_required` (0 or 1) |
+| `events` | `scope`, `kind`, `subject`, `detail_json`, `created_at` | `id` (primary key, grows by 1) |
 
-### `events`
+`detail_json` holds the episode id, the repeat count, the proof and the reason. It holds no client text.
 
-| Column | Type | Constraint and meaning |
-|---|---|---|
-| `id` | INTEGER | Primary key, monotonic autoincrement. |
-| `scope` | TEXT | Non-empty security scope. |
-| `kind` | TEXT | Event type (`beat_ok`, `beat_fail`, `alarm_raised`, `alarm_suppressed`, `recovered`, `needs_hands`). |
-| `subject` | TEXT | Monitor name or target entity. |
-| `detail_json` | TEXT | Structured non-client metadata (episode id, repeat count, proof cursor, reason). |
-| `created_at` | TEXT | UTC timestamp stamped by the CLI clock. |
+## Retires
 
-## What It Retires
+In the same change, after the exit test passes: `readers_watch.py`, the reader-to-Account-Manager wakes, and the supervisor session ids in `watched.json`.
 
-Retire these items in the same change once the exit test passes (`R8`):
+## Drill: `rolekit drill blind-reader`
 
-- `readers_watch.py`
-- Reader-to-Account-Manager wakes (`check.sh`)
-- `watched.json` supervisor session ids
+The plan requires: one ok beat with count 0 leaves `ok`. Clock +3 intervals: `tick` prints exactly one alarm, and a second `tick` prints none. 20 failed beats: one alarm, zero model wakes. One ok beat: one recovery line with the cursor. With `ROLEKIT_HOME` unset, every command exits non-zero.
 
-## Dependencies
+1. Unset `ROLEKIT_HOME`. Run `rolekit tick`, `rolekit beat demo --ok --count 0 --proof p0` and `rolekit drill blind-reader`. Each one exits non-zero and writes no file.
+2. Run `rolekit init --sandbox`. Register `reader-a` with `--scope default --interval 300 --late-after 3`.
+3. At `T0`, run `rolekit beat reader-a --ok --count 0 --proof cursor-0`. State is `ok`, `last_beat_kind` is `ok`, `last_count` is 0, and no alarm prints.
+4. Run `rolekit tick --now T0+901s`. State is `late`. Stdout has exactly one line `ALARM reader-a late`.
+5. Run `rolekit tick --now T0+1201s`. Stdout has no `ALARM` line. `repeat_count` is 1. The `fake` adapter counts 0 model wakes.
+6. Register `reader-b`. Send 20 `rolekit beat reader-b --fail --reason timeout`. State is `failing`, `last_beat_kind` is `fail`, exactly one `ALARM reader-b failing` line printed, `repeat_count` is 19, and model wakes are 0.
+7. Run `rolekit beat reader-b --ok --count 4 --proof cursor-4`. State is `ok`, `episode_id` is null, and stdout has exactly one line `RECOVERED reader-b cursor-4`.
+8. Run `rolekit monitor require-canary reader-a`. An `--ok` beat with no `--canary` leaves the episode open and `canary_required` at 1. An `--ok --canary` beat closes the episode and clears the flag.
+9. Run `rolekit beat reader-b --needs-hands --runbook "pair the device"`. State is `needs-hands`, `runbook_step` holds the text, and 3 more `tick` calls print no alarm and wake no model.
 
-- Phase 0 prerequisites in existing operator tools (outside this repository).
-- No internal `rolekit` phase dependencies (Decision 12).
+## Requirement tests
 
-## Acceptance Test Drill: `rolekit drill blind-reader`
+| ID | Test |
+|---|---|
+| GEN-1 | `drill blind-reader` step 1 |
+| GEN-2 | `cargo test guard::drill_refuses_home_without_sandbox_mark` |
+| GEN-3 | `cargo test cli::exit_codes_0_2_1` |
+| GEN-4 | `cargo test cli::version_prints_sha` |
+| GEN-5 | `drill blind-reader` steps 4 and 5 |
+| KEY-1 | `cargo test key::label_rules` |
+| KEY-2 | `cargo test key::length_limit` |
+| KEY-3 | `cargo test key::refuses_session_id_shapes` |
+| STO-1 | `cargo test store::one_wal_file` |
+| STO-2 | `cargo test store::scope_not_empty` |
+| STO-3 | `cargo test store::events_append_only` |
+| MON-1 | `drill blind-reader` step 3 |
+| MON-2 | `drill blind-reader` steps 3 and 6 |
+| MON-3 | `drill blind-reader` step 4 |
+| MON-4 | `drill blind-reader` steps 5 and 6 |
+| MON-5 | `drill blind-reader` step 6 |
+| MON-6 | `drill blind-reader` step 7 |
+| MON-7 | `drill blind-reader` step 9 |
+| MON-8 | `drill blind-reader` step 8 |
+| MON-9 | `cargo test monitor::quiet_hours_hold_alarm` |
+| MON-10 | Exit test 2 |
+| RUN-1 | `cargo test fake::six_calls` |
+| RUN-2 | `cargo test fake::spawn_labels_and_session` |
 
-Verbatim requirement from the plan:
+## Exit test
 
-> `rolekit drill blind-reader`: one ok beat with count 0 leaves `ok`. Clock +3 intervals: `tick` prints exactly one alarm, a second `tick` prints none. 20 failed beats: one alarm, zero model wakes. One ok beat: one "recovered" line with the cursor. With `ROLEKIT_HOME` unset every command exits non-zero.
-
-Drill steps executed offline on `ROLEKIT_HOME=$(mktemp -d)`, fake runner, and injected clock:
-
-1. Isolation guard check: unset `ROLEKIT_HOME`, then run `rolekit tick`, `rolekit beat demo --ok --count 0 --proof p0`, and `rolekit drill blind-reader`. Assert every invocation exits non-zero and touches no host file.
-2. Sandbox setup: set `ROLEKIT_HOME=$(mktemp -d)` and fake runner. Run `rolekit init`. Register monitor `reader-a` with `--scope default --interval 300 --late-after 3`.
-3. Empty read stays `ok`: at clock `T0`, run `rolekit beat reader-a --ok --count 0 --proof cursor-0`. Assert monitor state is `ok`, `last_beat_kind` is `ok`, `last_count` is `0`, and emitted alarms equal `0`.
-4. Silence alarms once: advance clock to `T0 + 901s` (+3 intervals) and run `rolekit tick`. Assert monitor state is `late` and stdout prints exactly one alarm line.
-5. Second tick stays silent: advance clock to `T0 + 1201s` and run `rolekit tick`. Assert stdout prints zero alarm lines, `repeat_count` increments by 1, and fake runner records zero model wakes.
-6. Repeated failure beats alarm once: register `reader-b` and send 20 consecutive `rolekit beat reader-b --fail --reason timeout` calls. Assert state is `failing`, total emitted alarms equal `1`, `repeat_count` equals `19`, and fake runner records zero model wakes.
-7. Recovery emits cursor: run `rolekit beat reader-b --ok --count 4 --proof cursor-4`. Assert state returns to `ok`, `episode_id` clears, and stdout emits exactly one `recovered` line containing `cursor-4`.
-8. Canary gate after upgrade: mark `canary_required = 1` on `reader-a`. Assert a normal beat cannot clear `canary_required` until a passing canary read executes.
-
-## Exit Test
-
-1. Offline build gate: `cargo test` and `rolekit drill blind-reader` pass on the installed release binary (`P11`).
-2. Live soak: external readers and CI billing each emit `rolekit beat`. Over 7 days live, every outage alarms once inside its deadline.
-3. Retirement: delete `readers_watch.py`, reader-to-AM wakes, and `watched.json` supervisor ids in the same change.
+1. `cargo test` and `rolekit drill blind-reader` pass on the installed binary.
+2. Live for 7 days: each reader and the CI billing check call `beat`, and each outage gives exactly one alarm inside its deadline.
+3. The three items under "Retires" are deleted in the same change.

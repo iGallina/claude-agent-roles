@@ -1,51 +1,72 @@
-# Phase 4: Spawn Door, Guards, and Role Permission Presets
+# Phase 4: spawn admission, guards and permission presets
 
-Summary: Build the spawn door (`C6`, `R7`), the `pools` table, the pure guard function (`C7`), and role permission presets generated from the door table. Close every spawn side door and stop interactive harness permission prompts for two-way commands.
+Summary: Phase 4 builds `rolekit spawn` with its six checks, the `pools` table, the pure guard `rolekit check`, and one permission preset for each role from the door table.
 
-**Phase 4 enforces every spawn admission gate and generates unattended role permission presets from the closed door table.** Valid spawns stamp `role`, `spawned_by_role`, and `scope` labels on every created session.
+**After Phase 4, each spawn passes through one admission path, and a `two-way` command raises no permission prompt.** Each test and each drill runs offline: `ROLEKIT_HOME` from `rolekit init --sandbox`, the `fake` adapter, an injected clock, no network. Names and requirement IDs come from [SPEC.md](../SPEC.md). Where this file and `SPEC.md` differ on a name or a requirement, `SPEC.md` wins.
 
 ## Scope
 
 | Area | Deliverable |
 |---|---|
-| `C6` spawn door (`R7`, `P7`) | `rolekit spawn --role <key>` enforces all six gates: `may_spawn` edge (which also enforces depth limit), pool allowed for `scope`, provider-model option map, pool open state, unattended permission preset, and work-in-progress (WIP) limit. Records `spawned_by_role`, copies `origin` verbatim (`R4`), writes the fixed report line, and attaches labels `role`, `spawned_by_role`, and `scope`. |
-| `pools` table | Tracks provider and account pools, scope allowances, `closed_until` UTC timestamp, and WIP limits. |
-| `C7` guards | Pure function `rolekit check <verb> <args>` returning allow or deny with the valid `rolekit` command. Includes the isolation guard (`P9`), pre-push leak scan gate, and harness hook wiring to block bare `create_agent` or direct runner calls. |
-| Permission presets per role (owner config gate) | Generate per-role unattended permission presets from the `SPEC.md` Section 7.3 closed door table (`R8`) so two-way commands (such as worktree git writes and read-only memory queries) never raise interactive prompts. Open prompts past `N` minutes emit one `BLOCKED` row with the exact call. |
-| Closed-pool drill | `drills/closed-pool` verifies that a closed pool prints `closed until T` and never shifts work to a disallowed provider. |
+| Spawn admission (C6) | `SPN-1` to `SPN-8`. |
+| `pools` | Provider and account pools, allowed scopes, `closed_until`, work-in-progress limit. |
+| Guards (C7) | `rolekit check <verb> <args>`, the push guard with the leak scan, and the harness hook that denies a bare session-create call. |
+| Permission presets | `PRE-1` and `PRE-2`. The presets are an owner gate. |
 
-## What It Retires
+## Retires
 
-Retire these items in the same change once the exit test passes (`R8`):
-
-- `profile-run` (kept as a shim during shadow, then deleted)
-- Bare `create_agent` side door
-- Legacy temporary side-door spawn allowances (closed by owner gate)
+In the same change, after the exit test passes: `profile-run` (a shim in shadow first), the bare `create_agent` path, and the legacy temporary spawn allowances (owner gate).
 
 ## Dependencies
 
-- Phase 3 ([phase-3-lifecycle.md](phase-3-lifecycle.md)): `leases`, `roster`, lifecycle labels, and `tick`.
-- Owner config gate approval for generated per-role permission presets and ending legacy temporary spawn allowances.
+- Phase 3: `leases`, `roster`, lifecycle, `tick`.
+- The owner approves the generated presets and the end of the legacy allowances.
 
-## Acceptance Test Drill: `rolekit drill spawn-gates`
+## Drill 1: `rolekit drill spawn-gates`
 
-Verbatim requirement from the plan:
+The plan requires exit 2 for five cases, and exit 0 with the labels `role`, `spawned_by_role`, `scope` on a valid spawn:
 
-> `rolekit drill spawn-gates`: exit 2 for a worker that spawns a worker, a client A role on a client B pool, a pool closed until T (T is printed), a provider-B spec that carries provider-A options, and a missing unattended preset. Exit 0 with labels `role`, `spawned_by_role`, `scope` on a valid spawn.
+- a worker that spawns a worker
+- a client A role on a client B pool
+- a pool closed until T (the output has T)
+- a provider-B spec that carries provider-A options
+- an absent unattended preset
 
-Drill steps executed offline on `ROLEKIT_HOME=$(mktemp -d)`, fake runner, and injected clock:
+1. As `worker+a`, run `rolekit spawn --role worker+b`. Exit code is `2`. The `fake` adapter shows zero `spawn` calls.
+2. Run a spawn of a role with `scope` = `client-a` on a pool that allows only `client-b`. Exit code is `2`.
+3. Close the pool until time `T`. Run a spawn on it. Exit code is `2` and stdout has `closed until <T>`.
+4. Run a spawn of a provider-B role spec that has a provider-A option. Exit code is `2`.
+5. Run a spawn of an unattended role with no permission preset. Exit code is `2`.
+6. Fill the work-in-progress limit of the pool. Run one more spawn. Exit code is `2`.
+7. Run a valid spawn of `worker+ok`. Exit code is `0`. The brief has the fixed report line and the origin of the parent row. The session has the labels `role`, `spawned_by_role` and `scope`.
 
-1. Deny unauthorized edge (`may_spawn` and depth limit): call `rolekit spawn --role worker+b` under caller `worker+a`. Assert exit code `2` and zero adapter `spawn` calls.
-2. Deny cross-scope pool: call `rolekit spawn --role worker+a` (`scope = client-a`) targeting a pool restricted to `client-b`. Assert exit code `2` and zero adapter `spawn` calls.
-3. Deny closed pool with timestamp: mark the target pool closed until UTC timestamp `T` and call `rolekit spawn` against that pool. Assert exit code `2` and output prints `T`.
-4. Deny mismatched provider options: attempt to spawn a provider-B role spec containing provider-A option flags. Assert exit code `2` and zero adapter `spawn` calls.
-5. Deny missing unattended preset: attempt to spawn an unattended role whose spec omits the unattended permission preset. Assert exit code `2` and zero adapter `spawn` calls.
-6. Deny WIP overflow: fill the role's WIP limit and attempt one additional spawn. Assert exit code `2`.
-7. Allow valid spawn with labels: call `rolekit spawn --role worker+ok` from an authorized parent on an open, in-scope pool with valid options and preset. Assert exit code `0`, fixed report line written, and fake runner session carries exact labels `role`, `spawned_by_role`, and `scope`.
+## Drill 2: `rolekit drill closed-pool`
 
-## Exit Test
+1. Close the only pool that the roster allows for a role. Keep a second provider open that the roster does not allow.
+2. Run the spawn. Exit code is `2`, stdout has `closed until <T>`, and the `fake` adapter shows zero `spawn` calls on the second provider.
 
-1. Offline build gate: `cargo test`, `rolekit drill spawn-gates`, and `drills/closed-pool` pass on the installed release binary (`P11`).
-2. Live verification: harness hook denies bare `create_agent` calls with the valid `rolekit spawn` command. `rolekit doctor` finds zero live sessions missing `spawned_by_role`.
-3. Live unattended builder night: run one unattended builder night with 0 permission prompts for two-way commands.
-4. Retirement: delete `profile-run`, the bare `create_agent` side door, and legacy temporary spawn allowances in the same change.
+## Requirement tests
+
+| ID | Test |
+|---|---|
+| SPN-1 | `drill spawn-gates` step 1 |
+| SPN-2 | `drill spawn-gates` step 2 |
+| SPN-3 | `drill spawn-gates` step 4 |
+| SPN-4 | `drill spawn-gates` step 3 and `drill closed-pool` step 2 |
+| SPN-5 | `drill spawn-gates` step 5 |
+| SPN-6 | `drill spawn-gates` step 6 |
+| SPN-7 | `drill spawn-gates` step 7 |
+| SPN-8 | `cargo test spawn::role_outside_may_spawn_refused` |
+| PRE-1 | `cargo test preset::generated_from_door_table` |
+| PRE-2 | `cargo test preset::old_prompt_gives_one_blocked_row` |
+| GRD-1 | `cargo test guard::check_is_pure` |
+| GRD-2 | `cargo test guard::one_way_command_denied_and_waits` |
+| GRD-3 | `cargo test guard::hook_denies_bare_create` and exit test 2 |
+| GRD-4 | `cargo test guard::push_runs_leak_scan` |
+
+## Exit test
+
+1. `cargo test`, `rolekit drill spawn-gates` and `rolekit drill closed-pool` pass on the installed binary.
+2. Live: the harness hook denies a bare `create_agent` call and prints the valid `rolekit spawn` command. No live session is without `spawned_by_role`.
+3. Live: one unattended builder night with 0 permission prompts for `two-way` commands.
+4. The three items under "Retires" are deleted in the same change.

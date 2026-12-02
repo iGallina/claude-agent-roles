@@ -1,44 +1,52 @@
-# Phase 6: Docs, Default Presets, Release Binaries, and Second-Adopter Test
+# Phase 6: docs, default preset, release and second-adopter test
 
-Summary: Package `rolekit` for public adoption with complete documentation (`C14`), generated role prompts (`C10`), `presets/solo.json` as the default topology, tagged release binaries, and a clean-machine second-adopter verification.
+Summary: Phase 6 makes `rolekit` usable by a person who has only this repository. It ships docs, `presets/solo.json` as the default roster, tagged release binaries, and a test from a clean machine.
 
-**Phase 6 proves that any stranger can install `rolekit` from the README and pass every offline drill with zero accounts and zero models.**
+**Phase 6 proves that a stranger can install `rolekit` from the README and pass each drill with no account and no model.** Each test and each drill runs offline: `ROLEKIT_HOME` from `rolekit init --sandbox`, the `fake` adapter, an injected clock, no network. Names and requirement IDs come from [SPEC.md](../SPEC.md). Where this file and `SPEC.md` differ on a name or a requirement, `SPEC.md` wins.
 
 ## Scope
 
 | Area | Deliverable |
 |---|---|
-| `C14` documentation | Ship `docs/runbook.md`, `docs/adapter-guide.md`, `docs/limits.md`, and an anonymized `docs/failure-catalog.md` with zero client, host, account, or secret terms. |
-| `C10` prompt and protocol generation | Implement `rolekit build` to generate `PROTOCOL.md` and harness role prompts from `roster.json` and spec data (`R8`). Remove prose rules once code enforces them. |
-| Default presets and examples (Decision 7) | Ship `presets/solo.json` (default: owner-facing role, Worker, Researcher), `presets/six-roles.json`, `examples/two-roles/`, and `examples/six-roles/`. Keep private rosters outside this repository under `$XDG_CONFIG_HOME` or `$HOME/.config/`. |
-| CI and tagged release binaries | Ship `.github/workflows/ci.yml` (`cargo test`, all offline drills, Python tests, `scripts/leak_scan.py`) and `.github/workflows/release.yml` publishing tagged static binaries (owner release gate). Fix `LICENSE` header if needed so SPDX detection reports MIT cleanly. |
-| Second-adopter test | Run a clean-machine test following only `README.md` with no private config, no model API key, no account, and no network access during drills. |
+| Docs (C14) | `docs/runbook.md`, `docs/adapter-guide.md`, `docs/limits.md`, and an anonymized `docs/failure-catalog.md`. |
+| Presets | `presets/solo.json` (default: one owner-facing role, Worker, Researcher), `presets/six-roles.json`, `examples/two-roles/`, `examples/six-roles/`. A private roster stays outside this repository. |
+| CI and release | `.github/workflows/ci.yml` and `.github/workflows/release.yml` with tagged static binaries. Each published release is an owner gate. |
+| Prompt generation (C10) | `rolekit build` generates `PROTOCOL.md` and the role prompts from the roster (`REL-5`). `scripts/build.py` and the Python tests stay until `rolekit build` gives the same output. |
+| Second-adopter test | The drill below. |
 
-## What It Retires
+## Retires
 
-- None for live operator tools (`scripts/build.py` retires once `rolekit build` replaces it and passes packaging parity tests).
+Nothing.
 
 ## Dependencies
 
-- Phases 1 through 5 ([phase-1-monitor.md](phase-1-monitor.md), [phase-2-ledger.md](phase-2-ledger.md), [phase-3-lifecycle.md](phase-3-lifecycle.md), [phase-4-spawn.md](phase-4-spawn.md), [phase-5-desk-adapter.md](phase-5-desk-adapter.md)).
-- Owner gate to publish tagged release binaries.
+- Phases 1 to 5.
 
-## Acceptance Test: Stranger Test from a Clean Machine
+## Test: second adopter on a clean machine
 
-Verbatim requirement from the plan:
+The plan requires: a stranger runs each drill from the README with no account and no model.
 
-> A stranger runs all drills from the README with no account and no model.
+The machine has no private file, no model key and no account. It has no network after the download of the binary or the source.
 
-Verification steps executed on a clean machine (or clean container) with no private credentials, no model provider keys, and no network access after fetching the release binary or source tarball:
+1. Download or build `rolekit` from `README.md` alone.
+2. Run `rolekit init --sandbox`. `presets/solo.json` loads as the roster with no other file. Then load `presets/six-roles.json`.
+3. Run `cargo test` (from source) and each drill: `blind-reader`, `lost-reply`, `door-replay`, `replace-holder`, `spawn-gates`, `closed-pool`, `desk-flood`, `adapter --fixture paseo`, `bad-summarizer`. Each exits `0`.
+4. Run `rolekit doctor`. It prints the embedded SHA and the capability level of each verb.
+5. Run `python3 scripts/leak_scan.py`. It prints `leak-scan: 0 hits`.
 
-1. Download or build `rolekit` following `README.md` only.
-2. Verify `presets/solo.json` loads as the default topology with zero private config files.
-3. Run `ROLEKIT_HOME=$(mktemp -d)` with the fake runner and injected clock.
-4. Run `cargo test` (from source) and execute every drill listed in the README: `rolekit drill blind-reader`, `rolekit drill lost-reply` (plus the 3-case door/origin replay), `rolekit drill replace-holder`, `rolekit drill spawn-gates`, `rolekit drill desk-flood`, `rolekit drill adapter --fixture paseo`, and `rolekit drill bad-summarizer`.
-5. Assert every drill exits `0`, `rolekit doctor` prints the embedded git SHA and verb capability matrix, and `python3 scripts/leak_scan.py` reports `leak-scan: 0 hits`.
+## Requirement tests
 
-## Exit Test
+| ID | Test |
+|---|---|
+| REL-1 | Second-adopter test steps 1, 3 and 4 |
+| REL-2 | Second-adopter test step 2 |
+| REL-3 | `ci.yml` run on the release commit, and second-adopter test step 5 |
+| REL-4 | Exit test 3 |
+| REL-5 | `cargo test build::protocol_and_prompts_from_roster` |
+| REL-6 | `cargo test docs::required_files_exist` |
 
-1. Offline stranger test passes on a clean machine with `ROLEKIT_HOME=$(mktemp -d)`, fake runner, injected clock, no account, no model, and no network.
-2. Tagged release workflow builds and publishes reproducible binaries and passes `ci.yml` + `scripts/leak_scan.py`.
-3. Live fleet runs a tagged release binary rather than a working tree checkout (`SPEC.md` Section 14).
+## Exit test
+
+1. The second-adopter test passes.
+2. The release workflow builds the tagged binaries after `ci.yml` and the leak scan pass.
+3. `rolekit doctor` on the live fleet shows a tagged release, not a working tree.
