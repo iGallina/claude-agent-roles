@@ -4,6 +4,39 @@ Summary: This document specifies `rolekit`, a replicable, code-controlled multi-
 
 **`rolekit` is one Rust CLI binary that acts as the single door over one local SQLite store.** A role is a state file plus a queue, and a session is only a temporary visit to that role. Two tools share this specification, envelope, and store: the core coordination kit (components C1 through C14) and the Owner Desk (`rolekit desk`, built last in Phase 5).
 
+## Field names
+
+This table is the single source for every name that code shares. A builder MUST copy these names exactly. This table wins over any other text in this repository.
+
+| Group | Name | Values and rule |
+|---|---|---|
+| Home | `ROLEKIT_HOME` | Environment variable that holds the store and payload files. When it is unset, every command exits non-zero. |
+| Exit codes | `0`, `2`, `1` | `0` = accepted. `2` = refused by a rule (the refusal names the rule and the valid command). `1` = any other error. |
+| Time | `*_at`, `*_until` | UTC, RFC 3339 text (`2026-01-31T12:00:00Z`), stamped by the CLI clock. `tick --now <time>` injects the clock. |
+| Role key | `role_key` | Column and field name for a role key (grammar: Section 3). Examples: `cos`, `pm+checkout`. |
+| Lease | `role_key`, `generation`, `state`, `holder_session_id`, `spawned_by_role`, `reply_to_role`, `scope` | `state` is one of `vacant`, `active`, `rotating`, `retired`. `generation` is an integer that grows by 1 on each bind. `holder_session_id` exists only in `leases`. |
+| Envelope | `id`, `idempotency_key`, `kind`, `from_role`, `to_role`, `reply_to_role`, `spawned_by_role`, `scope`, `generation`, `origin`, `door`, `decided`, `status`, `payload_path`, `due_at`, `created_at` | One row of `messages`. `generation` is the lease generation of the sender. `door` and `decided` are null on a row that is not an `ask`. |
+| Envelope `kind` | `report`, `ask`, `answer`, `escalate`, `delegate`, `stopped-no-report`, `alarm` | Closed set. |
+| Envelope `status` | `queued`, `delivered`, `acked`, `closed` | Internal message. |
+| Outward `status` | `pending_approval`, `approved`, `sending`, `sent`, `uncertain` | Outward send. `uncertain` never replays. |
+| Report state | `DONE`, `BLOCKED`, `PARTIAL` | Argument of `report --status`. |
+| Origin | `origin{who, at, verbatim, source}` | Immutable. `who` = principal. `at` = time the principal wrote the text. `verbatim` = the exact text, never translated. `source` = stable reference to where the text came from. |
+| Ask option | `{label, effect, undo}` plus `recommended` | `effect` is one effector id from the door table. `undo` is the command that reverses the effect, or null. `recommended` is the index of the default option. |
+| Door | `door` | `two-way` or `one-way`. Lowercase, with a hyphen. No other value. |
+| Ask response | `PROCEED`, `WAIT <key>` | First line of `ask` stdout. `<key>` is `ASK-<id>`, where `<id>` is the envelope `id` of the `ask` row. |
+| Decided | `decided{rule, undo, override_until}` | Written by code on a `two-way` ask. `rule` = id of the door-table row that decided. `undo` = the undo command of the recommended option. `override_until` = `created_at` + 24 hours by default. |
+| Effector ids, `two-way` | `read`, `spawn-researcher`, `spawn-worker`, `worktree-write`, `push-unprotected`, `draft-pr`, `sandbox-test`, `internal-choice`, `job-pause`, `archive-ephemeral`, `docs-write`, `report` | Rows of the door table (Section 7.3). Each is `two-way` only inside its sandbox. |
+| Effector ids, `one-way` | `outward-send`, `protected-merge`, `deploy`, `destructive-delete`, `spend`, `credentials`, `client-write`, `scope-cross`, `strategy-change`, `owner-fact`, `unknown` | `unknown` is the result for any effector that the table does not list. |
+| Door counter | `false_one_way` | Count of `unknown` results that the operator later marked reversible. |
+| Monitor state | `ok`, `late`, `failing`, `needs-hands` | Column `monitors.state`. |
+| Beat kind | `ok`, `fail`, `needs-hands` | Column `monitors.last_beat_kind`. Flags: `--ok --count <N> --proof <p>`, `--fail --reason <r>`, `--needs-hands --runbook <step>`. |
+| Monitor columns | `name`, `scope`, `interval_secs`, `late_after`, `state`, `last_ok_at`, `last_beat_at`, `last_beat_kind`, `last_count`, `last_proof`, `episode_id`, `repeat_count`, `runbook_step`, `canary_required`, `updated_at` | Table `monitors`. |
+| Event kind | `beat_ok`, `beat_fail`, `needs_hands`, `alarm_raised`, `alarm_suppressed`, `recovered`, `refused` | Column `events.kind`. Later phases add kinds. They never rename these. |
+| Monitor output | `ALARM <name> <state>`, `RECOVERED <name> <proof>` | One line of `tick` or `beat` stdout for each episode start and each episode end. |
+| Session labels | `role`, `spawned_by_role`, `scope` | The adapter attaches all three at `spawn`. |
+| Capability level | `enforced`, `detected`, `open` | One level for each verb: `spawn`, `send`, `report`, `rotate`, `archive`, `gate`. |
+| Tables | `roster`, `leases`, `messages`, `monitors`, `pools`, `events`, `desk_items` | One SQLite file under `ROLEKIT_HOME`. Each row of each table except `roster` has a non-empty `scope`. |
+
 ## 1. Conventions
 
 The key words `MUST`, `MUST NOT`, `SHOULD`, `SHOULD NOT`, and `MAY` in this document follow RFC 2119 and RFC 8174.
@@ -90,7 +123,7 @@ Scope rules:
 | `reply_to_role` | `role-key` | Target `role-key` for replies, inherited from spawn metadata or roster hierarchy. |
 | `spawned_by_role` | `role-key` | `role-key` of the spawner, recorded at spawn time and attached as an adapter label. |
 | `scope` | string | Security scope checked at spawn and delivery. |
-| `holder_generation` | integer | Lease `generation` of the sender or acknowledging holder. |
+| `generation` | integer | Lease `generation` of the sender or acknowledging holder. |
 | `origin` | object | Immutable `origin{who, at, verbatim, source}` record copied by code (Section 6). |
 | `decided` | object or null | Door-classifier output `decided{rule, undo, override_until}` for two-way `ask` rows (Section 7). |
 | `status` | enum | Current state in the message state machine (Section 9). |
