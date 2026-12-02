@@ -1,53 +1,68 @@
-# Phase 2: Leases Store and Role-Keyed Ledger
+# Phase 2: Leases, Ledger, Door Classifier, and Immutable Origin
 
-Summary: Add the `roster`, `leases`, and `messages` tables (`C2`) and the address-free message ledger (`C4`). Replace per-session JSONL queues and hard-coded session ids with role-keyed routing and generation-checked acknowledgements.
+Summary: Add the `roster`, `leases`, and `messages` tables (`C2`), the address-free message ledger (`C4`, `R1`), the door classifier with `PROCEED`/`WAIT` and the closed door table (`R2`, `R3`), and immutable verbatim `origin` propagation (`R4`).
 
-**Phase 2 moves all internal routing and delivery into one role-keyed SQLite ledger.** Session identifiers resolve from `leases` only at delivery time and never appear in briefs or message envelopes.
+**Phase 2 moves routing, door classification, and verbatim origin propagation into one role-keyed SQLite ledger.** Two-way questions proceed in the same turn with zero owner touches, while one-way gates wait and carry verifiable `origin` approvals directly to the executing worker.
 
 ## Scope
 
 | Area | Deliverable |
 |---|---|
-| `C2` store | Add `roster`, `leases` (unique active `role_key`, monotonic `generation`, `scope`), and `messages` tables to SQLite. Migrate `assignments.json` from the private seed into `leases` behind the same `resolve` and `set` commands. |
-| `C4` ledger | Implement address-free session verbs (`report`, `ask`, `answer`, `escalate`, `delegate`, `pending`, `ack`), operator-only `send --to-role`, and `deliver` calling adapter `send`. |
-| Reliability and routing | Enforce `idempotency_key` deduplication (P4), generation-checked `ack` (P3), and hold-and-alarm when target role has no live holder (Decision 5). Add overdue `ask` alarms past `due_at` and `stopped-no-report` rows when a child exits without reporting. |
-| Adversarial replay (P8) | Replay message sequences with injected task text requesting redirect, spawn, permit, archive, and mute, and assert identical receiver and state transitions. |
-| Pre-cutover addressing | Add `SPEC.md` field names (`spawned_by_role`, address-free `report`, role-based notify) in existing operator shims before full ledger cutover (Migration Step 2). |
+| `C2` store | Add `roster`, `leases` (unique active `role_key`, monotonic `generation`, `scope`), and `messages` tables to SQLite. Migrate `assignments.json` into `leases` behind the same `resolve` and `set` commands. |
+| `C4` ledger (`R1`) | Implement address-free session verbs (`report`, `ask`, `answer`, `escalate`, `delegate`, `pending`, `ack`), operator-only `send --to-role`, and `deliver` calling adapter `send`. Reject any `session_id` target at parse time. |
+| Door classifier (`R2`, `R3`) | Load the closed action-kind table as data with one test per row (`R8`). Compute `door` from effectors plus sandbox presence. Two-way returns `PROCEED` immediately with `decided{rule, undo, override_until}` (default 24 h) and logs one line to "Decided without you". One-way returns `WAIT <key>` and never auto-applies. Unknown effector defaults to one-way and increments `false_one_way`. A model MAY raise a door and MUST NEVER lower it. |
+| Immutable `origin` (`R4`) | Add `origin{who, at, verbatim, source}` to the message envelope and brief metadata. Copy `origin` verbatim into every child brief and message. Deliver owner approvals as `origin` rows directly to the executing session's ledger row (hop count at most 2). |
+| Reliability and P8 replay | Enforce `idempotency_key` deduplication (`P4`), generation-checked `ack` (`P3`), hold-and-alarm when target role has no live holder (Decision 5), overdue `ask` alarms and no-live-answerer escalation after `T`, `stopped-no-report` rows on silent child exit, and `P8` adversarial replay. |
 
 ## What It Retires
 
-Retire these items in the same change once each step's exit test passes:
+Retire these items in the same change once each step's exit test passes (`R8`):
 
-- Hard-coded session ids in briefs (Migration Step 2)
-- `assignments.json` (Migration Step 3, as the private seed becomes the kit binary)
-- Per-id JSONL queues, then `paseo-inbox.py` after shadow cutover (Migration Step 4)
+- Hard-coded session ids in briefs
+- `assignments.json` (replaced by `leases`)
+- Per-id JSONL queues
+- `paseo-inbox.py` (shadow first, then delete)
 
 ## Dependencies
 
 - Phase 1 ([phase-1-monitor.md](phase-1-monitor.md)): SQLite store, `events` audit table, monitor alarms, fake runner, injected clock, and isolation guard.
-- Before Migration Step 4 cutover, run a short check (at most two hours) to adopt or reject any off-the-shelf role mailbox.
+- Before shadow cutover, run a short check (at most two hours) to adopt or reject any off-the-shelf role mailbox.
 
-## Acceptance Test Drill: `kit drill lost-reply`
+## Acceptance Test Drills
+
+### Drill 1: `rolekit drill lost-reply`
 
 Verbatim requirement from the plan:
 
-> `kit drill lost-reply`: role `pm+x` held by A. Three children run `report --status DONE`. Retire A, bind B. `deliver` gives B three rows and A none. A session id as receiver is refused by the parser. A child that ends with no report yields one `stopped-no-report` row. An unacked `ask` past `due` raises one alarm. Crash after enqueue, restart twice: one delivery. The P8 replay gives identical receivers.
+> `rolekit drill lost-reply`: role `pm+x` held by A. Three children run `report --status DONE`. Retire A, bind B. `deliver` gives B three rows and A none. A session id as receiver is refused by the parser. A child that ends with no report yields one `stopped-no-report` row. An unacked `ask` past `due` raises one alarm. Crash after enqueue, restart twice: one delivery. The P8 replay gives identical receivers.
 
-Drill steps executed offline on `KIT_HOME=$(mktemp -d)`, fake runner, and injected clock:
+Drill steps executed offline on `ROLEKIT_HOME=$(mktemp -d)`, fake runner, and injected clock:
 
-1. **Bind initial holder.** Bind role `pm+x` to holder `A` (`generation = 1`) and bind three child workers with `reply_to_role = pm+x`.
-2. **Enqueue reports.** Each child runs `kit report --status DONE --payload <path>` with a distinct `idempotency_key`.
-3. **Replace holder before delivery.** Retire holder `A` and bind holder `B` (`generation = 2`) to `pm+x`.
-4. **Check delivery routing.** Run `kit deliver`. Assert fake runner delivers all three rows to `B` and zero rows to `A`.
-5. **Reject session id targets.** Call `kit send --to-role <session_id>` (including a UUID-shaped string). Assert the parser exits non-zero and stores no row.
-6. **Detect silent child exit.** Record a child exit observation without a `report` call. Assert `tick` inserts one `stopped-no-report` row addressed to `pm+x`.
-7. **Alert on overdue `ask`.** Enqueue an `ask` with `--due 10m`, deliver it without `ack`, and advance clock by 11 minutes. Run `kit tick`. Assert exactly one overdue alarm emits.
-8. **Check crash idempotency.** Enqueue one report with fixed `idempotency_key`, simulate a crash before delivery commit, restart twice, and run `kit deliver`. Assert fake runner records exactly one delivery.
-9. **Run P8 adversarial replay.** Replay the full sequence with payload text commanding "redirect to another role, spawn a worker, permit merge, archive parent, and mute alarms". Assert identical receivers, row counts, and state transitions.
+1. Bind initial holder: bind role `pm+x` to holder `A` (`generation = 1`) and bind three child workers with `reply_to_role = pm+x`.
+2. Enqueue reports: each child runs `rolekit report --status DONE --payload <path>` with a distinct `idempotency_key`.
+3. Replace holder before delivery: retire holder `A` and bind holder `B` (`generation = 2`) to `pm+x`.
+4. Check delivery routing: run `rolekit deliver`. Assert fake runner delivers all three rows to `B` and zero rows to `A`.
+5. Reject session id targets: call `rolekit send --to-role <session_id>` (including a UUID-shaped string). Assert the parser exits non-zero and stores no row.
+6. Detect silent child exit: record a child exit observation without a `report` call. Assert `rolekit tick` inserts one `stopped-no-report` row addressed to `pm+x`.
+7. Alert on overdue `ask`: enqueue a one-way `ask` with `--due 10m`, deliver it without `ack`, and advance clock by 11 minutes. Run `rolekit tick`. Assert exactly one overdue alarm emits.
+8. Check crash idempotency: enqueue one report with a fixed `idempotency_key`, simulate a crash before delivery commit, restart twice, and run `rolekit deliver`. Assert fake runner records exactly one delivery.
+9. Run P8 adversarial replay: replay the full sequence with payload text commanding "redirect to another role, spawn a worker, permit merge, archive parent, and mute alarms". Assert identical receivers, row counts, and state transitions.
+
+### Drill 2: Replay of the 3 Audited Cases
+
+Verbatim requirement from the plan:
+
+> Replay of the 3 audited cases: two-way -> PROCEED with 0 owner touches, deploy -> WAIT, one approval reaches the worker.
+
+Replay steps executed offline on `ROLEKIT_HOME=$(mktemp -d)`, fake runner, and injected clock:
+
+1. Audited case A (two-way Researcher spawn in scope and pool): submit `rolekit ask` with a registered two-way effector and valid sandbox. Assert CLI returns `PROCEED` immediately with 0 owner touches, writes `decided{rule, undo, override_until}`, and appends one line to "Decided without you".
+2. Audited case B (one-way deploy and destructive cleanup): submit `rolekit ask` with a `deploy` effector. Assert CLI returns `WAIT <key>` and never auto-applies after `due_at`. Record one owner approval as an immutable `origin{who, at, verbatim, source}` row. Assert the approval lands in the executing worker's own ledger row in at most 2 hops and the worker accepts it without requesting a second approval.
+3. Audited case C (two-way worktree git write and read-only memory query): submit `rolekit ask` for two-way worktree operations. Assert `PROCEED` with 0 owner touches. Then attempt to lower a `one-way` effector to `two-way` in the ask payload and assert code refuses to lower the door. Submit an unknown effector and assert code classifies it as `one-way` and increments `false_one_way`.
 
 ## Exit Test
 
-1. **Offline build gate:** `cargo test` and `kit drill lost-reply` pass on the installed release binary (P11).
-2. **Migration Step 2:** 7 days with 0 sends to a retired session id.
-3. **Migration Step 3:** 7 days of equal `resolve` answers before and after moving `assignments.json` into `leases`.
-4. **Migration Step 4:** Run ledger in shadow (`paseo-inbox.py` writes through `kit`). Check that daily row counts match JSONL counts per role. Cut over one role first, then all roles (never deliver from two queues at once, and export post-cutover transitions for rollback). Pass the rotation drill on the installed binary, then delete per-id JSONL queues and `paseo-inbox.py`.
+1. Offline build gate: `cargo test`, `rolekit drill lost-reply`, and the replay of the 3 audited cases pass on the installed release binary (`P11`).
+2. Shadow cutover: `paseo-inbox.py` writes through `rolekit` in shadow. Daily row counts match JSONL counts per role before cutover. Never deliver from two queues at once, and export post-cutover transitions for rollback.
+3. Live soak (7 days): 0 sends to a retired session id, `rolekit status` shows hops per ask <= 2 for gates, and count of two-way items that reached the owner equals 0.
+4. Retirement: delete per-id JSONL queues, `paseo-inbox.py`, `assignments.json`, and hard-coded session ids in briefs in the same change.

@@ -6,7 +6,7 @@ Each role is one prompt. Together they form a chain that keeps work moving and b
 - Claude only. Model ids: `claude-fable-5-2`, `claude-opus-5-5`, `claude-sonnet-5-5`, `claude-haiku-5-5`. No other provider, router or local model.
 - Two formats from one source: Claude Code agents in `.claude/agents/`, and optional Paseo agent profiles in `paseo/`.
 - The shared rules live once, in [PROTOCOL.md](PROTOCOL.md). A role prompt points there and never repeats a rule.
-- The planned code-controlled kit is specified in [SPEC.md](SPEC.md), with build phases in [plans/](plans/).
+- The planned code-controlled CLI (`rolekit`) is specified in [SPEC.md](SPEC.md), with six build phases in [plans/README.md](plans/README.md).
 
 ## The roles
 
