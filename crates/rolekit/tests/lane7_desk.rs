@@ -816,7 +816,8 @@ fn f104_widening_rule_needs_a_recorded_owner_approval() {
     )
     .unwrap();
     db.execute(
-        "INSERT INTO approvals VALUES (7, 7, 'abc', 'rev-1', '2026-01-31T12:00:00Z')",
+        "INSERT INTO approvals (ask_id, message_id, payload_sha256, source_revision, created_at)
+         VALUES (7, 7, 'abc', 'rev-1', '2026-01-31T12:00:00Z')",
         [],
     )
     .unwrap();
