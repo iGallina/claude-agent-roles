@@ -7,8 +7,8 @@ pub(crate) fn add_24h_utc(input: &str) -> Result<String, DoorError> {
     let invalid = || DoorError::InvalidTimestamp(input.to_string());
     let bytes = input.as_bytes();
 
-    // Minimum length: "YYYY-MM-DDTHH:MM:SSZ" (20 bytes)
-    if bytes.len() < 20 {
+    // Minimum length: "YYYY-MM-DDTHH:MM:SSZ" (20 bytes), ASCII only (F-50).
+    if !input.is_ascii() || bytes.len() < 20 {
         return Err(invalid());
     }
     if bytes[4] != b'-'
@@ -84,6 +84,9 @@ fn parse_u32(s: &str) -> Option<u32> {
 }
 
 fn parse_tz_offset(tz: &str) -> Option<i64> {
+    if !tz.is_ascii() {
+        return None;
+    }
     if tz == "Z" || tz == "z" {
         return Some(0);
     }

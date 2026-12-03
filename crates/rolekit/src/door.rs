@@ -1,52 +1,255 @@
 //! The real door classifier (DOOR-1 to DOOR-7, DOOR-10): the closed door table of `rolekit-door`,
 //! the sandbox checks of the caller, and the owner-topic registry. Pure rules live in the door
-//! crate; this module reads the environment (git branch, runner) and refuses on a bad input.
-use crate::error::Res;
-use crate::ledger::refuse;
+//! crate; this module reads the environment (git branch, store, pools, reports, sandbox mark) and
+//! refuses on a bad input.
+use crate::clock;
+use crate::error::{ERR, Res, fail, refuse_why};
 use crate::ledger::traits::{AskSpec, DoorCheck, Verdict};
+use crate::pools;
+use crate::state::Roster;
 use rolekit_door::{Door, DoorContext, DoorTable, Sandbox};
-use std::path::PathBuf;
+use rusqlite::{Connection, OptionalExtension, params};
+use std::path::{Path, PathBuf};
 use std::process::Command;
+
+/// Load the single JSON door table (F-47, Q7): `<home>/door-table.json` when present,
+/// else a `door_table` array/path inside `<home>/roster.json`, else the embedded default table.
+pub fn load_door_table(home: Option<&Path>) -> Res<DoorTable> {
+    if let Some(h) = home {
+        let table_path = h.join("door-table.json");
+        if table_path.exists() {
+            let text = std::fs::read_to_string(&table_path)
+                .or_else(|e| fail(ERR, format!("{}: {e}", table_path.display())))?;
+            return DoorTable::from_json(&text)
+                .or_else(|e| fail(ERR, format!("{}: {e}", table_path.display())));
+        }
+        let roster_path = h.join("roster.json");
+        if let Ok(text) = std::fs::read_to_string(&roster_path)
+            && let Ok(val) = serde_json::from_str::<serde_json::Value>(&text)
+            && let Some(dt) = val.get("door_table")
+        {
+            if let Some(arr) = dt.as_array() {
+                let raw = serde_json::to_string(arr)
+                    .or_else(|e| fail(ERR, format!("roster door_table: {e}")))?;
+                return DoorTable::from_json(&raw)
+                    .or_else(|e| fail(ERR, format!("roster door_table: {e}")));
+            }
+            if let Some(rel) = dt.as_str() {
+                let p = if Path::new(rel).is_absolute() {
+                    PathBuf::from(rel)
+                } else {
+                    h.join(rel)
+                };
+                let raw = std::fs::read_to_string(&p)
+                    .or_else(|e| fail(ERR, format!("{}: {e}", p.display())))?;
+                return DoorTable::from_json(&raw)
+                    .or_else(|e| fail(ERR, format!("{}: {e}", p.display())));
+            }
+        }
+    }
+    Ok(DoorTable::default_table().clone())
+}
 
 /// Classifies an ask. `cwd` is the directory whose git branch decides the `worktree` and `branch`
 /// sandboxes; `None` treats every sandbox as present (the offline drills).
 pub struct RealDoor {
     cwd: Option<PathBuf>,
+    home: Option<PathBuf>,
+    session: Option<String>,
+    now_secs: Option<i64>,
+    table: DoorTable,
 }
 
 impl RealDoor {
-    /// The sandbox of the caller: its current directory.
+    /// The sandbox of the caller: its current directory, `ROLEKIT_HOME`, `ROLEKIT_SESSION`, clock.
     pub fn cwd() -> RealDoor {
+        let home = std::env::var_os("ROLEKIT_HOME")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from);
+        let session = std::env::var("ROLEKIT_SESSION")
+            .ok()
+            .filter(|s| !s.is_empty());
+        let now_secs = clock::now_secs().ok();
+        let table =
+            load_door_table(home.as_deref()).unwrap_or_else(|_| DoorTable::default_table().clone());
         RealDoor {
             cwd: Some(std::env::current_dir().unwrap_or_default()),
+            home,
+            session,
+            now_secs,
+            table,
         }
     }
 
-    /// Every sandbox exists.
+    /// Every sandbox exists (used by offline drills and `TestDoor`).
     pub fn all() -> RealDoor {
-        RealDoor { cwd: None }
+        RealDoor {
+            cwd: None,
+            home: None,
+            session: None,
+            now_secs: None,
+            table: DoorTable::default_table().clone(),
+        }
     }
 
     pub fn in_dir(dir: PathBuf) -> RealDoor {
-        RealDoor { cwd: Some(dir) }
+        let home = std::env::var_os("ROLEKIT_HOME")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from);
+        let session = std::env::var("ROLEKIT_SESSION")
+            .ok()
+            .filter(|s| !s.is_empty());
+        let now_secs = clock::now_secs().ok();
+        let table =
+            load_door_table(home.as_deref()).unwrap_or_else(|_| DoorTable::default_table().clone());
+        RealDoor {
+            cwd: Some(dir),
+            home,
+            session,
+            now_secs,
+            table,
+        }
     }
 
-    /// DOOR-3: does the sandbox that a two-way row names exist? A session that is not in a git
-    /// worktree on a non-protected branch has no `worktree` or `branch` sandbox.
-    fn sandbox_met(&self, sb: Sandbox) -> bool {
-        let Some(cwd) = &self.cwd else { return true };
-        match sb {
-            Sandbox::Scope | Sandbox::Draft | Sandbox::SoftDelete | Sandbox::PausedSchedule => true,
-            Sandbox::Staging => std::env::var("ROLEKIT_RUNNER").is_ok_and(|v| v == "fake"),
-            Sandbox::Worktree | Sandbox::Branch => branch_of(cwd)
-                .is_some_and(|b| b != "HEAD" && !rolekit_door::is_protected_branch(&b)),
+    pub fn for_context(
+        cwd: PathBuf,
+        home: Option<PathBuf>,
+        session: Option<String>,
+        now_secs: Option<i64>,
+        table: DoorTable,
+    ) -> RealDoor {
+        RealDoor {
+            cwd: Some(cwd),
+            home,
+            session,
+            now_secs,
+            table,
         }
+    }
+
+    pub fn table(&self) -> &DoorTable {
+        &self.table
+    }
+
+    /// DOOR-3 (F-37): verify the real sandbox/condition for `effect` and `sb`.
+    pub fn sandbox_met_for(&self, effect: &str, sb: Sandbox) -> bool {
+        let Some(cwd) = &self.cwd else { return true };
+        match effect {
+            "worktree-write" | "docs-write" | "push-unprotected" | "draft-pr" => {
+                is_non_protected_branch(cwd)
+            }
+            "sandbox-test" => self.staging_met(),
+            "spawn-researcher" => self.spawn_sandbox_met("researcher", false),
+            "spawn-worker" => self.spawn_sandbox_met("worker", true),
+            "archive-ephemeral" => self.archive_ephemeral_met(),
+            "read" | "internal-choice" | "report" | "job-pause" => self.scope_met(),
+            _ => match sb {
+                Sandbox::Worktree | Sandbox::Branch | Sandbox::Draft => {
+                    is_non_protected_branch(cwd)
+                }
+                Sandbox::Staging => self.staging_met(),
+                Sandbox::Scope | Sandbox::PausedSchedule => self.scope_met(),
+                Sandbox::SoftDelete => self.archive_ephemeral_met(),
+            },
+        }
+    }
+
+    fn staging_met(&self) -> bool {
+        let Some(home) = &self.home else {
+            return false;
+        };
+        if !home.join(crate::db::SANDBOX_MARK).exists() {
+            return false;
+        }
+        matches!(
+            std::env::var(crate::runner::RUNNER_VAR).as_deref(),
+            Ok("fake") | Err(_)
+        )
+    }
+
+    fn scope_met(&self) -> bool {
+        let (Some(home), Some(sid)) = (&self.home, &self.session) else {
+            return true;
+        };
+        let Ok(conn) = crate::db::open(home) else {
+            return false;
+        };
+        active_lease_role_scope(&conn, sid).is_some_and(|(_, scope)| !scope.trim().is_empty())
+    }
+
+    fn spawn_sandbox_met(&self, child_type: &str, needs_worktree: bool) -> bool {
+        let Some(cwd) = &self.cwd else { return true };
+        if needs_worktree && !is_non_protected_branch(cwd) {
+            return false;
+        }
+        let (Some(home), Some(sid)) = (&self.home, &self.session) else {
+            return false;
+        };
+        let Ok(conn) = crate::db::open(home) else {
+            return false;
+        };
+        let Some((role_key, scope)) = active_lease_role_scope(&conn, sid) else {
+            return false;
+        };
+        if scope.trim().is_empty() {
+            return false;
+        }
+        let caller_type = role_key.split('+').next().unwrap_or("");
+        let Ok(roster) = Roster::load(home) else {
+            return false;
+        };
+        let may_spawn = roster
+            .roles
+            .get(caller_type)
+            .is_some_and(|r| r.may_spawn.iter().any(|c| c == child_type));
+        if !may_spawn {
+            return false;
+        }
+        let Ok(all_pools) = pools::list_pools(&conn) else {
+            return false;
+        };
+        let now = self
+            .now_secs
+            .unwrap_or_else(|| clock::now_secs().unwrap_or(0));
+        all_pools.iter().any(|p| {
+            p.allows_scope(&scope)
+                && p.has_capacity()
+                && p.is_closed_at(now).ok().flatten().is_none()
+        })
+    }
+
+    fn archive_ephemeral_met(&self) -> bool {
+        let (Some(home), Some(sid)) = (&self.home, &self.session) else {
+            return false;
+        };
+        let Ok(conn) = crate::db::open(home) else {
+            return false;
+        };
+        let Some((role_key, scope)) = active_lease_role_scope(&conn, sid) else {
+            return false;
+        };
+        if scope.trim().is_empty() {
+            return false;
+        }
+        conn.query_row(
+            "SELECT EXISTS (
+                SELECT 1 FROM messages
+                WHERE kind = 'report'
+                  AND report_state = 'DONE'
+                  AND scope = ?1
+                  AND (to_role = ?2 OR from_role IN (
+                      SELECT role_key FROM leases WHERE spawned_by_role = ?2
+                  ))
+            )",
+            params![scope, role_key],
+            |r| r.get::<_, bool>(0),
+        )
+        .unwrap_or(false)
     }
 
     /// The door of one effect, with the caller's sandbox and an optional raise.
     fn door_of(&self, effect: &str, raise: bool) -> (String, Door) {
-        let table = DoorTable::default_table();
-        let Some(row) = table.get(effect) else {
+        let Some(row) = self.table.get(effect) else {
             let rule = if effect.is_empty() {
                 "no-effector"
             } else {
@@ -55,14 +258,26 @@ impl RealDoor {
             return (rule.into(), Door::OneWay);
         };
         let ctx = DoorContext {
-            sandbox: row.sandbox.filter(|s| self.sandbox_met(*s)),
+            sandbox: row.sandbox.filter(|s| self.sandbox_met_for(effect, *s)),
             hint: raise.then_some(Door::OneWay),
         };
-        (row.kind.clone(), table.door(effect, &ctx))
+        (row.kind.clone(), self.table.door(effect, &ctx))
     }
 }
 
-fn branch_of(dir: &std::path::Path) -> Option<String> {
+fn active_lease_role_scope(conn: &Connection, sid: &str) -> Option<(String, String)> {
+    conn.query_row(
+        "SELECT role_key, scope FROM leases WHERE holder_session_id = ?1 AND state = 'active' LIMIT 1",
+        params![sid],
+        |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
+    )
+    .optional()
+    .ok()
+    .flatten()
+}
+
+/// Current git branch of `dir`, or `None` if `dir` is not inside a git worktree.
+pub fn branch_of(dir: &Path) -> Option<String> {
     let out = Command::new("git")
         .args(["rev-parse", "--abbrev-ref", "HEAD"])
         .current_dir(dir)
@@ -75,10 +290,18 @@ fn branch_of(dir: &std::path::Path) -> Option<String> {
         .then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
 }
 
+pub fn is_non_protected_branch(dir: &Path) -> bool {
+    branch_of(dir).is_some_and(|b| b != "HEAD" && !rolekit_door::is_protected_branch(&b))
+}
+
 impl DoorCheck for RealDoor {
     fn classify(&self, spec: &AskSpec) -> Res<Verdict> {
         let Some(rec) = spec.options.get(spec.recommended) else {
-            return Err(refuse("DOOR-2", "recommended index is outside the options"));
+            return refuse_why(
+                "DOOR-2",
+                "recommended index is outside the options",
+                "rolekit ask --options <JSON_PATH>",
+            );
         };
         // DOOR-7: an input that lowers a door exits 2. A model may only raise.
         for o in &spec.options {
@@ -86,29 +309,40 @@ impl DoorCheck for RealDoor {
                 None | Some("one-way") => {}
                 Some("two-way") => {
                     if self.door_of(&o.effect, false).1 != Door::TwoWay {
-                        return Err(refuse(
+                        return refuse_why(
                             "DOOR-7",
                             format!(
                                 "option {:?} claims two-way, but code computes one-way for effect {:?}; a model may only raise a door (--raise)",
                                 o.label, o.effect
                             ),
-                        ));
+                            "rolekit ask --raise --options <JSON_PATH>",
+                        );
                     }
                 }
                 Some(other) => {
-                    return Err(refuse(
+                    return refuse_why(
                         "DOOR-1",
                         format!("option door {other:?} is not two-way or one-way"),
-                    ));
+                        "rolekit ask --options <JSON_PATH>",
+                    );
                 }
             }
         }
         let raise = spec.raise || rec.door.as_deref() == Some("one-way");
         let (rule, door) = self.door_of(&rec.effect, raise);
-        let table_undo = DoorTable::default_table()
+        let table_undo = self
+            .table
             .get(&rec.effect)
             .map(|r| r.undo.clone())
-            .filter(|u| !u.is_empty());
+            .filter(|u| !u.trim().is_empty());
+        // F-49: an empty/blank model-supplied undo must never override the door-table undo.
+        let undo = rec
+            .undo
+            .as_deref()
+            .map(str::trim)
+            .filter(|u| !u.is_empty())
+            .map(str::to_string)
+            .or(table_undo);
         Ok(Verdict {
             door: match door {
                 Door::TwoWay => "two-way",
@@ -116,7 +350,7 @@ impl DoorCheck for RealDoor {
             }
             .into(),
             rule,
-            undo: rec.undo.clone().or(table_undo),
+            undo,
         })
     }
 }
@@ -126,13 +360,14 @@ pub fn check_topic(topic: &str) -> Res<()> {
     if rolekit_door::is_owner_topic(topic) {
         return Ok(());
     }
-    Err(refuse(
+    refuse_why(
         "DOOR-10",
         format!(
             "topic {topic:?} is not in the owner-topic registry: {}",
             rolekit_door::OWNER_TOPICS.join(", ")
         ),
-    ))
+        "rolekit ask --options <JSON_PATH> --topic <OWNER_TOPIC>",
+    )
 }
 
 #[cfg(test)]
