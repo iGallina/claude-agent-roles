@@ -1,6 +1,6 @@
 //! Glue between the lane modules: code that joins two lanes lives here, not in a lane module.
 use crate::clock;
-use crate::error::{MANY, Res, fail};
+use crate::error::{NONE, Res, fail};
 use crate::leases;
 use std::path::Path;
 
@@ -118,7 +118,7 @@ pub fn refuse_live_lease(
     };
     if holder != id && runner.inspect(&holder)? == crate::runner::Agent::Live {
         return fail(
-            MANY,
+            NONE,
             format!(
                 "LSE-1: {role_key} has a live lease holder: {holder}. rolekit retire {role_key} first"
             ),

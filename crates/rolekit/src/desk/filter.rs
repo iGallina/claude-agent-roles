@@ -47,43 +47,49 @@ impl Default for Registry {
     }
 }
 
-/// `Ok` when the desk item has evidence with a registry record.
-pub fn check(item: &DeskItem, reg: &Registry) -> Result<(), Refusal> {
-    let (Some(ev), Some(rf)) = (item.filter_evidence, item.filter_ref.as_deref()) else {
+/// A claim of evidence: the kind, the registry record and whether the lookup ran.
+pub struct Claim<'a> {
+    pub evidence: Option<Evidence>,
+    pub record: Option<&'a str>,
+    pub lookup_ran: bool,
+}
+
+/// `Ok` when the claim has evidence with a registry record. `who` names the subject in a refusal.
+pub fn check_claim(c: &Claim, who: &str, reg: &Registry) -> Result<(), Refusal> {
+    let (Some(ev), Some(rf)) = (c.evidence, c.record) else {
         return Err(Refusal::new(
             "DSK-11",
-            format!(
-                "{} has no `filter_evidence` with a registry record",
-                item.key
-            ),
+            format!("{who} has no `filter_evidence` with a registry record"),
         ));
     };
     match ev {
         Evidence::Hands if reg.hands_steps.contains(rf) => Ok(()),
         Evidence::Hands => Err(Refusal::new(
             "DSK-12",
-            format!("{}: `{rf}` is not a step of the hands registry", item.key),
+            format!("{who}: `{rf}` is not a step of the hands registry"),
         )),
-        Evidence::OwnerOnly if rf == "owner-fact" && !reg.lookups.contains(&item.key) => {
-            Err(Refusal::new(
-                "DSK-13",
-                format!(
-                    "{}: `owner-fact` has no record that the lookup ran",
-                    item.key
-                ),
-            ))
-        }
+        Evidence::OwnerOnly if rf == "owner-fact" && !c.lookup_ran => Err(Refusal::new(
+            "DSK-13",
+            format!("{who}: `owner-fact` has no record that the lookup ran"),
+        )),
         Evidence::OwnerOnly if reg.one_way_rows.contains(rf) || reg.owner_topics.contains(rf) => {
             Ok(())
         }
         Evidence::OwnerOnly => Err(Refusal::new(
             "DSK-13",
-            format!(
-                "{}: `{rf}` is no `one-way` door row and no owner topic",
-                item.key
-            ),
+            format!("{who}: `{rf}` is no `one-way` door row and no owner topic"),
         )),
     }
+}
+
+/// `Ok` when the desk item has evidence with a registry record.
+pub fn check(item: &DeskItem, reg: &Registry) -> Result<(), Refusal> {
+    let claim = Claim {
+        evidence: item.filter_evidence,
+        record: item.filter_ref.as_deref(),
+        lookup_ran: item.lookup_ran || reg.lookups.contains(&item.key),
+    };
+    check_claim(&claim, &item.key, reg)
 }
 
 impl DeskStore {

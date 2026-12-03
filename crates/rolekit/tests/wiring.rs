@@ -55,7 +55,7 @@ fn pm_and_worker(b: &Box_) -> (String, String) {
 fn an_unknown_drill_lists_every_drill_name() {
     let b = Box_::sandbox();
     let r = b.run(&["drill", "nope"]);
-    assert_eq!(r.code, 64);
+    assert_eq!(r.code, 1);
     for name in [
         "blind-reader",
         "lost-reply",
@@ -204,7 +204,7 @@ fn set_refuses_a_key_whose_lease_holder_is_live() {
         &["set", "pm+y", &other, "--name", "p", "--desc", "d"],
         FAKE,
     );
-    assert_eq!(r.code, 3, "LSE-1: {}", r.err);
+    assert_eq!(r.code, 2, "LSE-1: {}", r.err);
     let holder: String = b
         .db()
         .query_row(

@@ -87,7 +87,7 @@ fn age(secs: u64) -> String {
 pub fn render(i: &Input) -> String {
     let mut o = String::new();
     o.push_str(&format!(
-        "adapter: {} (runner {})\n",
+        "adapter: {} (pinned runner version {})\n",
         i.caps.adapter, i.caps.runner_version
     ));
     for v in VERBS {
@@ -99,6 +99,11 @@ pub fn render(i: &Input) -> String {
         None => format!("installed {}, head unknown", i.installed_sha),
     };
     o.push_str(&format!("sha: {sha}\n"));
+    // REL-4: the fleet runs a tagged release; `release.yml` sets ROLEKIT_RELEASE_TAG.
+    match option_env!("ROLEKIT_RELEASE_TAG").filter(|t| !t.is_empty()) {
+        Some(t) => o.push_str(&format!("release: tag {t}\n")),
+        None => o.push_str("release: working tree (not a tagged release)\n"),
+    }
     let live: std::collections::BTreeSet<&String> = i.live.iter().collect();
     let held: std::collections::BTreeSet<&String> =
         i.leases.iter().filter_map(|l| l.holder.as_ref()).collect();
@@ -286,7 +291,33 @@ fn drill(rest: &[String], home: &Path) -> Res<i32> {
             println!("step 3: ok   doctor printed zero session ids and one level for each verb");
             Ok(0)
         }
-        _ => fail(USAGE, "usage: rolekit drill adapter --fixture paseo"),
+        [name, flag, which] if name == "adapter" && flag == "--conformance" => {
+            let cli_dir = home.join("conformance-cli");
+            let cli;
+            let fake = crate::adapters::FakeAdapter::new();
+            let adapter: &dyn crate::adapters::Adapter = match which.as_str() {
+                "fake" => &fake,
+                "cli" => {
+                    cli = crate::adapters::cli::CliAdapter::new(
+                        &cli_dir,
+                        vec!["sleep".into(), "30".into()],
+                    )?;
+                    &cli
+                }
+                other => return fail(USAGE, format!("no adapter {other:?}: fake or cli")),
+            };
+            match crate::adapters::conformance(adapter) {
+                Ok(()) => {
+                    println!("conformance: ok on {which} (six calls)");
+                    Ok(0)
+                }
+                Err(e) => fail(ERR, format!("conformance on {which}: {e}")),
+            }
+        }
+        _ => fail(
+            USAGE,
+            "usage: rolekit drill adapter --fixture paseo | --conformance fake|cli",
+        ),
     }
 }
 

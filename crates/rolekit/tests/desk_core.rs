@@ -190,7 +190,7 @@ mod desk {
         let a = s.create(&req("w", "a"), T0).unwrap();
         let b = s.create(&req("w", "b"), T0 + 1).unwrap();
         assert!(!a.queued && b.queued);
-        let gate = rolekit::desk::caps::spawn_gate(&s, "w", "alpha", T0 + 2).unwrap_err();
+        let gate = rolekit::desk::caps::spawn_gate(&s, None, T0 + 2).unwrap_err();
         assert_eq!(gate.req, "DSK-7");
         assert!(
             rolekit::desk::caps::promote_queued(&mut s, T0 + 3).is_empty(),

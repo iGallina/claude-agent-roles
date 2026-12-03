@@ -109,10 +109,15 @@ impl ProviderModelMap {
                 "provider {provider:?} is not listed in the provider-model map"
             ));
         };
-        let Some(model_opts) = pspec.models.get(model) else {
-            return Err(format!(
-                "model {model:?} is not listed for provider {provider:?}"
-            ));
+        let model_opts: &[String] = if model.is_empty() {
+            &[]
+        } else {
+            let Some(m) = pspec.models.get(model) else {
+                return Err(format!(
+                    "model {model:?} is not listed for provider {provider:?}"
+                ));
+            };
+            m
         };
         for opt_key in options.keys() {
             let allowed = model_opts.iter().any(|k| k == opt_key)
@@ -147,12 +152,19 @@ pub struct RoleSpec {
     pub scope: Option<String>,
     #[serde(default)]
     pub max_depth: Option<usize>,
+    /// The pool the roster binds the role to (used when `--pool` is absent).
+    #[serde(default)]
+    pub pool: Option<String>,
 }
 
 impl RoleSpec {
     pub fn effective_allowed_providers(&self) -> Vec<String> {
         if self.allowed_providers.is_empty() {
-            vec![self.provider.clone()]
+            if self.provider.is_empty() {
+                Vec::new()
+            } else {
+                vec![self.provider.clone()]
+            }
         } else {
             self.allowed_providers.clone()
         }
@@ -215,6 +227,7 @@ impl SpawnRoster {
                 allowed_two_way: None,
                 scope: Some("default".into()),
                 max_depth: Some(4),
+                pool: None,
             },
         );
         roles.insert(
@@ -230,6 +243,7 @@ impl SpawnRoster {
                 allowed_two_way: None,
                 scope: Some("default".into()),
                 max_depth: Some(4),
+                pool: None,
             },
         );
         roles.insert(
@@ -254,6 +268,7 @@ impl SpawnRoster {
                 ]),
                 scope: None,
                 max_depth: Some(4),
+                pool: None,
             },
         );
         roles.insert(
@@ -269,6 +284,7 @@ impl SpawnRoster {
                 allowed_two_way: Some(vec!["read".into(), "sandbox-test".into(), "report".into()]),
                 scope: None,
                 max_depth: Some(4),
+                pool: None,
             },
         );
 
@@ -278,26 +294,61 @@ impl SpawnRoster {
         }
     }
 
-    pub fn load(home: &Path, explicit: Option<&Path>) -> Res<Self> {
-        let candidate = match explicit {
-            Some(p) => p.to_path_buf(),
-            None => home.join("spawn-roster.json"),
-        };
-        match std::fs::read_to_string(&candidate) {
-            Ok(text) => serde_json::from_str(&text).or_else(|e| {
-                fail(
-                    ERR,
-                    format!("invalid spawn roster at {}: {e}", candidate.display()),
+    /// Converts the one roster (`roster.json`, SPEC names) to the spawn view.
+    pub fn from_roster(r: &crate::state::Roster) -> Self {
+        let providers = r
+            .provider_model_map
+            .iter()
+            .map(|(name, e)| {
+                (
+                    name.clone(),
+                    ProviderSpec {
+                        models: BTreeMap::new(),
+                        allowed_options: e.options.clone(),
+                    },
                 )
-            }),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound && explicit.is_none() => {
-                Ok(Self::default_roster())
-            }
-            Err(e) => fail(
-                ERR,
-                format!("cannot read spawn roster {}: {e}", candidate.display()),
-            ),
+            })
+            .collect();
+        let roles = r
+            .roles
+            .iter()
+            .map(|(name, role)| {
+                let spec = RoleSpec {
+                    may_spawn: role.may_spawn.clone(),
+                    provider: role.provider.clone().unwrap_or_default(),
+                    allowed_providers: Vec::new(),
+                    model: role.model.clone().unwrap_or_default(),
+                    options: role.options.clone(),
+                    unattended: role.unattended,
+                    permission_preset: role.permission_preset.clone(),
+                    allowed_two_way: role.allowed_two_way.clone(),
+                    scope: role.scope.clone(),
+                    max_depth: role.max_depth,
+                    pool: role.pool.clone(),
+                };
+                (name.clone(), spec)
+            })
+            .collect();
+        Self {
+            roles,
+            provider_models: ProviderModelMap { providers },
         }
+    }
+
+    /// The roster of the store: `<home>/roster.json` (one file, SPEC names); with none, the built-in
+    /// spawn roster. An explicit file wins over both.
+    pub fn load(home: &Path, explicit: Option<&Path>) -> Res<Self> {
+        if let Some(p) = explicit {
+            let text = std::fs::read_to_string(p)
+                .or_else(|e| fail(ERR, format!("cannot read roster {}: {e}", p.display())))?;
+            let r: crate::state::Roster = serde_json::from_str(&text)
+                .or_else(|e| fail(ERR, format!("invalid roster {}: {e}", p.display())))?;
+            return Ok(Self::from_roster(&r));
+        }
+        if !home.join("roster.json").exists() {
+            return Ok(Self::default_roster());
+        }
+        Ok(Self::from_roster(&crate::state::Roster::load(home)?))
     }
 }
 

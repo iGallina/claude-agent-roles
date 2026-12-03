@@ -1,5 +1,5 @@
-//! key grammar (`<role>`, `<role>+<area>`, ephemeral `<role>/<task name>`).
-//! fullmatch, lowercase, no spaces, `+` allowed inside the area.
+//! key grammar of SPEC Section 3: `<role>` and `<role>+<label>...`, labels of `[a-z0-9-]`.
+//! Full match, lowercase, no spaces, `+` allowed inside the area. A slash is refused (KEY-3).
 use rolekit::key::{Key, parse};
 
 fn ok(s: &str) -> Key {
@@ -12,10 +12,7 @@ fn bad(s: &str) {
 #[test]
 fn plain_role() {
     let k = ok("chief-of-staff");
-    assert_eq!(
-        (k.role.as_str(), k.area, k.task),
-        ("chief-of-staff", None, None)
-    );
+    assert_eq!((k.role.as_str(), k.area), ("chief-of-staff", None));
 }
 
 #[test]
@@ -41,7 +38,7 @@ fn valid_cases() {
         "project-manager+project-x",
         "account-manager+client-b+team-x",
         "chief-of-staff",
-        "a1+x.y-z",
+        "a1+x-y-z",
         "1abc",
         "project-manager+team-x",
     ] {
@@ -79,10 +76,13 @@ fn invalid_cases() {
 }
 
 #[test]
-fn ephemeral_task_key() {
-    let k = ok("task-worker/fix-race");
-    assert_eq!(k.task.as_deref(), Some("fix-race"));
-    assert_eq!(k.to_string(), "task-worker/fix-race");
+fn a_slash_key_is_refused_by_key_3() {
+    let e = parse("task-worker/fix-race").unwrap_err();
+    assert!(e.contains("KEY-3"), "{e}");
+    assert_eq!(
+        ok("task-worker+fix-race").to_string(),
+        "task-worker+fix-race"
+    );
 }
 
 #[test]
@@ -132,7 +132,6 @@ fn first_plus_splits_role_from_area() {
     let k = ok("account-manager+client-b+team-x");
     assert_eq!(k.role, "account-manager");
     assert_eq!(k.area.as_deref(), Some("client-b+team-x"));
-    assert_eq!(k.task, None);
     assert_eq!(k.to_string(), "account-manager+client-b+team-x");
     assert_eq!(
         k.labels(),

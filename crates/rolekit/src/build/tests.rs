@@ -68,6 +68,37 @@ fn check_mode_flags_a_stale_file() {
     assert_eq!(main(&[r, a(&["--check"])].concat()).unwrap(), OK);
 }
 
+/// The copy embedded in the binary covers every role and equals the checkout output.
+#[test]
+fn embedded_sources_equal_the_checkout() {
+    assert_eq!(render_embedded().unwrap(), render_all(&repo()).unwrap());
+}
+
+#[test]
+fn init_preset_checks_the_roster_and_skips_without_the_flag() {
+    let h = tempfile::tempdir().unwrap();
+    let a = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    assert_eq!(
+        init_preset(h.path(), &a(&["--sandbox"]), |_| Ok(0)).unwrap(),
+        None
+    );
+    let six = repo().join("presets/six-roles.json");
+    let args = a(&["--sandbox", "--preset", six.to_str().unwrap()]);
+    let got = init_preset(h.path(), &args, |left| {
+        assert_eq!(left, ["--sandbox"]);
+        Ok(0)
+    });
+    assert_eq!(got.unwrap(), Some(0));
+    assert!(h.path().join("roster.json").is_file());
+    let bad = h.path().join("bad.json");
+    std::fs::write(&bad, "{}").unwrap();
+    let args = a(&["--preset", bad.to_str().unwrap()]);
+    assert_eq!(
+        init_preset(h.path(), &args, |_| Ok(0)).unwrap_err().code,
+        DRIFT
+    );
+}
+
 mod docs {
     use super::*;
 

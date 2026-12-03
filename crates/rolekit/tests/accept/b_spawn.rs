@@ -71,7 +71,7 @@ fn spn_1_worker_cannot_spawn_worker() {
 }
 
 #[test]
-#[ignore = "pending: spawn"]
+
 fn spn_2_pool_refuses_other_scope() {
     let admission = Admission::new("pm+review");
     admission
@@ -81,7 +81,7 @@ fn spn_2_pool_refuses_other_scope() {
 }
 
 #[test]
-#[ignore = "pending: spawn"]
+
 fn spn_3_provider_rejects_foreign_options() {
     let mut admission = Admission::new("pm+review");
     admission.roster["roles"]["worker"]["options"] = json!({"extra":true});
@@ -89,7 +89,7 @@ fn spn_3_provider_rejects_foreign_options() {
 }
 
 #[test]
-#[ignore = "pending: spawn"]
+
 fn spn_4_closed_pool_prints_deadline_without_fallback() {
     let admission = Admission::new("pm+review");
     admission.sandbox.sql(&format!(
@@ -104,7 +104,7 @@ fn spn_4_closed_pool_prints_deadline_without_fallback() {
 }
 
 #[test]
-#[ignore = "pending: spawn"]
+
 fn spn_5_unattended_role_needs_preset() {
     let mut admission = Admission::new("pm+review");
     admission.roster["roles"]["worker"]
@@ -115,7 +115,7 @@ fn spn_5_unattended_role_needs_preset() {
 }
 
 #[test]
-#[ignore = "pending: spawn"]
+
 fn spn_6_full_pool_refuses_admission() {
     let admission = Admission::new("pm+review");
     admission
@@ -125,7 +125,7 @@ fn spn_6_full_pool_refuses_admission() {
 }
 
 #[test]
-#[ignore = "pending: spawn"]
+
 fn spn_7_admitted_child_carries_parent_origin_report_line_and_labels() {
     use rolekit::runner::{Fake, Runner};
     let admission = Admission::new("pm+review");
@@ -162,7 +162,7 @@ fn spn_7_admitted_child_carries_parent_origin_report_line_and_labels() {
 }
 
 #[test]
-#[ignore = "pending: spawn"]
+
 fn spn_8_parent_can_select_only_roles_in_may_spawn() {
     Admission::new("pm+review").refused("am+unlisted", "SPN-1");
 }

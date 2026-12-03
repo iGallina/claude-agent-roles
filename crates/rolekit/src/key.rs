@@ -5,68 +5,59 @@ use std::fmt;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Key {
     pub role: String,
+    /// Everything after the first `+`, segments joined by `+`.
     pub area: Option<String>,
-    pub task: Option<String>,
 }
 
-/// Role: `[a-z0-9][a-z0-9-]*`.
-fn role_ok(s: &str) -> bool {
-    let mut c = s.chars();
-    matches!(c.next(), Some('a'..='z' | '0'..='9'))
-        && c.all(|c| matches!(c, 'a'..='z' | '0'..='9' | '-'))
+/// SPEC Section 3: `label = alnum *( alnum / "-" )`, 1 to 32 bytes, no `--`.
+fn label_ok(s: &str) -> bool {
+    let b = s.as_bytes();
+    let alnum = |c: u8| c.is_ascii_lowercase() || c.is_ascii_digit();
+    (1..=32).contains(&b.len())
+        && alnum(b[0])
+        && alnum(b[b.len() - 1])
+        && !s.contains("--")
+        && b.iter().all(|&c| alnum(c) || c == b'-')
 }
 
-/// One segment: `[a-z0-9][a-z0-9._-]*`.
-fn segment_ok(s: &str) -> bool {
-    let mut c = s.chars();
-    matches!(c.next(), Some('a'..='z' | '0'..='9'))
-        && c.all(|c| matches!(c, 'a'..='z' | '0'..='9' | '-' | '.' | '_'))
-}
-
-/// Area: segments joined by `+` (label `area=client-a+team-x`).
-fn area_ok(s: &str) -> bool {
-    s.split('+').all(segment_ok)
-}
-
-fn task_ok(s: &str) -> bool {
-    segment_ok(s)
-}
-
+/// Parses a role key by SPEC `KEY-1` to `KEY-3`. An error names the requirement.
 pub fn parse(s: &str) -> Result<Key, String> {
-    let bad = |why: &str| Err(format!("invalid key {s:?}: {why}"));
-    if let Some((role, task)) = s.split_once('/') {
-        if !role_ok(role) {
-            return bad("role must match [a-z0-9][a-z0-9-]*");
-        }
-        if !task_ok(task) {
-            return bad("task name must match [a-z0-9][a-z0-9._-]*");
-        }
-        return Ok(Key {
-            role: role.into(),
-            area: None,
-            task: Some(task.into()),
-        });
+    let refuse = |req: &str, why: &str| {
+        Err(format!(
+            "refused {req}: invalid key {s:?}: {why}. Valid: <role-type>[+<segment>...], labels of [a-z0-9-]"
+        ))
+    };
+    // KEY-3: the shapes of a session id and the characters a key never holds.
+    if is_agent_id(s) {
+        return refuse(
+            "KEY-3",
+            "a UUID-shaped string is a session id, not a role key",
+        );
     }
-    if let Some((role, area)) = s.split_once('+') {
-        if !role_ok(role) {
-            return bad("role must match [a-z0-9][a-z0-9-]*");
-        }
-        if !area_ok(area) {
-            return bad("area must be segments [a-z0-9][a-z0-9._-]* joined by +");
-        }
-        return Ok(Key {
-            role: role.into(),
-            area: Some(area.into()),
-            task: None,
-        });
+    if let Some(c) = s
+        .chars()
+        .find(|c| c.is_uppercase() || c.is_whitespace() || matches!(c, ':' | '/' | '_'))
+    {
+        return refuse("KEY-3", &format!("{c:?} is not allowed"));
     }
-    if !role_ok(s) {
-        return bad("role must match [a-z0-9][a-z0-9-]*");
+    if s.len() > 128 {
+        return refuse("KEY-2", "a role key is at most 128 bytes");
     }
+    if let Some(l) = s.split('+').find(|l| !label_ok(l)) {
+        return refuse(
+            "KEY-1",
+            &format!(
+                "label {l:?} must be 1 to 32 bytes of [a-z0-9-], start and end with a letter or digit, no \"--\""
+            ),
+        );
+    }
+    let (role, area) = match s.split_once('+') {
+        Some((r, a)) => (r, Some(a.to_string())),
+        None => (s, None),
+    };
     Ok(Key {
-        role: s.into(),
-        area: None,
-        task: None,
+        role: role.into(),
+        area,
     })
 }
 
@@ -77,9 +68,6 @@ impl Key {
         if let Some(a) = &self.area {
             v.push(format!("area={a}"));
         }
-        if let Some(t) = &self.task {
-            v.push(format!("task={t}"));
-        }
         v
     }
 }
@@ -89,9 +77,6 @@ impl fmt::Display for Key {
         f.write_str(&self.role)?;
         if let Some(a) = &self.area {
             write!(f, "+{a}")?;
-        }
-        if let Some(t) = &self.task {
-            write!(f, "/{t}")?;
         }
         Ok(())
     }

@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::fs;
 
 #[test]
-#[ignore = "pending: spawn"]
+
 fn pre_1_generates_one_preset_per_role_from_the_door_table() {
     let s = Sandbox::new();
     let roles = json!({"worker":{"kind":"ephemeral"},"pm":{"kind":"perennial"}});
@@ -46,7 +46,7 @@ fn pre_1_generates_one_preset_per_role_from_the_door_table() {
 }
 
 #[test]
-#[ignore = "pending: spawn"]
+
 fn pre_2_overdue_prompt_reports_exact_call_once_to_parent() {
     let s = Sandbox::new();
     let worker = s.bind("worker+build", "pm+review");

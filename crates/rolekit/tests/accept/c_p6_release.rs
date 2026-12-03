@@ -66,7 +66,7 @@ fn rel_03_leak_scan_zero_hits_in_repo() {
 }
 
 #[test]
-#[ignore = "pending: release"]
+#[ignore = "pending: door-origin (drill door-replay) and triage (drill bad-summarizer)"]
 fn rel_01_all_drills_and_doctor_pass_offline_from_clean_sandbox() {
     // SPEC REL-1 / plans/phase-6-release.md: second-adopter test steps 1, 3, 4.
     // Every drill passes offline with no account, no model, and no network; doctor prints SHA & capabilities.
@@ -95,7 +95,6 @@ fn rel_01_all_drills_and_doctor_pass_offline_from_clean_sandbox() {
 }
 
 #[test]
-#[ignore = "pending: release"]
 fn rel_02_init_sandbox_loads_solo_default_and_six_roles_preset() {
     // SPEC REL-2 / plans/phase-6-release.md: second-adopter test step 2.
     // `rolekit init --sandbox` loads `presets/solo.json` as default roster with no private file;
@@ -122,7 +121,6 @@ fn rel_02_init_sandbox_loads_solo_default_and_six_roles_preset() {
 }
 
 #[test]
-#[ignore = "pending: release"]
 fn rel_03_ci_workflow_runs_cargo_drills_python_and_leak_scan() {
     // SPEC REL-3 / plans/phase-6-release.md: ci.yml runs cargo test, each drill, Python tests, leak scan on push.
     let ci_path = repo_root().join(".github/workflows/ci.yml");
@@ -162,7 +160,6 @@ fn rel_03_ci_workflow_runs_cargo_drills_python_and_leak_scan() {
 }
 
 #[test]
-#[ignore = "pending: release"]
 fn rel_04_release_workflow_and_doctor_flags_working_tree_vs_tag() {
     // SPEC REL-4 / plans/phase-6-release.md: exit test 3 & release.yml.
     // Live fleet runs a tagged release binary, not a working tree; release.yml builds tagged static binaries.
@@ -190,7 +187,6 @@ fn rel_04_release_workflow_and_doctor_flags_working_tree_vs_tag() {
 }
 
 #[test]
-#[ignore = "pending: release"]
 fn rel_05_build_generates_protocol_and_prompts_from_roster() {
     // SPEC REL-5 / plans/phase-6-release.md: build::protocol_and_prompts_from_roster.
     // `rolekit build` generates PROTOCOL.md and role prompts from the roster.
@@ -236,7 +232,7 @@ fn rel_06_required_docs_exist_and_cover_limits() {
 }
 
 #[test]
-#[ignore = "pending: release"]
+#[ignore = "pending: door-origin (drill door-replay) and triage (drill bad-summarizer)"]
 fn drill_p6_second_adopter_clean_machine() {
     // plans/phase-6-release.md "Test: second adopter on a clean machine" (steps 1-5).
     let root = repo_root();

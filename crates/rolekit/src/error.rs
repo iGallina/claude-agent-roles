@@ -7,15 +7,15 @@ pub const ERR: i32 = 1;
 /// Zero holders, no such holder, no entry.
 pub const NONE: i32 = 2;
 /// Two holders, or a holder exists.
-pub const MANY: i32 = 3;
+pub const MANY: i32 = 2;
 /// Drift, or a runner, state or roster error.
-pub const DRIFT: i32 = 4;
+pub const DRIFT: i32 = 1;
 /// Not in roster (also an invalid key).
-pub const ROSTER: i32 = 5;
+pub const ROSTER: i32 = 2;
 /// The isolation guard refused to run.
-pub const ISOLATION: i32 = 7;
+pub const ISOLATION: i32 = 2;
 /// Command line misuse.
-pub const USAGE: i32 = 64;
+pub const USAGE: i32 = 1;
 
 #[derive(Debug)]
 pub struct Fail {
