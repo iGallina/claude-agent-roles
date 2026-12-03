@@ -18,6 +18,28 @@ pub use crate::check::check;
 /// Raw JSON contents of the closed door table embedded at compile time.
 pub const DEFAULT_DOOR_TABLE_JSON: &str = include_str!("../data/door-table.json");
 
+/// The closed owner-topic registry (DOOR-10): a question with no effector names one of these.
+pub const OWNER_TOPICS: &[&str] = &[
+    "priorities",
+    "pricing",
+    "roster",
+    "authority",
+    "taste",
+    "client-relationship",
+    "budget",
+];
+
+/// True when `topic` is in the closed owner-topic registry.
+pub fn is_owner_topic(topic: &str) -> bool {
+    OWNER_TOPICS.contains(&topic)
+}
+
+/// True when `branch` is a protected branch name (`main`, `master`, `prod`, `production`,
+/// `release`, `release/*`) or empty.
+pub fn is_protected_branch(branch: &str) -> bool {
+    crate::check::is_protected_ref(branch)
+}
+
 static DEFAULT_TABLE: OnceLock<DoorTable> = OnceLock::new();
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -47,6 +69,8 @@ impl Door {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Sandbox {
+    /// Inside the scope of the caller: a read or a report needs no further sandbox.
+    Scope,
     Worktree,
     Branch,
     Draft,

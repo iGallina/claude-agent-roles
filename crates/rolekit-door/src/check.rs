@@ -126,7 +126,7 @@ fn is_allowed_git_push(args: &[&str]) -> bool {
     true
 }
 
-fn is_protected_ref(raw: &str) -> bool {
+pub(crate) fn is_protected_ref(raw: &str) -> bool {
     let lower = raw.to_ascii_lowercase();
     let name = lower
         .strip_prefix("refs/heads/")

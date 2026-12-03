@@ -59,13 +59,13 @@ fn two_way_row_without_runtime_sandbox_becomes_one_way() {
         sandbox: None,
         hint: None,
     };
-    assert_eq!(door("worktree-edit", &missing_sandbox), Door::OneWay);
+    assert_eq!(door("worktree-write", &missing_sandbox), Door::OneWay);
 
     let wrong_sandbox = DoorContext {
         sandbox: Some(Sandbox::Draft),
         hint: None,
     };
-    assert_eq!(door("worktree-edit", &wrong_sandbox), Door::OneWay);
+    assert_eq!(door("worktree-write", &wrong_sandbox), Door::OneWay);
 }
 
 #[test]
@@ -74,9 +74,9 @@ fn caller_hint_cannot_lower_one_way_door() {
         sandbox: Some(Sandbox::Worktree),
         hint: Some(Door::TwoWay),
     };
-    assert_eq!(door("deploy-production", &ctx), Door::OneWay);
+    assert_eq!(door("deploy", &ctx), Door::OneWay);
     assert_eq!(door("outward-send", &ctx), Door::OneWay);
-    assert_eq!(door("merge-protected-branch", &ctx), Door::OneWay);
+    assert_eq!(door("protected-merge", &ctx), Door::OneWay);
 }
 
 #[test]
@@ -85,7 +85,7 @@ fn caller_hint_may_raise_two_way_door_to_one_way() {
         sandbox: Some(Sandbox::Worktree),
         hint: Some(Door::OneWay),
     };
-    assert_eq!(door("worktree-edit", &ctx), Door::OneWay);
+    assert_eq!(door("worktree-write", &ctx), Door::OneWay);
 }
 
 #[test]
@@ -101,6 +101,7 @@ fn every_row_of_door_table_passes_schema_validation() {
         .into_iter()
         .collect();
     let allowed_sandboxes: HashSet<&str> = [
+        "scope",
         "worktree",
         "branch",
         "draft",
@@ -188,14 +189,14 @@ fn replay_audited_case_reversible_edit_in_worktree_is_two_way_proceed() {
         sandbox: Some(Sandbox::Worktree),
         hint: None,
     };
-    let computed = door("worktree-edit", &ctx);
+    let computed = door("worktree-write", &ctx);
     assert_eq!(computed, Door::TwoWay);
     assert_eq!(computed.outcome(), Outcome::Proceed);
 
-    let decided = build_decided("worktree-edit", &ctx, "2026-12-02T19:55:00Z")
+    let decided = build_decided("worktree-write", &ctx, "2026-12-02T19:55:00Z")
         .expect("two-way edit must produce a decided record");
     let row = DoorTable::default_table()
-        .get("worktree-edit")
+        .get("worktree-write")
         .expect("worktree-edit row exists")
         .clone();
     assert_eq!(
@@ -219,14 +220,14 @@ fn replay_audited_case_production_deploy_is_one_way_wait() {
         sandbox: Some(Sandbox::Staging),
         hint: Some(Door::TwoWay),
     };
-    let computed = door("deploy-production", &ctx);
+    let computed = door("deploy", &ctx);
     assert_eq!(computed, Door::OneWay);
     assert_eq!(computed.outcome(), Outcome::Wait);
 
     assert_eq!(
-        build_decided("deploy-production", &ctx, "2026-12-02T19:55:00Z"),
+        build_decided("deploy", &ctx, "2026-12-02T19:55:00Z"),
         Err(DoorError::NotTwoWay {
-            kind: "deploy-production".to_string()
+            kind: "deploy".to_string()
         })
     );
 
@@ -392,48 +393,40 @@ fn decided_record_computes_override_until_plus_24h_across_boundaries() {
     };
 
     // Year boundary
-    let d1 = build_decided("push-non-protected-branch", &ctx, "2026-12-31T23:30:00Z")
-        .expect("valid timestamp");
+    let d1 =
+        build_decided("push-unprotected", &ctx, "2026-12-31T23:30:00Z").expect("valid timestamp");
     assert_eq!(d1.override_until, "2027-01-01T23:30:00Z");
 
     // Leap year Feb 28 -> Feb 29
-    let d2 = build_decided("push-non-protected-branch", &ctx, "2024-02-28T12:00:00Z")
+    let d2 = build_decided("push-unprotected", &ctx, "2024-02-28T12:00:00Z")
         .expect("valid leap year timestamp");
     assert_eq!(d2.override_until, "2024-02-29T12:00:00Z");
 
     // Non-leap year Feb 28 -> Mar 1
-    let d3 = build_decided("push-non-protected-branch", &ctx, "2026-02-28T12:00:00Z")
+    let d3 = build_decided("push-unprotected", &ctx, "2026-02-28T12:00:00Z")
         .expect("valid non-leap year timestamp");
     assert_eq!(d3.override_until, "2026-03-01T12:00:00Z");
 
     // Invalid timestamp rejected
     assert_eq!(
-        build_decided("push-non-protected-branch", &ctx, "not-a-timestamp"),
+        build_decided("push-unprotected", &ctx, "not-a-timestamp"),
         Err(DoorError::InvalidTimestamp("not-a-timestamp".to_string()))
     );
     assert_eq!(
-        build_decided("push-non-protected-branch", &ctx, "2026-02-29T12:00:00Z"),
+        build_decided("push-unprotected", &ctx, "2026-02-29T12:00:00Z"),
         Err(DoorError::InvalidTimestamp(
             "2026-02-29T12:00:00Z".to_string()
         ))
     );
 
     // Timezone offset normalized to UTC + 24h
-    let d4 = build_decided(
-        "push-non-protected-branch",
-        &ctx,
-        "2026-12-02T22:00:00-03:00",
-    )
-    .expect("valid offset timestamp");
+    let d4 = build_decided("push-unprotected", &ctx, "2026-12-02T22:00:00-03:00")
+        .expect("valid offset timestamp");
     assert_eq!(d4.override_until, "2026-12-04T01:00:00Z");
 
     // Fractional seconds preserved
-    let d5 = build_decided(
-        "push-non-protected-branch",
-        &ctx,
-        "2026-12-02T19:55:00.250Z",
-    )
-    .expect("valid fractional timestamp");
+    let d5 = build_decided("push-unprotected", &ctx, "2026-12-02T19:55:00.250Z")
+        .expect("valid fractional timestamp");
     assert_eq!(d5.override_until, "2026-12-03T19:55:00.250Z");
 
     // Serialized JSON uses exact SPEC field names: rule, undo, override_until
@@ -498,4 +491,51 @@ fn check_handles_git_worktree_prefix_and_case_insensitive_protected_refs() {
             command: "gh pr create --title ready-without-draft".to_string()
         }
     );
+}
+
+/// DOOR-9: the table holds the 23 effector ids of SPEC Section 7, with the SPEC door of each.
+#[test]
+fn door_table_has_the_spec_effector_ids() {
+    let two = [
+        "read",
+        "spawn-researcher",
+        "spawn-worker",
+        "worktree-write",
+        "push-unprotected",
+        "draft-pr",
+        "sandbox-test",
+        "internal-choice",
+        "job-pause",
+        "archive-ephemeral",
+        "docs-write",
+        "report",
+    ];
+    let one = [
+        "outward-send",
+        "protected-merge",
+        "deploy",
+        "destructive-delete",
+        "spend",
+        "credentials",
+        "client-write",
+        "scope-cross",
+        "strategy-change",
+        "owner-fact",
+        "unknown",
+    ];
+    let table = DoorTable::default_table();
+    assert_eq!(table.rows().len(), 23);
+    for id in two {
+        assert_eq!(table.get(id).expect(id).door, Door::TwoWay, "{id}");
+    }
+    for id in one {
+        assert_eq!(table.get(id).expect(id).door, Door::OneWay, "{id}");
+    }
+}
+
+/// DOOR-10: the owner-topic registry is closed.
+#[test]
+fn owner_topic_registry_is_closed() {
+    assert!(rolekit_door::is_owner_topic("pricing"));
+    assert!(!rolekit_door::is_owner_topic("no-such-topic"));
 }

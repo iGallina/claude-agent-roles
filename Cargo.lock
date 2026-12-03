@@ -227,6 +227,7 @@ name = "rolekit"
 version = "0.1.0"
 dependencies = [
  "fs2",
+ "rolekit-door",
  "rusqlite",
  "serde",
  "serde_json",
