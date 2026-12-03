@@ -67,6 +67,10 @@ pub struct Message {
     pub generation: u64,
     pub status: MsgStatus,
     pub payload_path: String,
+    /// Scope of the row (`MSG-6`): rotation sends a row only to a lease of the same scope.
+    pub scope: String,
+    /// `DONE`, `BLOCKED` or `PARTIAL` for a `report` row.
+    pub report_state: Option<String>,
     /// `origin.verbatim`, copied unchanged into a cold-start brief (`ORG-2`).
     pub origin: Option<String>,
 }
@@ -89,6 +93,14 @@ pub trait LeaseStore {
     fn finish_rotation(&self, role_key: &str, session: &str) -> Res<Lease>;
     /// `rotating` back to `active` when the new session could not start.
     fn abort_rotation(&self, role_key: &str);
+    /// Every lease that has stayed `rotating` past the store's grace time: a crash between
+    /// `spawn` and `finish_rotation` leaves one (`LIF-4`). A rotation in flight is not stale.
+    fn stale_rotating(&self) -> Vec<Lease>;
+    /// The first store error since the last call, if a read above returned an empty answer
+    /// because the store failed. A caller that acts on an empty answer checks this first.
+    fn take_error(&self) -> Res<()> {
+        Ok(())
+    }
     /// Compare and swap `active` to `vacant`. `true` only for the caller that changed the row.
     fn set_vacant(&self, role_key: &str, generation: u64) -> bool;
     /// Compare and swap `active` to `retired` (the `archive` transition).
@@ -101,8 +113,9 @@ pub trait MessageStore {
     fn get(&self, id: u64) -> Option<Message>;
     /// Rows for the role key that are `queued` or `delivered`: the ones a new holder must receive.
     fn open_for(&self, to_role: &str) -> Vec<Message>;
-    fn mark_delivered(&self, id: u64);
+    /// `delivered`, with a delivery record for the lease that now holds the role (`MSG-1`).
+    fn mark_delivered(&self, m: &Message, to: &Lease);
     fn ack(&self, id: u64);
-    /// A `report` row from the role key exists.
-    fn has_report_from(&self, from_role: &str) -> bool;
+    /// A `DONE` report row from the role key at this generation exists (`LIF-8`).
+    fn has_report_from(&self, from_role: &str, generation: u64) -> bool;
 }

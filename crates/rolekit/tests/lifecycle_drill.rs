@@ -3,21 +3,17 @@ use std::process::Command;
 
 fn drill(args: &[&str]) -> (i32, String) {
     let (home, user) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-    let init = Command::new(env!("CARGO_BIN_EXE_rolekit"))
-        .args(["init", "--sandbox"])
-        .env_clear()
-        .env("HOME", user.path())
-        .env("ROLEKIT_HOME", home.path())
-        .output()
-        .unwrap();
-    assert_eq!(init.status.code(), Some(0));
-    let o = Command::new(env!("CARGO_BIN_EXE_rolekit"))
-        .args(args)
-        .env_clear()
-        .env("HOME", user.path())
-        .env("ROLEKIT_HOME", home.path())
-        .output()
-        .unwrap();
+    let run = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_rolekit"))
+            .args(args)
+            .env_clear()
+            .env("HOME", user.path())
+            .env("ROLEKIT_HOME", home.path())
+            .output()
+            .unwrap()
+    };
+    assert!(run(&["init", "--sandbox"]).status.success());
+    let o = run(args);
     (
         o.status.code().unwrap(),
         String::from_utf8_lossy(&o.stdout).into_owned(),
