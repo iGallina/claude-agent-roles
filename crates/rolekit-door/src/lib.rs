@@ -13,7 +13,7 @@ use std::collections::HashSet;
 use std::fmt;
 use std::sync::OnceLock;
 
-pub use crate::check::check;
+pub use crate::check::{check, check_with_table, is_bare_create_command, map_command_to_effector};
 
 /// Raw JSON contents of the closed door table embedded at compile time.
 pub const DEFAULT_DOOR_TABLE_JSON: &str = include_str!("../data/door-table.json");

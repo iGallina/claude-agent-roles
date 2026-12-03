@@ -1,11 +1,11 @@
 //! Commands of the door and origin lane: `decided`, `approval record|check`, `door mark-reversible`,
 //! and the drill `door-replay`. `ledger::cli` builds the ledger and the caller, then calls `run`.
 use crate::door::RealDoor;
-use crate::error::{ERR, Fail, OK, Res, USAGE, fail};
+use crate::error::{ERR, Fail, OK, Res, USAGE, fail, refuse_why};
 use crate::leases::{self, Bind};
 use crate::ledger::caller::Caller;
 use crate::ledger::traits::{AllowAll, AskSpec, MemEvents, TestRoster};
-use crate::ledger::{Ledger, deliver, open, refuse, tick, verbs};
+use crate::ledger::{Ledger, deliver, open, tick, verbs};
 use crate::origin;
 use crate::runner::{Fake, Runner};
 use std::collections::BTreeMap;
@@ -19,7 +19,7 @@ pub const USAGE_LINES: &str = "  decided                                        
   door mark-reversible --key ASK-<id>                     operator: an `unknown` result was reversible";
 
 /// `--flag value` pairs after the subcommand; any other token exits `2`.
-fn flags(rest: &[String], allowed: &[&str]) -> Res<BTreeMap<String, String>> {
+fn flags(rest: &[String], allowed: &[&str], valid_cmd: &str) -> Res<BTreeMap<String, String>> {
     let mut out = BTreeMap::new();
     let mut it = rest.iter();
     while let Some(x) = it.next() {
@@ -28,7 +28,7 @@ fn flags(rest: &[String], allowed: &[&str]) -> Res<BTreeMap<String, String>> {
                 out.insert(x.clone(), v.clone());
             }
             _ => {
-                return Err(refuse("VRB-1", format!("unexpected {x:?}\n{USAGE_LINES}")));
+                return refuse_why("VRB-1", format!("unexpected {x:?}"), valid_cmd);
             }
         }
     }
@@ -50,17 +50,25 @@ pub fn run(l: &Ledger, who: &Caller, cmd: &str, rest: &[String]) -> Res<i32> {
             }
         }
         ("approval", Some((sub, args))) if sub == "record" => {
-            let f = flags(args, &["--key", "--origin"])?;
+            let f = flags(
+                args,
+                &["--key", "--origin"],
+                "rolekit approval record --key ASK-<id> --origin <FILE>",
+            )?;
             let m = origin::approval_record(l, who, need(&f, "--key")?, need(&f, "--origin")?)?;
             println!("row {}", m.id);
         }
         ("approval", Some((sub, args))) if sub == "check" => {
-            let f = flags(args, &["--key"])?;
+            let f = flags(args, &["--key"], "rolekit approval check --key ASK-<id>")?;
             origin::approval_check(l, who, need(&f, "--key")?)?;
             println!("approved");
         }
         ("door", Some((sub, args))) if sub == "mark-reversible" => {
-            let f = flags(args, &["--key"])?;
+            let f = flags(
+                args,
+                &["--key"],
+                "rolekit door mark-reversible --key ASK-<id>",
+            )?;
             origin::mark_reversible(l, who, need(&f, "--key")?)?;
         }
         _ => return fail(USAGE, format!("usage:\n{USAGE_LINES}")),

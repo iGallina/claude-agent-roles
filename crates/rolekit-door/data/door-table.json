@@ -4,21 +4,21 @@
     "effector": "read",
     "door": "two-way",
     "sandbox": "scope",
-    "undo": "no-op: read-only inspection changes no state"
+    "undo": "true"
   },
   {
     "kind": "spawn-researcher",
     "effector": "spawn-researcher",
     "door": "two-way",
     "sandbox": "soft-delete",
-    "undo": "rolekit archive --session <session_id>"
+    "undo": "rolekit archive --role <role_key>"
   },
   {
     "kind": "spawn-worker",
     "effector": "spawn-worker",
     "door": "two-way",
     "sandbox": "worktree",
-    "undo": "rolekit archive --session <session_id> && git worktree remove <worktree>"
+    "undo": "rolekit archive --role <role_key> && git worktree remove <worktree>"
   },
   {
     "kind": "worktree-write",
@@ -46,28 +46,28 @@
     "effector": "sandbox-test",
     "door": "two-way",
     "sandbox": "staging",
-    "undo": "discard temporary sandbox <sandbox_home>"
+    "undo": "rm -r <sandbox_home>"
   },
   {
     "kind": "internal-choice",
     "effector": "internal-choice",
     "door": "two-way",
     "sandbox": "scope",
-    "undo": "select the other internal design and redo the step"
+    "undo": "git -C <worktree> revert <commit>"
   },
   {
     "kind": "job-pause",
     "effector": "job-pause",
     "door": "two-way",
     "sandbox": "paused-schedule",
-    "undo": "resume the paused job <job_id>"
+    "undo": "rolekit beat <monitor> --ok --count 0 --proof resumed"
   },
   {
     "kind": "archive-ephemeral",
     "effector": "archive-ephemeral",
     "door": "two-way",
     "sandbox": "soft-delete",
-    "undo": "rolekit unarchive --session <session_id>"
+    "undo": "rolekit spawn --role <role_key>"
   },
   {
     "kind": "docs-write",
