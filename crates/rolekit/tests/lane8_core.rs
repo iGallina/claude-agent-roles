@@ -131,3 +131,53 @@ fn f19_build_roster_lists_the_roles_of_the_roster() {
     assert_eq!(block.len(), 3, "{p}");
     assert!(stdout.contains("3 role"), "{stdout}");
 }
+
+const KEY: &str = "task-worker+fix-race";
+
+fn set_holder(b: &Box_) -> String {
+    use rolekit::runner::{Fake, Runner};
+    let id = Fake::persisted(b.path()).unwrap().spawn(&[]).unwrap();
+    let r = b.run(&["set", KEY, &id, "--name", "W", "--desc", "d"]);
+    assert_eq!(r.code, 0, "{}", r.err);
+    id
+}
+
+#[test]
+fn f05_set_writes_a_lease_and_no_assignments_file() {
+    let b = Box_::sandbox();
+    let id = set_holder(&b);
+    assert!(!b.path().join("assignments.json").exists());
+    let conn = rusqlite::Connection::open(b.path().join("rolekit.db")).unwrap();
+    let (state, holder): (String, String) = conn
+        .query_row(
+            "SELECT state, holder_session_id FROM leases WHERE role_key = ?1",
+            [KEY],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!((state.as_str(), holder.as_str()), ("active", id.as_str()));
+    assert_eq!(b.run(&["resolve", KEY]).out, format!("{id}\n"));
+    assert!(b.run(&["list"]).out.contains(KEY));
+}
+
+#[test]
+fn f05_a_session_cannot_resolve() {
+    let b = Box_::sandbox();
+    let id = set_holder(&b);
+    let r = b.run_at(common::T0, &["resolve", KEY], &[("ROLEKIT_SESSION", &id)]);
+    assert_eq!(r.code, 2, "{}", r.err);
+    assert!(r.err.contains("STO-5"), "{}", r.err);
+    assert!(!r.out.contains(&id), "{}", r.out);
+}
+
+#[test]
+fn f05_set_labels_the_session_with_the_whole_role_key() {
+    let b = Box_::sandbox();
+    let id = set_holder(&b);
+    use rolekit::runner::{Fake, Runner};
+    let labels = Fake::persisted(b.path())
+        .unwrap()
+        .list(&[format!("role={KEY}")])
+        .unwrap();
+    assert_eq!(labels, vec![id]);
+}

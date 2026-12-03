@@ -64,11 +64,8 @@ pub fn parse(s: &str) -> Result<Key, String> {
 impl Key {
     /// The runner labels that identify a holder of this key.
     pub fn labels(&self) -> Vec<String> {
-        let mut v = vec![format!("role={}", self.role)];
-        if let Some(a) = &self.area {
-            v.push(format!("area={a}"));
-        }
-        v
+        // SPN-7: the label `role` holds the whole role key, as at `spawn`, `delegate` and `rotate`.
+        vec![format!("role={self}")]
     }
 }
 
