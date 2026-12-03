@@ -10,6 +10,7 @@ pub mod mon_cli;
 pub mod monitor;
 pub mod leases;
 pub mod ledger;
+pub mod lifecycle;
 pub mod runner;
 pub mod state;
 pub mod store;

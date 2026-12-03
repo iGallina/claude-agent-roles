@@ -1,0 +1,108 @@
+//! Lifecycle types and the two store traits this lane owns. The ledger lane builds the SQLite
+//! tables behind them; names follow the SPEC Field names table.
+use crate::error::{Fail, Res};
+use crate::state::Kind;
+
+/// Exit code of a refusal by a requirement (SPEC `GEN-3`).
+pub const REFUSED: i32 = 2;
+
+/// A refusal: exit `2`, the requirement ID, and the valid command.
+pub fn refuse<T>(id: &str, why: &str, valid: &str) -> Res<T> {
+    Err(Fail {
+        code: REFUSED,
+        msg: format!("{id}: {why}; valid: {valid}"),
+    })
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LeaseState {
+    Vacant,
+    Active,
+    Rotating,
+    Retired,
+}
+
+/// One row of `leases`: one generation of one role key.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Lease {
+    pub role_key: String,
+    pub generation: u64,
+    pub state: LeaseState,
+    pub holder_session_id: String,
+    pub spawned_by_role: Option<String>,
+    pub reply_to_role: Option<String>,
+    pub scope: String,
+    pub kind: Kind,
+    /// Command of an ephemeral brief; exit `0` means the work is accepted (`LIF-8`).
+    pub done_when: Option<String>,
+}
+
+/// What a new bind records (`generation` and `state` come from the store).
+#[derive(Debug, Clone)]
+pub struct Bind {
+    pub role_key: String,
+    pub session: String,
+    pub spawned_by_role: Option<String>,
+    pub reply_to_role: Option<String>,
+    pub scope: String,
+    pub kind: Kind,
+    pub done_when: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MsgStatus {
+    Queued,
+    Delivered,
+    Acked,
+    Closed,
+}
+
+/// The envelope fields this lane reads. `payload_path` stays a path (`STO-4`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Message {
+    pub id: u64,
+    pub kind: String,
+    pub from_role: String,
+    pub to_role: String,
+    pub generation: u64,
+    pub status: MsgStatus,
+    pub payload_path: String,
+    /// `origin.verbatim`, copied unchanged into a cold-start brief (`ORG-2`).
+    pub origin: Option<String>,
+}
+
+/// Lease table. Every method is one atomic step under the store write lock (`LSE-2`).
+pub trait LeaseStore {
+    /// `vacant` (or no row) to `active`, `generation` + 1. Refused while an `active` or `rotating` row exists (`LSE-1`).
+    fn bind(&self, b: Bind) -> Res<Lease>;
+    /// The row with the highest generation for the role key.
+    fn current(&self, role_key: &str) -> Option<Lease>;
+    /// The newest row whose holder is this session.
+    fn find_by_session(&self, session: &str) -> Option<Lease>;
+    /// Every `active` lease, ordered by role key.
+    fn active(&self) -> Vec<Lease>;
+    /// Every row, oldest first.
+    fn all(&self) -> Vec<Lease>;
+    /// Compare and swap `active` to `rotating` at `generation`. A stale generation or a rotation in flight is refused (`LSE-3`, `LIF-4`).
+    fn begin_rotation(&self, role_key: &str, generation: u64) -> Res<Lease>;
+    /// `rotating` to `retired`, and a new `active` row at `generation` + 1 for `session`.
+    fn finish_rotation(&self, role_key: &str, session: &str) -> Res<Lease>;
+    /// `rotating` back to `active` when the new session could not start.
+    fn abort_rotation(&self, role_key: &str);
+    /// Compare and swap `active` to `vacant`. `true` only for the caller that changed the row.
+    fn set_vacant(&self, role_key: &str, generation: u64) -> bool;
+    /// Compare and swap `active` to `retired` (the `archive` transition).
+    fn retire(&self, role_key: &str, generation: u64) -> Res<Lease>;
+}
+
+/// Message table: only the steps lifecycle needs.
+pub trait MessageStore {
+    fn enqueue(&self, m: Message) -> Message;
+    fn get(&self, id: u64) -> Option<Message>;
+    /// Rows for the role key that are `queued` or `delivered`: the ones a new holder must receive.
+    fn open_for(&self, to_role: &str) -> Vec<Message>;
+    fn mark_delivered(&self, id: u64);
+    fn ack(&self, id: u64);
+    /// A `report` row from the role key exists.
+    fn has_report_from(&self, from_role: &str) -> bool;
+}
