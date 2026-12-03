@@ -117,10 +117,59 @@ fn load(conn: &Connection, home: &Path) -> Res<DeskStore> {
     Ok(s)
 }
 
+fn scope_store(home: &Path, scope: &str) -> Res<crate::desk_executor::boundary::ScopedStore> {
+    use crate::desk_executor::boundary::{Scope, ScopedStore};
+    ScopedStore::open(home, Scope::new(scope)?)
+}
+
+/// DSK-31 (F-95): the row of the aggregate store holds a pointer in place of the client text
+/// (`title`, `description`, `notes`); the text lives in a private file of the scope.
+fn scoped(home: &Path, i: &DeskItem) -> Res<DeskItem> {
+    if i.title.starts_with("@payload:") {
+        return Ok(i.clone());
+    }
+    let pointer = scope_store(home, &i.scope)?.put_text(&[&i.title, &i.description, &i.notes])?;
+    Ok(DeskItem {
+        title: pointer,
+        description: String::new(),
+        notes: String::new(),
+        ..i.clone()
+    })
+}
+
+/// The client text of an item, read through its scope (DSK-31).
+fn with_text(home: &Path, i: &DeskItem) -> Res<DeskItem> {
+    if !i.title.starts_with("@payload:") {
+        return Ok(i.clone());
+    }
+    let mut t = scope_store(home, &i.scope)?.get_text(&i.title)?.into_iter();
+    Ok(DeskItem {
+        title: t.next().unwrap_or_default(),
+        description: t.next().unwrap_or_default(),
+        notes: t.next().unwrap_or_default(),
+        ..i.clone()
+    })
+}
+
+/// `detail_json` of a desk event: the text, plus the requirement id that a refusal names.
+fn event_detail(detail: &str) -> String {
+    let id = detail.split(':').next().unwrap_or("");
+    let named = id.len() <= 8
+        && id.contains('-')
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'-');
+    match named {
+        true => json!({"detail": detail, "requirement": id}).to_string(),
+        false => json!({"detail": detail}).to_string(),
+    }
+}
+
 /// Writes the items back and appends the events that the command raised (STO-3).
-fn save(conn: &Connection, s: &DeskStore) -> Res<()> {
+fn save(conn: &Connection, home: &Path, s: &DeskStore) -> Res<()> {
     for i in &s.items {
-        let data = serde_json::to_string(i).or_else(|e| fail(ERR, e.to_string()))?;
+        let data =
+            serde_json::to_string(&scoped(home, i)?).or_else(|e| fail(ERR, e.to_string()))?;
         conn.execute(
             "INSERT INTO desk_items (key, scope, dedupe_key, state, data) VALUES (?1,?2,?3,?4,?5)
              ON CONFLICT(key) DO UPDATE SET state = ?4, data = ?5 WHERE desk_items.scope = ?2",
@@ -131,7 +180,7 @@ fn save(conn: &Connection, s: &DeskStore) -> Res<()> {
     for e in &s.events {
         conn.execute(
             "INSERT INTO events (scope, kind, subject, detail_json, created_at) VALUES (?1,?2,?3,?4,?5)",
-            params![e.scope, e.kind, "desk", json!({"detail": e.detail}).to_string(), clock::rfc3339(e.at)],
+            params![e.scope, e.kind, e.subject, event_detail(&e.detail), clock::rfc3339(e.at)],
         )
         .map_err(db_fail)?;
     }
@@ -146,7 +195,7 @@ fn with_desk<T>(home: &Path, f: impl FnOnce(&mut DeskStore, &Connection) -> Res<
     let run = (|| {
         let mut s = load(&conn, home)?;
         let out = f(&mut s, &conn)?;
-        save(&conn, &s)?;
+        save(&conn, home, &s)?;
         Ok(out)
     })();
     match run {
@@ -386,6 +435,15 @@ fn create(home: &Path, rest: &[String]) -> Res<i32> {
     };
     let body = std::fs::read_to_string(path).or_else(|e| fail(ERR, format!("{path}: {e}")))?;
     let p: Value = serde_json::from_str(&body).or_else(|e| fail(USAGE, format!("{path}: {e}")))?;
+    create_value(home, &p)
+}
+
+/// The policy version that a create records for the executor check (DSK-21).
+pub const POLICY_VERSION: &str = "v1";
+
+/// `desk create` of one parsed payload; `desk check-turn` converts a structured ask with it.
+pub fn create_value(home: &Path, p: &Value) -> Res<i32> {
+    let p = p.clone();
     let now = clock::now_secs()?;
     with_desk(home, |s, conn| {
         let who = caller(conn)?;
@@ -401,7 +459,13 @@ fn create(home: &Path, rest: &[String]) -> Res<i32> {
                         req.scope
                     ),
                 );
-                s.log("refused", lease_scope, &format!("{r} (caller {role})"), now);
+                s.log_on(
+                    "refused",
+                    lease_scope,
+                    role,
+                    &format!("{r} (caller {role})"),
+                    now,
+                );
                 return Ok(refusal(&r));
             }
             req.scope = lease_scope.clone();
@@ -415,7 +479,7 @@ fn create(home: &Path, rest: &[String]) -> Res<i32> {
         // F-100: the waiter is a role key; a session id is refused (VRB-3). The refusal keeps its
         // `events` row, so it returns exit 2 inside the committed transaction.
         if let Some(Err(e)) = req.waiter.as_deref().map(crate::ledger::addr::parse) {
-            s.log("refused", &log_scope, &e.msg, now);
+            s.log_on("refused", &log_scope, role, &e.msg, now);
             eprintln!("refused {}", e.msg);
             return Ok(e.code);
         }
@@ -430,11 +494,65 @@ fn create(home: &Path, rest: &[String]) -> Res<i32> {
                 "STO-2",
                 "scope is empty; valid command: rolekit desk create --payload FILE with `scope`",
             );
-            s.log("refused", &log_scope, &format!("{r} (caller {role})"), now);
+            s.log_on(
+                "refused",
+                &log_scope,
+                role,
+                &format!("{r} (caller {role})"),
+                now,
+            );
+            return Ok(refusal(&r));
+        }
+        // F-92, DSK-24: `depends_on` names desk items of the same scope; code checks each one.
+        let deps: Vec<String> = p
+            .get("depends_on")
+            .and_then(Value::as_array)
+            .map(|a| {
+                a.iter()
+                    .filter_map(|x| x.as_str().map(String::from))
+                    .collect()
+            })
+            .unwrap_or_default();
+        if let Some(d) = deps
+            .iter()
+            .find(|d| !s.items.iter().any(|i| &i.key == *d && i.scope == req.scope))
+        {
+            let r = Refusal::new(
+                "DSK-24",
+                format!(
+                    "`depends_on` names {d}, no desk item of scope {}; valid command: rolekit desk list --all",
+                    req.scope
+                ),
+            );
+            s.log_on(
+                "refused",
+                &req.scope,
+                role,
+                &format!("{r} (caller {role})"),
+                now,
+            );
             return Ok(refusal(&r));
         }
         match s.create(&req, now) {
             Ok(c) => {
+                for d in &deps {
+                    crate::desk_executor::add_dependency(conn, &req.scope, d, &c.key)?;
+                }
+                if !c.attached {
+                    // F-92: the executor reads the job and the source revision of the item.
+                    conn.execute(
+                        "INSERT OR IGNORE INTO desk_jobs (scope, key, project, decision_class) VALUES (?1,?2,?3,?4)",
+                        params![req.scope, c.key, req.project, req.decision_kind],
+                    )
+                    .map_err(db_fail)?;
+                    crate::desk_executor::set_source(
+                        conn,
+                        &req.scope,
+                        &c.key,
+                        &req.source_revision,
+                        POLICY_VERSION,
+                    )?;
+                }
                 if c.queued {
                     eprintln!("queued above a cap: {} (see rolekit desk list)", c.key);
                 }
@@ -471,11 +589,15 @@ fn list(home: &Path, rest: &[String]) -> Res<i32> {
             .filter(|i| fixed.as_deref().is_none_or(|x| i.scope == x))
             .filter(|i| all || i.state.is_open())
             .collect();
+        let items: Vec<DeskItem> = items
+            .into_iter()
+            .map(|i| with_text(home, i))
+            .collect::<Res<_>>()?;
         if has(rest, "--json") {
-            let v: Vec<Value> = items.iter().map(|i| item_json(i)).collect();
+            let v: Vec<Value> = items.iter().map(item_json).collect();
             println!("{}", json!({ "items": v }));
         } else {
-            for i in items {
+            for i in &items {
                 let q = if i.queued { " queued" } else { "" };
                 println!("{}\t{:?}{q}\t{}\t{}", i.key, i.state, i.project, i.title);
             }
@@ -626,6 +748,47 @@ pub fn tick(home: &Path, now: i64) -> Res<Vec<String>> {
         );
         Ok(lines)
     })
+    .and_then(|mut lines| {
+        lines.extend(audit_tick(home, now)?);
+        Ok(lines)
+    })
+}
+
+/// DSK-28, DSK-30 (F-103): each tick imports the `parent_answered` rows of the ledger and raises
+/// one alarm, with one `events` row, for a role whose escalation rate fell below the threshold.
+fn audit_tick(home: &Path, now: i64) -> Res<Vec<String>> {
+    use crate::desk_executor::audit;
+    let mut conn = crate::db::open(home)?;
+    crate::db::migrate(&conn)?;
+    let pairs: Vec<(String, String)> = {
+        let mut st = conn
+            .prepare(
+                "SELECT DISTINCT scope, from_role FROM messages WHERE kind IN ('ask','escalate') ORDER BY 1, 2",
+            )
+            .map_err(db_fail)?;
+        st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .map_err(db_fail)?
+            .collect::<Result<_, _>>()
+            .map_err(db_fail)?
+    };
+    let threshold = audit::threshold(home)?;
+    let mut lines = Vec::new();
+    let mut scopes: Vec<&String> = pairs.iter().map(|(s, _)| s).collect();
+    scopes.dedup();
+    for scope in scopes {
+        audit::import_events(&mut conn, scope)?;
+    }
+    for (scope, role) in &pairs {
+        if audit::check_ledger_rate(&conn, scope, role, now, threshold)? {
+            conn.execute(
+                "INSERT INTO events (scope, kind, subject, detail_json, created_at) VALUES (?1,'desk_alarm',?2,?3,?4)",
+                params![scope, role, json!({"requirement": "DSK-30", "detail": "under-escalation"}).to_string(), clock::rfc3339(now)],
+            )
+            .map_err(db_fail)?;
+            lines.push(format!("ALARM {role} under-escalation (DSK-30)"));
+        }
+    }
+    Ok(lines)
 }
 
 /// A spawn that adds work: `Some(line)` when the desk refuses it (DSK-7, DSK-10).
@@ -674,4 +837,49 @@ pub fn status_parts(home: &Path, now: i64) -> Res<(Counters, DeskStat, u32)> {
             .count(),
     };
     Ok((c, stat, s.caps.inflow_ceiling()))
+}
+
+/// DSK-9, DSK-14 (F-90): the owner saw these items. An item that passes the filter moves to the
+/// owner queue; one that fails it still reached the owner and counts as a defect.
+pub fn mark_reached(home: &Path, scope: &str, keys: &[String], now: i64) -> Res<()> {
+    with_desk(home, |s, _| {
+        let reg = s.reg.clone();
+        for key in keys {
+            let fresh = s.get(key).is_some_and(|i| {
+                i.scope == scope && i.reached_owner_at.is_none() && i.state.is_open()
+            });
+            if fresh && s.send_to_owner(key, &reg, now).is_err() {
+                s.force_reach(key, now);
+            }
+            if fresh {
+                s.log_on("desk_reached_owner", scope, key, key, now);
+            }
+        }
+        Ok(())
+    })
+}
+
+/// `rolekit desk override --key KEY --answer TEXT`: the owner overrides a closed item (DSK-14,
+/// DSK-23). The item counts as a miss when it closed without the owner; each waiter gets the new
+/// answer once.
+pub fn owner_override(home: &Path, key: &str, answer: &str, now: i64) -> Res<()> {
+    with_desk(home, |s, conn| {
+        let Some(item) = s.get(key).cloned() else {
+            return Err(crate::ledger::refuse(
+                "DSK-14",
+                format!("no desk item {key}; valid command: rolekit desk list --all"),
+            ));
+        };
+        if !s.owner_override(key, now) {
+            return Err(crate::ledger::refuse(
+                "DSK-14",
+                format!("{key} is open; valid command: rolekit desk answer --key {key} --choice N"),
+            ));
+        }
+        s.log_on("desk_override", &item.scope, key, key, now);
+        for w in &item.waiters {
+            crate::desk_executor::chat::add_waiter(conn, &item.scope, key, w).ok();
+        }
+        crate::desk_executor::chat::queue_answer(conn, &item.scope, key, answer, true)
+    })
 }

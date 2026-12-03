@@ -76,6 +76,16 @@ pub fn answer_choice(
     now: i64,
 ) -> Res<()> {
     let tx = transaction(db)?;
+    // DSK-24 (F-94): a frozen item takes no answer until its recovery item is answered.
+    if super::is_frozen(&tx, scope, key)? {
+        return fail(
+            NONE,
+            format!(
+                "DSK-24: {key} is frozen by a failed inverse; valid command: rolekit desk answer --key {} --choice 0",
+                super::recovery_key(key)
+            ),
+        );
+    }
     let core = core_item(&tx, scope, key)?;
     if let Some(item) = &core {
         if choice >= item["options"].as_array().map_or(0, Vec::len) {
@@ -84,10 +94,16 @@ pub fn answer_choice(
         add_core_waiters(&tx, scope, key, item)?;
     }
     let body = choice.to_string();
-    queue_answer(&tx, scope, key, &body, false)?;
+    let waiters = core
+        .as_ref()
+        .is_some_and(|i| i["waiters"].as_array().is_some_and(|w| !w.is_empty()));
+    if waiters || core.is_none() {
+        queue_answer(&tx, scope, key, &body, false)?;
+    }
     if core.is_some() {
         close_core_item(&tx, scope, key, &body, true, now)?;
     }
+    super::end_recovery(&tx, scope, key)?;
     sql(tx.commit())
 }
 
@@ -151,7 +167,7 @@ fn close_core_item(
     Ok(())
 }
 
-pub(super) fn queue_answer(
+pub fn queue_answer(
     db: &Connection,
     scope: &str,
     key: &str,
@@ -190,6 +206,39 @@ pub(super) fn queue_answer(
          SELECT scope, key, ?3, role FROM desk_chat_waiter WHERE scope=?1 AND key=?2",
         params![scope, key, revision],
     ))?;
+    envelopes(db, scope, key, revision, body)
+}
+
+/// DSK-27 (F-102): one ledger `answer` envelope for each waiter role. The ledger delivers it to
+/// the current holder of the role, also after a rotation; the idempotency key keeps it to one.
+fn envelopes(db: &Connection, scope: &str, key: &str, revision: i64, body: &str) -> Res<()> {
+    let ledger: bool = sql(db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='messages')",
+        [],
+        |row| row.get(0),
+    ))?;
+    if !ledger {
+        return Ok(());
+    }
+    let mut query = sql(
+        db.prepare("SELECT role FROM desk_chat_waiter WHERE scope=?1 AND key=?2 ORDER BY role")
+    )?;
+    let roles: Vec<String> =
+        sql(sql(query.query_map(params![scope, key], |row| row.get(0)))?.collect())?;
+    let at = crate::clock::rfc3339(crate::clock::now_secs()?);
+    let origin =
+        serde_json::json!({"desk_key": key, "revision": revision, "answer": body}).to_string();
+    for role in roles
+        .iter()
+        .filter(|r| *r != "operator" && crate::ledger::addr::is_role_key(r))
+    {
+        sql(db.execute(
+            "INSERT OR IGNORE INTO messages (idempotency_key, kind, from_role, to_role, scope, generation,
+                                             origin, status, created_at)
+             VALUES (?1, 'answer', 'operator', ?2, ?3, 0, ?4, 'queued', ?5)",
+            params![format!("desk-answer:{scope}:{key}:{revision}:{role}"), role, scope, origin, at],
+        ))?;
+    }
     Ok(())
 }
 

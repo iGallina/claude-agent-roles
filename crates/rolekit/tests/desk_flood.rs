@@ -134,7 +134,9 @@ fn desk_flood_steps_1_to_5() {
         open_slot as u32 <= caps.inflow_ceiling(),
         "open items stay inside the inflow ceiling"
     );
-    assert_eq!(s.count_events("refused"), refused + queued);
+    // DSK-28 (F-103): a cap hit has its own kind `cap_hit`.
+    assert_eq!(s.count_events("refused"), refused);
+    assert_eq!(s.count_events("cap_hit"), queued);
     assert!(s.events.len() > seed_events);
     let gate = caps::spawn_gate(&s, None, T0 + 1000).unwrap_err();
     assert!(

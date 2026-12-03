@@ -14,6 +14,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 pub fn migrate(db: &Connection) -> Res<()> {
+    sql(db.execute_batch(include_str!("exec_v2.sql")))?;
     sql(db.execute_batch(include_str!("exec.sql")))
 }
 
@@ -170,19 +171,41 @@ pub fn execute(
         params![scope, key, source_revision, policy_version],
         |row| row.get(0),
     ))?;
-    if !current || is_frozen(&tx, scope, key)? {
+    if is_frozen(&tx, scope, key)? {
         return fail(
             NONE,
-            "desk source revision or policy version is stale, or the item is frozen",
+            format!(
+                "DSK-24: {key} is frozen by a failed inverse; valid command: rolekit desk answer --key {} --choice 0",
+                recovery_key(key)
+            ),
         );
     }
+    if !current {
+        return fail(
+            NONE,
+            format!(
+                "DSK-21: source revision or policy version of {key} is stale; valid command: rolekit desk list --all"
+            ),
+        );
+    }
+    // DSK-22 (F-105): a reservation holds while its desk item is open; a closed item or an
+    // undo releases it.
+    let open_item = if has_core_store(&tx)? {
+        "AND NOT EXISTS (SELECT 1 FROM desk_items i WHERE i.scope=e.scope AND i.key=e.key
+                         AND i.state IN ('Closed','Withdrawn','Superseded','Expired'))"
+    } else {
+        ""
+    };
     let reserved: i64 = sql(tx.query_row(
-        "SELECT COALESCE(SUM(cost), 0) FROM desk_execution WHERE scope=?1 AND state!='undone'",
+        &format!("SELECT COALESCE(SUM(cost), 0) FROM desk_execution e WHERE scope=?1 AND state!='undone' {open_item}"),
         [scope],
         |row| row.get(0),
     ))?;
     if reserved > i64::from(cost_ceiling) - i64::from(handler.worst_case_cost) {
-        return fail(NONE, "desk execution exceeds the cost ceiling");
+        return fail(
+            NONE,
+            "DSK-22: desk execution exceeds the cost ceiling; valid command: rolekit desk list (close or undo an open execution)",
+        );
     }
     sql(tx.execute(
         "INSERT INTO desk_execution VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'applied')",
@@ -262,6 +285,24 @@ pub fn override_answer(
         }
         verified
     };
+    // DSK-16 (F-93): an owner override counts against the slice of the item.
+    if let Some((project, class)) = sql(tx
+        .query_row(
+            "SELECT project, decision_class FROM desk_jobs WHERE scope=?1 AND key=?2",
+            params![scope, key],
+            |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+        )
+        .optional())?
+    {
+        advisor::record_on(
+            &tx,
+            scope,
+            &project,
+            &class,
+            &format!("override:{idempotency_key}"),
+            false,
+        )?;
+    }
     if inverse_verified {
         chat::queue_answer(&tx, scope, &key, answer, true)?;
         change_state(&tx, scope, idempotency_key, "undone")?;
@@ -272,10 +313,93 @@ pub fn override_answer(
             "INSERT OR IGNORE INTO desk_recovery VALUES (?1, ?2, ?3)",
             params![scope, key, idempotency_key],
         ))?;
+        open_recovery_item(&tx, scope, &key)?;
         change_state(&tx, scope, idempotency_key, "recovery")?;
         sql(tx.commit())?;
         Ok(Override::Recovery)
     }
+}
+
+/// The key of the one recovery desk item of a failed inverse on `key` (DSK-24).
+pub fn recovery_key(key: &str) -> String {
+    format!("RECOVERY-{key}")
+}
+
+/// DSK-24 (F-94): exactly one recovery item in `desk_items`, in the same commit as the freeze.
+/// A code guard creates it (DSK-1); its evidence is the `client-write` door row, because the
+/// action that could not be undone stays applied.
+fn open_recovery_item(db: &Connection, scope: &str, key: &str) -> Res<()> {
+    use crate::desk::fields::{AskOption, DeskItem, Door, Evidence, Kind, State};
+    if !has_core_store(db)? {
+        return Ok(());
+    }
+    let now = crate::clock::now_secs()?;
+    let rk = recovery_key(key);
+    let item = DeskItem {
+        key: rk.clone(),
+        scope: scope.into(),
+        project: String::new(),
+        kind: Kind::Decision,
+        state: State::Admitted,
+        title: "Verify failed inverse".into(),
+        description: format!("The inverse of {key} failed. Its dependent desk items are frozen."),
+        options: vec![AskOption {
+            label: "Recovered: end the freeze".into(),
+            effect: "client-write".into(),
+            undo: None,
+        }],
+        recommended: 0,
+        door: Door::OneWay,
+        priority: None,
+        due_at: None,
+        latest_safe_answer_at: None,
+        assignee: "owner".into(),
+        reporter: "code-guard".into(),
+        labels: vec!["recovery".into()],
+        notes: String::new(),
+        est_minutes: None,
+        links: vec![],
+        dedupe_key: serde_json::json!([scope, "recovery", key]).to_string(),
+        origin_order_id: None,
+        filter_evidence: Some(Evidence::OwnerOnly),
+        filter_ref: Some("client-write".into()),
+        created_at: now,
+        updated_at: now,
+        waiters: vec![],
+        queued: false,
+        source_revision: String::new(),
+        reached_owner_at: None,
+        closed_at: None,
+        closed_by_owner: false,
+        outcome: None,
+        owner_override: false,
+        expires_at: None,
+        money: false,
+        lookup_ran: false,
+    };
+    let data = encode_state(&item)?;
+    let added = sql(db.execute(
+        "INSERT OR IGNORE INTO desk_items (key, scope, dedupe_key, state, data) VALUES (?1,?2,?3,'Admitted',?4)",
+        params![rk, scope, item.dedupe_key, data],
+    ))?;
+    if added == 1 {
+        sql(db.execute(
+            "INSERT INTO events (scope, kind, subject, detail_json, created_at) VALUES (?1,'desk_recovery',?2,?3,?4)",
+            params![scope, rk, serde_json::json!({"requirement": "DSK-24", "frozen": key}).to_string(), crate::clock::rfc3339(now)],
+        ))?;
+    }
+    Ok(())
+}
+
+/// Answering the recovery item ends the freeze of `key` and its dependents (DSK-24, F-94).
+pub fn end_recovery(db: &Connection, scope: &str, recovery: &str) -> Res<()> {
+    if let Some(key) = recovery.strip_prefix("RECOVERY-") {
+        sql(db.execute(
+            "DELETE FROM desk_recovery WHERE scope=?1 AND key=?2",
+            params![scope, key],
+        ))?;
+    }
+    Ok(())
 }
 
 fn change_state(db: &Connection, scope: &str, id: &str, state: &str) -> Res<()> {

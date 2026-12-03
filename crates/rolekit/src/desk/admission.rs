@@ -20,6 +20,8 @@ pub struct DeskRoster {
 pub struct Event {
     pub kind: String,
     pub scope: String,
+    /// `events.subject`: the desk item key, or the caller role of a refusal or cap hit (DSK-28).
+    pub subject: String,
     pub detail: String,
     pub at: i64,
 }
@@ -63,9 +65,15 @@ impl DeskStore {
     }
 
     pub fn log(&mut self, kind: &str, scope: &str, detail: &str, at: i64) {
+        self.log_on(kind, scope, "desk", detail, at);
+    }
+
+    /// One `events` row with its subject: an item key or a role key (STO-3, DSK-28).
+    pub fn log_on(&mut self, kind: &str, scope: &str, subject: &str, detail: &str, at: i64) {
         self.events.push(Event {
             kind: kind.into(),
             scope: scope.into(),
+            subject: subject.into(),
             detail: detail.into(),
             at,
         });
@@ -81,9 +89,15 @@ impl DeskStore {
 
     fn refuse(&mut self, r: &CreateRequest, req: &'static str, msg: String, now: i64) -> Refusal {
         let refusal = Refusal::new(req, msg);
-        self.log(
+        let scope = if r.scope.is_empty() {
+            "default"
+        } else {
+            &r.scope
+        };
+        self.log_on(
             "refused",
-            &r.scope,
+            scope,
+            &r.caller_role,
             &format!("{refusal} (caller {})", r.caller_role),
             now,
         );
@@ -171,9 +185,10 @@ impl DeskStore {
             }
             open.updated_at = now;
             let (key, queued) = (open.key.clone(), open.queued);
-            self.log(
+            self.log_on(
                 "desk_attached",
                 &r.scope,
+                &key,
                 &format!("{waiter} joined {key}"),
                 now,
             );
@@ -254,9 +269,10 @@ impl DeskStore {
         };
         self.items.push(item);
         if let Some(h) = hit {
-            self.log(
-                "refused",
+            self.log_on(
+                "cap_hit",
                 &r.scope,
+                &r.caller_role,
                 &format!(
                     "DSK-6: {key} queued above cap `{}`; next check {}",
                     h.cap,
@@ -265,7 +281,7 @@ impl DeskStore {
                 now,
             );
         }
-        self.log("desk_created", &r.scope, &key, now);
+        self.log_on("desk_created", &r.scope, &key, &key, now);
         Ok(Created {
             key,
             attached: false,
@@ -288,9 +304,10 @@ impl DeskStore {
         i.closed_by_owner = by_owner;
         i.outcome = Some(outcome.into());
         let scope = i.scope.clone();
-        self.log(
+        self.log_on(
             "desk_closed",
             &scope,
+            key,
             &format!("{key} by_owner={by_owner}"),
             now,
         );

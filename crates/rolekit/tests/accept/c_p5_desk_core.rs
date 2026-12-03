@@ -243,7 +243,8 @@ fn dsk_06_role_project_burst_caps_from_roster_and_events_logged() {
         let _ = s.run(&["desk", "create", "--payload", &p]);
     }
 
-    let events = s.run(&["events", "--kind", "refused", "--json"]);
+    // DSK-28 (F-103): a cap hit writes its own `cap_hit` row.
+    let events = s.run(&["events", "--kind", "cap_hit", "--json"]);
     events.assert_ok("DSK-6: query events");
     let v: serde_json::Value = serde_json::from_str(&events.out).expect("DSK-6: json events");
     assert!(
