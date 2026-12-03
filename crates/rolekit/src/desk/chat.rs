@@ -44,6 +44,90 @@ pub fn answer_in_session(db: &mut Connection, scope: &str, key: &str, body: &str
     sql(tx.commit())
 }
 
+/// Bind the owner choice to the item and its waiters in the same commit.
+pub fn answer_choice(
+    db: &mut Connection,
+    scope: &str,
+    key: &str,
+    choice: usize,
+    now: i64,
+) -> Res<()> {
+    let tx = transaction(db)?;
+    let core = core_item(&tx, scope, key)?;
+    if let Some(item) = &core {
+        if choice >= item["options"].as_array().map_or(0, Vec::len) {
+            return fail(NONE, "Desk answer does not name an item option");
+        }
+        add_core_waiters(&tx, scope, key, item)?;
+    }
+    let body = choice.to_string();
+    queue_answer(&tx, scope, key, &body, false)?;
+    if core.is_some() {
+        close_core_item(&tx, scope, key, &body, true, now)?;
+    }
+    sql(tx.commit())
+}
+
+fn core_item(db: &Connection, scope: &str, key: &str) -> Res<Option<serde_json::Value>> {
+    if !super::has_core_store(db)? {
+        return Ok(None);
+    }
+    let item: Option<String> = sql(db
+        .query_row(
+            "SELECT data FROM desk_items WHERE scope=?1 AND key=?2",
+            params![scope, key],
+            |row| row.get(0),
+        )
+        .optional())?;
+    item.as_deref().map(super::decode_state).transpose()
+}
+
+fn add_core_waiters(db: &Connection, scope: &str, key: &str, item: &serde_json::Value) -> Res<()> {
+    let open = matches!(
+        item["state"].as_str(),
+        Some("admitted" | "advisor_review" | "owner_queue" | "decided" | "awaiting_receipt")
+    );
+    if !open {
+        let answered: bool = sql(db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM desk_chat_answer WHERE scope=?1 AND key=?2)",
+            params![scope, key],
+            |row| row.get(0),
+        ))?;
+        return if answered {
+            Ok(())
+        } else {
+            fail(NONE, "Desk item is closed")
+        };
+    }
+    for role in item["waiters"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(serde_json::Value::as_str)
+    {
+        add_waiter(db, scope, key, role)?;
+    }
+    Ok(())
+}
+
+fn close_core_item(
+    db: &Connection,
+    scope: &str,
+    key: &str,
+    body: &str,
+    owner: bool,
+    now: i64,
+) -> Res<()> {
+    sql(db.execute(
+        "UPDATE desk_items SET state='Closed', data=json_set(data,
+           '$.state','closed','$.outcome',?3,'$.closed_by_owner',json(?4),
+           '$.closed_at',?5,'$.updated_at',?5)
+         WHERE scope=?1 AND key=?2 AND lower(state)!='closed'",
+        params![scope, key, body, if owner { "true" } else { "false" }, now],
+    ))?;
+    Ok(())
+}
+
 pub(super) fn queue_answer(
     db: &Connection,
     scope: &str,
@@ -86,7 +170,7 @@ pub(super) fn queue_answer(
     Ok(())
 }
 
-#[derive(PartialEq, Eq, Debug)]
+#[derive(PartialEq, Eq, Debug, serde::Serialize)]
 pub struct Answer {
     pub key: String,
     pub revision: i64,
@@ -117,6 +201,32 @@ pub fn acknowledge(db: &Connection, scope: &str, role: &str, answer: &Answer) ->
         params![scope, role, answer.key, answer.revision],
     ))?;
     Ok(())
+}
+
+/// Close only when the recorded source is resolved. The closure and notifications share a commit.
+pub fn close_if_moot(db: &mut Connection, scope: &str, key: &str, now: i64) -> Res<()> {
+    let tx = transaction(db)?;
+    let resolved = sql(tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM desk_jobs WHERE scope=?1 AND key=?2 AND resolved=1)",
+        params![scope, key],
+        |row| row.get::<_, bool>(0),
+    ))?;
+    if !resolved {
+        return fail(NONE, "DSK-38: Desk source is still unresolved");
+    }
+    let core = core_item(&tx, scope, key)?;
+    if let Some(item) = &core {
+        add_core_waiters(&tx, scope, key, item)?;
+    }
+    queue_answer(&tx, scope, key, "moot", false)?;
+    if core.is_some() {
+        close_core_item(&tx, scope, key, "moot", false, now)?;
+    }
+    sql(tx.execute(
+        "UPDATE desk_view_row SET owner_visible=0 WHERE scope=?1 AND key=?2",
+        params![scope, key],
+    ))?;
+    sql(tx.commit())
 }
 
 #[cfg(test)]

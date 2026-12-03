@@ -3,10 +3,11 @@ pub mod advisor;
 pub mod audit;
 pub mod boundary;
 pub mod chat;
+pub mod exec_cli;
 pub mod shadow;
 pub mod view;
 
-use crate::error::{DRIFT, Fail, NONE, Res, USAGE, fail};
+use crate::error::{DRIFT, Fail, NONE, Res, fail};
 use crate::runner::{Fake, Runner};
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use std::collections::BTreeMap;
@@ -36,6 +37,14 @@ fn encode_state(state: &impl serde::Serialize) -> Res<String> {
 
 fn decode_state<T: serde::de::DeserializeOwned>(state: &str) -> Res<T> {
     serde_json::from_str(state).map_err(state_error)
+}
+
+fn has_core_store(db: &Connection) -> Res<bool> {
+    sql(db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='desk_items')",
+        [],
+        |row| row.get(0),
+    ))
 }
 
 pub(super) fn transaction(db: &mut Connection) -> Res<Transaction<'_>> {
@@ -70,8 +79,8 @@ pub struct Request<'a> {
     pub policy_version: &'a str,
 }
 
-type Effect = fn(&Connection, &str) -> rusqlite::Result<()>;
-type Verify = fn(&Connection, &str) -> rusqlite::Result<bool>;
+type Effect = fn(&Connection, &str, &str) -> rusqlite::Result<()>;
+type Verify = fn(&Connection, &str, &str) -> rusqlite::Result<bool>;
 
 /// Code registers transactional handlers. A desk proposal only carries the template ID.
 pub struct Template {
@@ -187,7 +196,7 @@ pub fn execute(
             handler.worst_case_cost
         ],
     ))?;
-    sql((handler.apply)(&tx, key))?;
+    sql((handler.apply)(&tx, scope, key))?;
     sql(tx.commit())?;
     Ok(Execution::Applied)
 }
@@ -242,7 +251,8 @@ pub fn override_answer(
     let inverse_verified = {
         let savepoint = sql(tx.savepoint())?;
         let verified = registry.0.get(&template).is_some_and(|handler| {
-            (handler.undo)(&savepoint, &key).and_then(|()| (handler.verify_undo)(&savepoint, &key))
+            (handler.undo)(&savepoint, scope, &key)
+                .and_then(|()| (handler.verify_undo)(&savepoint, scope, &key))
                 == Ok(true)
         });
         if verified {
@@ -276,50 +286,17 @@ fn change_state(db: &Connection, scope: &str, id: &str, state: &str) -> Res<()> 
     Ok(())
 }
 pub fn dispatch(command: &str, args: &[String], home: &Path) -> Option<Res<()>> {
-    let args: Vec<&str> = args.iter().map(String::as_str).collect();
-    match (command, args.as_slice()) {
+    match (
+        command,
+        args.iter()
+            .map(String::as_str)
+            .collect::<Vec<_>>()
+            .as_slice(),
+    ) {
         ("doctor", []) => boundary::doctor_store(home).err().map(Err),
         ("drill", ["desk-flood", "--steps", "6-8"]) => Some(run_drill(home)),
-        ("desk", [action @ ("view" | "audit-sample")]) => Some(scoped_command(home, action, None)),
-        ("desk", [action @ ("view" | "audit-sample"), "--scope", scope]) => {
-            Some(scoped_command(home, action, Some(scope)))
-        }
-        ("desk", ["view" | "audit-sample", ..]) => Some(fail(
-            USAGE,
-            "usage: rolekit desk <view|audit-sample> [--scope S]",
-        )),
-        _ => None,
+        _ => exec_cli::dispatch(command, args, home),
     }
-}
-
-fn scoped_command(home: &Path, action: &str, scope: Option<&str>) -> Res<()> {
-    let session = match std::env::var("ROLEKIT_SESSION") {
-        Ok(session) => Some(session),
-        Err(std::env::VarError::NotPresent) => None,
-        Err(_) => return fail(NONE, "desk reader needs an active lease"),
-    };
-    if action == "audit-sample" && session.is_some() {
-        return fail(NONE, "desk audit-sample requires an operator");
-    }
-    let scope = boundary::reader_scope(home, session.as_deref(), scope)?;
-    let store = boundary::ScopedStore::open(home, scope)?;
-    let output = if action == "view" {
-        serde_json::to_string_pretty(&store.render(10)?)
-    } else {
-        let mut db = store.connect()?;
-        serde_json::to_string_pretty(&audit::sample_week(
-            &mut db,
-            store.scope(),
-            crate::clock::now_secs()?,
-            10,
-        )?)
-    };
-    let output = output.map_err(|e| Fail {
-        code: DRIFT,
-        msg: format!("desk output: {e}"),
-    })?;
-    println!("{output}");
-    Ok(())
 }
 
 fn run_drill(home: &Path) -> Res<()> {
@@ -486,19 +463,19 @@ mod tests {
     fn template(broken: bool) -> Template {
         Template {
             worst_case_cost: 4,
-            apply: |tx, _| {
+            apply: |tx, _, _| {
                 tx.execute("UPDATE effect SET value = 1", [])?;
                 Ok(())
             },
             undo: if broken {
-                |_, _| Ok(())
+                |_, _, _| Ok(())
             } else {
-                |tx, _| {
+                |tx, _, _| {
                     tx.execute("UPDATE effect SET value = 0", [])?;
                     Ok(())
                 }
             },
-            verify_undo: |tx, _| tx.query_row("SELECT value = 0 FROM effect", [], |r| r.get(0)),
+            verify_undo: |tx, _, _| tx.query_row("SELECT value = 0 FROM effect", [], |r| r.get(0)),
         }
     }
 
@@ -558,7 +535,7 @@ mod tests {
     fn reserve_in_same_transaction() {
         let (mut db, mut registry) = fixture();
         let mut broken = template(false);
-        broken.apply = |tx, _| {
+        broken.apply = |tx, _, _| {
             tx.execute("UPDATE effect SET value = 1", [])?;
             Err(rusqlite::Error::InvalidQuery)
         };
