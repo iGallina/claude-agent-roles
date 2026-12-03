@@ -19,7 +19,10 @@ use std::path::{Path, PathBuf};
 pub const REFUSED: i32 = 2;
 
 pub fn handles(cmd: &str) -> bool {
-    matches!(cmd, "spawn" | "pool" | "check" | "presets" | "drill")
+    matches!(
+        cmd,
+        "spawn" | "pool" | "check" | "presets" | "preset" | "guard" | "push-guard" | "drill"
+    )
 }
 
 pub fn dispatch(cmd: &str, rest: &[String], home: &Path) -> Res<i32> {
@@ -27,7 +30,9 @@ pub fn dispatch(cmd: &str, rest: &[String], home: &Path) -> Res<i32> {
         "spawn" => cmd_spawn(rest, home),
         "pool" => cmd_pool(rest, home),
         "check" => cmd_check(rest, home),
-        "presets" => cmd_presets(rest, home),
+        "presets" | "preset" => cmd_presets(rest, home),
+        "guard" => cmd_guard(rest, home),
+        "push-guard" => cmd_check(&[&["push".to_string()], rest].concat(), home),
         "drill" => cmd_drill(rest, home),
         _ => fail(USAGE, format!("unknown command {cmd:?}")),
     }
@@ -448,4 +453,89 @@ fn cmd_drill(rest: &[String], home: &Path) -> Res<i32> {
         println!("{line}");
     }
     Ok(OK)
+}
+
+/// `rolekit guard <verb> [args...]`: the runtime guard for the calling session (GRD-2).
+/// The caller comes from `ROLEKIT_SESSION`; a one-way command opens one WAIT row to its parent.
+fn cmd_guard(rest: &[String], home: &Path) -> Res<i32> {
+    if rest.is_empty() {
+        return fail(USAGE, "usage: rolekit guard <verb> [args...]");
+    }
+    let Some(session) = std::env::var("ROLEKIT_SESSION")
+        .ok()
+        .filter(|s| !s.is_empty())
+    else {
+        return fail(USAGE, "rolekit guard needs ROLEKIT_SESSION (the caller)");
+    };
+    let conn = open_db(home)?;
+    let Some(lease) = crate::spawn::spec::get_active_lease_by_session(&conn, &session)? else {
+        return fail(ERR, "LSE-3: the caller session holds no active lease");
+    };
+    let table = TableDoorClassifier::spec_default();
+    let ctx = GuardContext {
+        from_role: lease.role_key,
+        reply_to_role: lease.reply_to_role,
+        scope: lease.scope,
+        generation: lease.generation,
+    };
+    let now = clock::now()?;
+    match enforce_command(
+        &conn,
+        &table,
+        &ctx,
+        &rest[0],
+        &rest[1..],
+        true,
+        &now,
+        &home.join("payloads"),
+    )? {
+        GuardOutcome::Allowed(d) => {
+            println!("{}", d.format_line());
+            Ok(OK)
+        }
+        GuardOutcome::DeniedWait { decision, wait } => {
+            println!("{}", decision.format_line());
+            for line in &wait.output_lines {
+                println!("{line}");
+            }
+            Ok(REFUSED)
+        }
+        GuardOutcome::DeniedNoWait { decision } => {
+            println!("{}", decision.format_line());
+            Ok(REFUSED)
+        }
+    }
+}
+
+/// Tick hook (PRE-2): `<home>/open-prompts.json` lists the permission prompts that stay open.
+pub fn tick(home: &Path, now: &str) -> Res<Vec<String>> {
+    let file = home.join("open-prompts.json");
+    let text = match fs::read_to_string(&file) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(vec![]),
+        Err(e) => return fail(ERR, format!("cannot read {}: {e}", file.display())),
+    };
+    let prompts: Vec<crate::presets::OpenPrompt> = serde_json::from_str(&text)
+        .or_else(|e| fail(ERR, format!("invalid {}: {e}", file.display())))?;
+    let conn = open_db(home)?;
+    let now_secs = clock::parse_rfc3339(now).ok_or_else(|| crate::error::Fail {
+        code: ERR,
+        msg: format!("invalid clock {now:?}"),
+    })?;
+    let made = crate::presets::check_open_prompts(
+        &conn,
+        &prompts,
+        now_secs,
+        DEFAULT_PROMPT_TIMEOUT_MINUTES,
+        &home.join("payloads"),
+    )?;
+    Ok(made
+        .iter()
+        .map(|r| {
+            format!(
+                "BLOCKED {} -> {}: {}",
+                r.role_key, r.reply_to_role, r.exact_call
+            )
+        })
+        .collect())
 }

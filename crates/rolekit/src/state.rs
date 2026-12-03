@@ -80,12 +80,42 @@ pub struct Role {
     /// Command of an ephemeral role; exit `0` accepts its report (SPEC `LIF-8`).
     #[serde(default)]
     pub done_when: Option<String>,
+    /// Spawn fields (SPEC roster; `spawn` reads them): provider, pool, scope, options, preset.
+    #[serde(default)]
+    pub provider: Option<String>,
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub pool: Option<String>,
+    #[serde(default)]
+    pub scope: Option<String>,
+    #[serde(default)]
+    pub options: BTreeMap<String, serde_json::Value>,
+    #[serde(default)]
+    pub unattended: bool,
+    #[serde(default)]
+    pub permission_preset: Option<String>,
+    #[serde(default)]
+    pub allowed_two_way: Option<Vec<String>>,
+    #[serde(default)]
+    pub max_depth: Option<usize>,
+}
+
+/// One provider of the provider-model map: the options its sessions accept.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProviderEntry {
+    #[serde(default)]
+    pub options: Vec<String>,
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Roster {
     pub roles: BTreeMap<String, Role>,
+    /// SPEC `provider_model_map`: provider name to the options it lists (SPN-3).
+    #[serde(default)]
+    pub provider_model_map: BTreeMap<String, ProviderEntry>,
 }
 
 /// The built-in preset: an owner-facing role, a worker and a researcher.

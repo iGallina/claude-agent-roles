@@ -436,7 +436,7 @@ pub fn admit_spawn(
     let pool = match select_pool(
         conn,
         &allowed_providers,
-        req.pool.as_deref(),
+        req.pool.as_deref().or(target_spec.pool.as_deref()),
         &scope,
         req.now_secs,
     )? {
@@ -475,7 +475,7 @@ pub fn admit_spawn(
         .briefs_dir
         .join(format!("{safe_name}-gen{generation}.md"));
     let brief_body = render_brief(origin.as_ref(), &req.brief_text);
-    fs::write(&brief_path, brief_body).or_else(|e| {
+    fs::write(&brief_path, &brief_body).or_else(|e| {
         fail(
             ERR,
             format!("cannot write brief {}: {e}", brief_path.display()),
@@ -488,6 +488,7 @@ pub fn admit_spawn(
         format!("scope={scope}"),
     ];
     let session_id = runner.spawn(&labels)?;
+    runner.send(&session_id, &brief_body)?;
 
     insert_active_lease(
         conn,
