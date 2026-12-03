@@ -1,5 +1,7 @@
 //! Outward delivery state. A channel probe must read back a permalink or message id.
 
+pub mod cli;
+
 use sha2::{Digest, Sha256};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -111,7 +113,7 @@ impl Receipt {
     }
 }
 
-fn payload_hash(payload: &str) -> String {
+pub(crate) fn payload_hash(payload: &str) -> String {
     let hash = Sha256::digest(payload.as_bytes());
     format!("sha256:{hash:x}")
 }

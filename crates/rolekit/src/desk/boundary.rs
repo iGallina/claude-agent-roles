@@ -55,6 +55,13 @@ fn io(error: std::io::Error) -> Fail {
     }
 }
 
+fn payload_error(error: serde_json::Error) -> Fail {
+    Fail {
+        code: DRIFT,
+        msg: format!("Desk scoped payload: {error}"),
+    }
+}
+
 fn directory(path: &Path) -> Res<()> {
     match DirBuilder::new().mode(0o700).create(path) {
         Ok(()) => {}
@@ -100,15 +107,49 @@ impl ScopedStore {
     }
 
     pub fn save_row(&self, row: &view::Row) -> Res<()> {
+        use sha2::{Digest, Sha256};
         let db = self.connect()?;
-        view::save(&db, self.scope(), row)
+        let payload = serde_json::to_vec(&(&row.title, &row.description)).map_err(payload_error)?;
+        let name = format!("{:x}.json", Sha256::digest(&payload));
+        let dir = self.base.join("payloads");
+        directory(&dir)?;
+        let _lock = crate::store::Store::locked(&self.base)?;
+        write_atomic(&dir, &name, &payload)?;
+        let stored = view::Row {
+            key: row.key.clone(),
+            kind: row.kind,
+            title: format!("@payload:{name}"),
+            description: String::new(),
+            latest_safe_answer_at: row.latest_safe_answer_at,
+            created_at: row.created_at,
+            est_minutes: row.est_minutes,
+            owner_visible: row.owner_visible,
+        };
+        view::save(&db, self.scope(), &stored)
+    }
+
+    fn load_text(&self, row: &mut view::Row) -> Res<()> {
+        let Some(name) = row.title.strip_prefix("@payload:") else {
+            return Ok(());
+        };
+        if !name
+            .strip_suffix(".json")
+            .is_some_and(|hex| hex.len() == 64 && hex.bytes().all(|b| b.is_ascii_hexdigit()))
+        {
+            return fail(DRIFT, "invalid scoped Desk payload pointer");
+        }
+        let path = self.base.join("payloads").join(name);
+        check_store_mode(&path)?;
+        let body = fs::read(path).map_err(io)?;
+        (row.title, row.description) = serde_json::from_slice(&body).map_err(payload_error)?;
+        Ok(())
     }
 
     pub fn render(&self, slots: usize) -> Res<view::View> {
         let db = self.connect()?;
         // The existing store lock also serializes Markdown generation on this scope.
         let _lock = crate::store::Store::locked(&self.base)?;
-        let view = view::query(&db, self.scope(), slots)?;
+        let view = view::query(&db, self.scope(), slots, |row| self.load_text(row))?;
         write_atomic(&self.base, "desk.md", view.markdown().as_bytes())?;
         Ok(view)
     }

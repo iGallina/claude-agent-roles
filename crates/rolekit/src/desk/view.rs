@@ -1,16 +1,16 @@
 use super::sql;
 use crate::error::{NONE, Res, fail};
 use rusqlite::{Connection, params};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Kind {
     Decision,
     Hands,
 }
 
-#[derive(Debug, Eq, PartialEq, Serialize)]
+#[derive(Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct Row {
     pub key: String,
     pub kind: Kind,
@@ -20,12 +20,14 @@ pub struct Row {
     pub created_at: i64,
     pub est_minutes: Option<u32>,
     /// The admission lane sets this after checking state, caps and filter evidence.
+    #[serde(default)]
     pub owner_visible: bool,
 }
 
 #[derive(Debug, Eq, PartialEq, Serialize)]
 pub struct View {
     pub decisions: Vec<Row>,
+    #[serde(rename = "hands_box")]
     pub hands: Vec<Row>,
 }
 
@@ -136,7 +138,48 @@ pub(super) fn save(db: &Connection, scope: &str, row: &Row) -> Res<()> {
     Ok(())
 }
 
-pub(super) fn query(db: &Connection, scope: &str, slots: usize) -> Res<View> {
+/// Read canonical Desk items when the core migration is installed.
+fn core_rows(db: &Connection, scope: &str) -> Res<Vec<Row>> {
+    if !super::has_core_store(db)? {
+        return Ok(Vec::new());
+    }
+    let registry = crate::desk::filter::Registry::default();
+    let mut query = sql(db.prepare(
+        "SELECT data FROM desk_items WHERE scope=?1
+         AND lower(state) IN ('admitted','ownerqueue','owner_queue')
+         AND NOT coalesce(json_extract(data,'$.queued'),0)",
+    ))?;
+    let bodies = sql(query.query_map([scope], |row| row.get::<_, String>(0)))?;
+    let mut rows = Vec::new();
+    for body in bodies {
+        let data: serde_json::Value = super::decode_state(&sql(body)?)?;
+        let record = data["filter_ref"].as_str().unwrap_or_default();
+        let permitted = match data["filter_evidence"].as_str() {
+            Some("hands") => registry.hands_steps.contains(record),
+            Some("owner-only") => {
+                (record != "owner-fact" || data["lookup_ran"].as_bool() == Some(true))
+                    && (registry.one_way_rows.contains(record)
+                        || registry.owner_topics.contains(record))
+            }
+            _ => false,
+        };
+        if permitted {
+            let mut row: Row = serde_json::from_value(data).map_err(super::state_error)?;
+            if !super::is_frozen(db, scope, &row.key)? {
+                row.owner_visible = true;
+                rows.push(row);
+            }
+        }
+    }
+    Ok(rows)
+}
+
+pub(super) fn query(
+    db: &Connection,
+    scope: &str,
+    slots: usize,
+    load_text: impl Fn(&mut Row) -> Res<()>,
+) -> Res<View> {
     let mut query = sql(db.prepare(
         "SELECT key, kind, title, description, latest_safe_answer_at, created_at, est_minutes
          FROM desk_view_row WHERE scope=?1 AND owner_visible",
@@ -157,7 +200,28 @@ pub(super) fn query(db: &Connection, scope: &str, slots: usize) -> Res<View> {
             owner_visible: true,
         })
     }))?;
-    Ok(View::build(sql(rows.collect())?, slots))
+    let mut rows: Vec<Row> = sql(rows.collect())?;
+    for row in &mut rows {
+        load_text(row)?;
+    }
+    let core = core_rows(db, scope)?;
+    rows.retain(|row| !core.iter().any(|item| row.key == item.key));
+    rows.extend(core);
+    let mut recovery =
+        sql(db.prepare("SELECT key FROM desk_recovery WHERE scope=?1 ORDER BY key"))?;
+    for key in sql(recovery.query_map([scope], |row| row.get::<_, String>(0)))? {
+        rows.push(Row {
+            key: format!("RECOVERY-{}", sql(key)?),
+            kind: Kind::Decision,
+            title: "Verify failed inverse".into(),
+            description: "Dependent Desk items are frozen.".into(),
+            latest_safe_answer_at: None,
+            created_at: 0,
+            est_minutes: None,
+            owner_visible: true,
+        });
+    }
+    Ok(View::build(rows, slots))
 }
 
 /// Roster minutes in the owner's local day. The caller supplies local time.

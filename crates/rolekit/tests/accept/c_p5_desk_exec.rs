@@ -2,10 +2,142 @@
 //! client boundary, owner view, shadow mode, and Drill 1 (`rolekit drill desk-flood`).
 //! Covers SPEC DSK-15..DSK-31, DSK-33, DSK-35..DSK-38, DSK-40.
 
-use crate::mod_c::Sandbox;
+use crate::mod_c::{DEFAULT_NOW, Sandbox};
+use rolekit::desk_executor::{
+    self, advisor,
+    boundary::{Scope, ScopedStore},
+    chat,
+    view::{Kind, Row},
+};
+use rusqlite::{Connection, params};
+
+fn database(s: &Sandbox) -> Connection {
+    rolekit::ledger::open(s.home()).unwrap()
+}
+
+fn core_item(db: &Connection, scope: &str, key: &str, title: &str) {
+    db.execute_batch(
+        "CREATE TABLE IF NOT EXISTS desk_items (
+        key TEXT PRIMARY KEY, scope TEXT NOT NULL, dedupe_key TEXT NOT NULL,
+        state TEXT NOT NULL, data TEXT NOT NULL
+    )",
+    )
+    .unwrap();
+    let body = serde_json::json!({
+        "key": key, "kind": "decision", "state": "admitted", "title": title, "description": title,
+        "created_at": 0, "filter_evidence": "owner-only", "filter_ref": "deploy", "queued": false,
+        "waiters": ["researcher+waiter"], "options": [{"label": "Approve"}]
+    });
+    db.execute(
+        "INSERT INTO desk_items VALUES (?1,?2,?1,'Admitted',?3)",
+        params![key, scope, body.to_string()],
+    )
+    .unwrap();
+}
+
+fn job(s: &Sandbox) -> Connection {
+    let mut db = database(s);
+    db.execute(
+        "INSERT INTO desk_jobs (scope,key,project,decision_class) VALUES ('default','DESK-1','proj-a','job-pause')",
+        [],
+    ).unwrap();
+    desk_executor::set_source(&db, "default", "DESK-1", "rev-1", "v1").unwrap();
+    chat::add_waiter(&db, "default", "DESK-1", "researcher+waiter").unwrap();
+    for item in 1..=20 {
+        advisor::record_item(
+            &mut db,
+            "default",
+            "proj-a",
+            "job-pause",
+            &format!("OLD-{item}"),
+            true,
+        )
+        .unwrap();
+    }
+    advisor::approve(&mut db, "default", "proj-a", "job-pause").unwrap();
+    db
+}
+
+fn execute(s: &Sandbox, id: &str, revision: &str, policy: &str) -> crate::mod_c::Run {
+    s.run(&[
+        "desk",
+        "exec",
+        "--template",
+        "job-pause",
+        "--key",
+        "DESK-1",
+        "--idempotency-key",
+        id,
+        "--source-rev",
+        revision,
+        "--policy-version",
+        policy,
+    ])
+}
+
+fn bind(db: &Connection, scope: &str, number: u64) -> String {
+    let id = rolekit::runner::fake_id(number);
+    rolekit::leases::bind(
+        db,
+        &rolekit::leases::Bind {
+            role_key: "researcher+waiter",
+            session_id: &id,
+            spawned_by_role: None,
+            reply_to_role: None,
+            scope,
+        },
+        DEFAULT_NOW,
+    )
+    .unwrap();
+    id
+}
+
+fn row(s: &Sandbox, scope: &str, key: &str, kind: Kind, title: &str, due: i64, created: i64) {
+    let store = ScopedStore::open(s.home(), Scope::new(scope).unwrap()).unwrap();
+    store
+        .save_row(&Row {
+            key: key.into(),
+            kind,
+            title: title.into(),
+            description: title.into(),
+            latest_safe_answer_at: Some(due),
+            created_at: created,
+            est_minutes: None,
+            owner_visible: true,
+        })
+        .unwrap();
+}
+
+fn json(run: &crate::mod_c::Run) -> serde_json::Value {
+    run.assert_ok("Desk JSON");
+    serde_json::from_str(&run.out).unwrap()
+}
+
+fn ledger_message(
+    db: &Connection,
+    kind: &str,
+    from: &str,
+    to: Option<&str>,
+    at: &str,
+    parent: Option<i64>,
+) -> i64 {
+    db.execute(
+        "INSERT INTO messages (kind,from_role,to_role,scope,generation,status,created_at,parent_id)
+         VALUES (?1,?2,?3,'default',1,'closed',?4,?5)",
+        params![kind, from, to, at, parent],
+    )
+    .unwrap();
+    db.last_insert_rowid()
+}
+
+fn event(db: &Connection, scope: &str, kind: &str) {
+    db.execute(
+        "INSERT INTO events(scope,kind,subject,created_at) VALUES (?1,?2,'desk','2026-01-23T12:00:00Z')",
+        params![scope, kind],
+    ).unwrap();
+}
 
 #[test]
-#[ignore = "pending: desk-exec"]
 fn dsk_15_advisor_slice_stays_shadow_until_20_at_95_percent() {
     // SPEC DSK-15 / plans/phase-5-desk-adapter.md: drill desk-flood step 8.
     // After 19 agreeing items the slice stays `shadow`; after the 20th (>= 95%), it qualifies.
@@ -56,7 +188,6 @@ fn dsk_15_advisor_slice_stays_shadow_until_20_at_95_percent() {
 }
 
 #[test]
-#[ignore = "pending: desk-exec"]
 fn dsk_16_advisor_slice_demotes_on_over_5_pct_or_2_consecutive_overrides() {
     // SPEC DSK-16 / plans/phase-5-desk-adapter.md: drill desk-flood step 8.
     // Returns to shadow on 2 consecutive overrides, OR > 5% overrides (e.g. 2 non-consecutive in last 20).
@@ -160,7 +291,6 @@ fn dsk_16_advisor_slice_demotes_on_over_5_pct_or_2_consecutive_overrides() {
 }
 
 #[test]
-#[ignore = "pending: desk-exec"]
 fn dsk_17_advisor_tighten_applies_now_widen_waits_for_owner() {
     // SPEC DSK-17 / plans/phase-5-desk-adapter.md: advisor::tighten_now_widen_waits.
     // Rule sending more items to owner applies immediately; rule sending fewer waits for owner approval.
@@ -200,7 +330,6 @@ fn dsk_17_advisor_tighten_applies_now_widen_waits_for_owner() {
 }
 
 #[test]
-#[ignore = "pending: desk-exec"]
 fn dsk_18_advisor_ignores_model_reported_confidence() {
     // SPEC DSK-18 / plans/phase-5-desk-adapter.md: advisor::model_confidence_ignored.
     // Model-reported confidence must not promote a slice or gate execution.
@@ -223,7 +352,6 @@ fn dsk_18_advisor_ignores_model_reported_confidence() {
 }
 
 #[test]
-#[ignore = "pending: desk-exec"]
 fn dsk_19_advisor_undo_must_come_from_registered_template() {
     // SPEC DSK-19 / plans/phase-5-desk-adapter.md: advisor::undo_from_template_only.
     // Advisor cannot supply its own undo command; undo comes only from the registered action template.
@@ -234,7 +362,7 @@ fn dsk_19_advisor_undo_must_come_from_registered_template() {
         "desk",
         "exec",
         "--template",
-        "pause-job",
+        "job-pause",
         "--idempotency-key",
         "idem-19",
         "--undo",
@@ -244,7 +372,6 @@ fn dsk_19_advisor_undo_must_come_from_registered_template() {
 }
 
 #[test]
-#[ignore = "pending: desk-exec"]
 fn dsk_20_executor_requires_registered_template_and_idempotency_key() {
     // SPEC DSK-20 / plans/phase-5-desk-adapter.md: executor::template_only_with_idempotency.
     // Only a registered action template may execute; each execution requires an idempotency_key.
@@ -261,7 +388,7 @@ fn dsk_20_executor_requires_registered_template_and_idempotency_key() {
     ]);
     unreg.assert_refused("DSK-20", "DSK-20: unregistered action template must exit 2");
 
-    let no_idem = s.run(&["desk", "exec", "--template", "pause-job"]);
+    let no_idem = s.run(&["desk", "exec", "--template", "job-pause"]);
     no_idem.assert_refused(
         "DSK-20",
         "DSK-20: execution without idempotency_key must exit 2",
@@ -269,175 +396,133 @@ fn dsk_20_executor_requires_registered_template_and_idempotency_key() {
 }
 
 #[test]
-#[ignore = "pending: desk-exec"]
 fn dsk_21_executor_refuses_stale_revision_or_policy_version() {
-    // SPEC DSK-21 / plans/phase-5-desk-adapter.md: executor::stale_revision_or_policy_refused.
-    // Commit checks source revision and policy version; stale value exits 2.
     let s = Sandbox::new();
     s.init_sandbox();
-
-    let stale_rev = s.run(&[
-        "desk",
-        "exec",
-        "--template",
-        "pause-job",
-        "--idempotency-key",
-        "idem-21a",
-        "--source-rev",
-        "stale-rev-0",
-        "--policy-version",
-        "v1",
-    ]);
-    stale_rev.assert_refused("DSK-21", "DSK-21: stale source revision must exit 2");
-
-    let stale_pol = s.run(&[
-        "desk",
-        "exec",
-        "--template",
-        "pause-job",
-        "--idempotency-key",
-        "idem-21b",
-        "--source-rev",
-        "rev-1",
-        "--policy-version",
-        "stale-v0",
-    ]);
-    stale_pol.assert_refused("DSK-21", "DSK-21: stale policy version must exit 2");
+    let db = job(&s);
+    for (revision, policy) in [("old", "v1"), ("rev-1", "old")] {
+        let result = execute(&s, "stale", revision, policy);
+        result.assert_refused("DSK-21", "stale source or policy");
+        assert!(result.err.contains("stale"));
+    }
+    let count: i64 = db
+        .query_row("SELECT count(*) FROM desk_execution", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(count, 0);
+    execute(&s, "fresh", "rev-1", "v1").assert_ok("current revision and policy");
 }
 
 #[test]
-#[ignore = "pending: desk-exec"]
 fn dsk_22_executor_reserves_cost_and_undo_atomically() {
-    // SPEC DSK-22 / plans/phase-5-desk-adapter.md: executor::reserve_in_same_transaction.
-    // Worst-case cost and undo are reserved in the same transaction as execution.
     let s = Sandbox::new();
     s.init_sandbox();
-
-    let fault = s.run_env(
-        &[
-            "desk",
-            "exec",
-            "--template",
-            "pause-job",
-            "--idempotency-key",
-            "idem-22-fault",
-            "--worst-case-cost",
-            "10",
-        ],
-        &[("ROLEKIT_FAULT_BEFORE_COMMIT", "1")],
-    );
-    assert_ne!(fault.code, 0, "DSK-22: injected pre-commit fault must fail");
-
-    let res = s.run(&[
-        "desk",
-        "exec",
-        "inspect",
-        "--idempotency-key",
-        "idem-22-fault",
-    ]);
+    let db = job(&s);
+    db.execute_batch("CREATE TRIGGER fault BEFORE UPDATE ON desk_jobs BEGIN SELECT RAISE(ABORT,'test fault'); END;").unwrap();
+    let fault = execute(&s, "fault", "rev-1", "v1");
+    assert_ne!(fault.code, 0);
+    assert!(fault.err.contains("test fault"), "{}", fault.combined());
     assert_ne!(
-        res.code, 0,
-        "DSK-22: failed transaction must leave zero partial reservation or execution"
+        s.run(&["desk", "exec", "inspect", "--idempotency-key", "fault"])
+            .code,
+        0
     );
-}
-
-#[test]
-#[ignore = "pending: desk-exec"]
-fn dsk_23_override_runs_and_verifies_inverse_before_notifying_waiters() {
-    // SPEC DSK-23 / plans/phase-5-desk-adapter.md: executor::override_verifies_inverse_first.
-    // On owner override, code runs inverse, verifies result, and only then notifies waiters.
-    let s = Sandbox::new();
-    s.init_sandbox();
-
-    let ov = s.run(&[
-        "desk",
-        "override",
-        "--key",
-        "DESK-1",
-        "--answer",
-        "reject",
-        "--verify-inverse",
-    ]);
-    ov.assert_ok("DSK-23: override with verified inverse succeeds");
-    assert!(
-        ov.out.contains("inverse_verified"),
-        "DSK-23: inverse verification must complete before notifying waiters:\n{}",
-        ov.out
-    );
-}
-
-#[test]
-#[ignore = "pending: desk-exec"]
-fn dsk_24_failed_inverse_freezes_dependents_and_opens_one_recovery_item() {
-    // SPEC DSK-24 / plans/phase-5-desk-adapter.md: executor::failed_inverse_freezes_and_opens_one.
-    // Failed inverse freezes dependent desk items and opens exactly one recovery desk item.
-    let s = Sandbox::new();
-    s.init_sandbox();
-
-    let ov = s.run(&[
-        "desk",
-        "override",
-        "--key",
-        "DESK-1",
-        "--answer",
-        "reject",
-        "--simulate-inverse-fail",
-    ]);
-    assert_ne!(
-        ov.code, 0,
-        "DSK-24: failed inverse must report error/freeze"
-    );
-
-    let list = s.run(&["desk", "list", "--all", "--json"]);
-    list.assert_ok("DSK-24: list desk items");
-    let v: serde_json::Value = serde_json::from_str(&list.out).expect("DSK-24: json");
-    let recovery_count = v["items"]
-        .as_array()
-        .map(|a| {
-            a.iter()
-                .filter(|it| {
-                    it["title"]
-                        .as_str()
-                        .unwrap_or("")
-                        .to_lowercase()
-                        .contains("recovery")
-                })
-                .count()
-        })
-        .unwrap_or(0);
     assert_eq!(
-        recovery_count, 1,
-        "DSK-24: failed inverse must open exactly 1 recovery item"
+        db.query_row("SELECT paused FROM desk_jobs", [], |r| r.get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
+    db.execute_batch("DROP TRIGGER fault").unwrap();
+    execute(&s, "fault", "rev-1", "v1").assert_ok("retry after atomic rollback");
+    assert_eq!(
+        db.query_row(
+            "SELECT cost FROM desk_execution WHERE idempotency_key='fault'",
+            [],
+            |r| r.get::<_, i64>(0)
+        )
+        .unwrap(),
+        1
     );
 }
 
 #[test]
-#[ignore = "pending: desk-exec"]
-fn dsk_25_advisor_execution_disabled_unless_gate_enforced() {
-    // SPEC DSK-25 / plans/phase-5-desk-adapter.md: executor::disabled_without_enforced_gate.
-    // Advisor execution is disabled on any adapter whose `gate` capability is not `enforced`.
+fn dsk_23_override_runs_and_verifies_inverse_before_notifying_waiters() {
     let s = Sandbox::new();
     s.init_sandbox();
-
-    let r = s.run_env(
-        &[
-            "desk",
-            "exec",
-            "--template",
-            "pause-job",
-            "--idempotency-key",
-            "idem-25",
-        ],
-        &[("ROLEKIT_GATE_CAPABILITY", "detected")],
+    let db = job(&s);
+    execute(&s, "override", "rev-1", "v1").assert_ok("apply registered action");
+    assert_eq!(
+        db.query_row("SELECT paused FROM desk_jobs", [], |r| r.get::<_, i64>(0))
+            .unwrap(),
+        1
     );
-    r.assert_refused(
-        "DSK-25",
-        "DSK-25: advisor execution must be disabled when gate != enforced",
+    let ov = s.run(&[
+        "desk",
+        "override",
+        "--idempotency-key",
+        "override",
+        "--answer",
+        "reject",
+    ]);
+    ov.assert_ok("override with verified inverse");
+    assert!(ov.out.contains("inverse_verified"));
+    assert_eq!(
+        db.query_row("SELECT paused FROM desk_jobs", [], |r| r.get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
+    assert_eq!(
+        chat::pending_answers(&db, "default", "researcher+waiter").unwrap()[0].body,
+        "reject"
     );
 }
 
 #[test]
-#[ignore = "pending: desk-exec"]
+fn dsk_24_failed_inverse_freezes_dependents_and_opens_one_recovery_item() {
+    let s = Sandbox::new();
+    s.init_sandbox();
+    let db = job(&s);
+    desk_executor::add_dependency(&db, "default", "DESK-1", "DESK-2").unwrap();
+    execute(&s, "failed-inverse", "rev-1", "v1").assert_ok("apply registered action");
+    db.execute("DELETE FROM desk_jobs", []).unwrap();
+    for _ in 0..2 {
+        s.run(&[
+            "desk",
+            "override",
+            "--idempotency-key",
+            "failed-inverse",
+            "--answer",
+            "reject",
+        ])
+        .assert_refused("DSK-24", "inverse cannot be verified");
+    }
+    assert!(desk_executor::is_frozen(&db, "default", "DESK-2").unwrap());
+    assert!(
+        chat::pending_answers(&db, "default", "researcher+waiter")
+            .unwrap()
+            .is_empty()
+    );
+    let visible = json(&s.run(&["desk", "view", "--json"]));
+    let recovery: Vec<_> = visible["decisions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|item| item["key"] == "RECOVERY-DESK-1")
+        .collect();
+    assert_eq!(recovery.len(), 1);
+}
+
+#[test]
+fn dsk_25_advisor_execution_disabled_unless_gate_enforced() {
+    let mut s = Sandbox::new();
+    s.init_sandbox();
+    job(&s);
+    s.set_runner("cli");
+    let result = execute(&s, "nonenforced", "rev-1", "v1");
+    result.assert_refused("DSK-25", "real adapter declaration disables execution");
+    assert!(result.err.contains("DSK-25"));
+}
+
+#[test]
 fn dsk_26_chat_path_converts_or_refuses_outside_owner_question() {
     // SPEC DSK-26 / plans/phase-5-desk-adapter.md: drill desk-flood step 6.
     // End-of-turn check detects an owner-directed question outside the desk and converts or refuses it.
@@ -464,14 +549,13 @@ fn dsk_26_chat_path_converts_or_refuses_outside_owner_question() {
 }
 
 #[test]
-#[ignore = "pending: desk-exec"]
 fn dsk_27_session_answer_binds_and_reaches_each_waiter_once_across_rotation() {
-    // SPEC DSK-27 / plans/phase-5-desk-adapter.md: desk::session_answer_reaches_each_waiter_once.
-    // Owner answer inside a session binds to open desk item and reaches each waiter once, even after rotation.
     let s = Sandbox::new();
     s.init_sandbox();
-
-    let r = s.run(&[
+    let db = database(&s);
+    core_item(&db, "default", "DESK-1", "Question");
+    let old = bind(&db, "default", 1);
+    let answer = [
         "desk",
         "answer",
         "--key",
@@ -479,245 +563,253 @@ fn dsk_27_session_answer_binds_and_reaches_each_waiter_once_across_rotation() {
         "--choice",
         "0",
         "--from-session",
-    ]);
-    r.assert_ok("DSK-27: bind session answer to open desk item");
-
-    // Re-running delivery after rotation must not deliver twice.
-    let tick = s.run(&["tick", "--now", "2026-01-31T12:05:00Z"]);
-    tick.assert_ok("DSK-27: tick after answer");
-    assert!(
-        !tick.out.contains("duplicate_delivery"),
-        "DSK-27: each waiter must receive the answer exactly once:\n{}",
-        tick.out
-    );
-}
-
-#[test]
-#[ignore = "pending: desk-exec"]
-fn dsk_28_refused_create_cap_hit_and_parent_answer_logged_in_events() {
-    // SPEC DSK-28 / plans/phase-5-desk-adapter.md: drill desk-flood step 3 & desk::parent_answer_logged.
-    // Events table logs every refused create, cap hit, and parent-answered ask.
-    let s = Sandbox::new();
-    s.init_sandbox();
-
-    let ev = s.run(&["events", "--json"]);
-    ev.assert_ok("DSK-28: query audit events");
-    let v: serde_json::Value = serde_json::from_str(&ev.out).expect("DSK-28: json events");
-    assert!(v.is_array(), "DSK-28: events JSON must be an array");
-}
-
-#[test]
-#[ignore = "pending: desk-exec"]
-fn dsk_29_desk_audit_sample_returns_weekly_sample() {
-    // SPEC DSK-29 / plans/phase-5-desk-adapter.md: desk::audit_sample_each_week.
-    // `rolekit desk audit-sample` selects a random sample of refusal/cap/parent-answer rows each week.
-    let s = Sandbox::new();
-    s.init_sandbox();
-
-    let sample = s.run(&["desk", "audit-sample", "--json"]);
-    sample.assert_ok("DSK-29: rolekit desk audit-sample --json");
-    let v: serde_json::Value = serde_json::from_str(&sample.out).expect("DSK-29: valid json");
-    assert!(
-        v.get("samples").is_some() || v.is_array(),
-        "DSK-29: audit-sample must return sampled rows:\n{}",
-        sample.out
-    );
-}
-
-#[test]
-#[ignore = "pending: desk-exec"]
-fn dsk_30_under_escalation_rate_drop_raises_one_alarm() {
-    // SPEC DSK-30 / plans/phase-5-desk-adapter.md: drill desk-flood step 6.
-    // When a role's escalation rate falls below 50% of its 28-day baseline, code prints exactly 1 ALARM.
-    let s = Sandbox::new();
-    s.init_sandbox();
-
-    let r = s.run(&[
-        "desk",
-        "audit-escalation",
-        "--role",
-        "am+client-a",
-        "--baseline-28d",
-        "20",
-        "--recent",
-        "4",
-    ]);
-    r.assert_ok("DSK-30: under-escalation check");
-    let alarms = r.out.lines().filter(|l| l.starts_with("ALARM")).count();
+    ];
+    s.run(&answer).assert_ok("owner answers open item");
     assert_eq!(
-        alarms, 1,
-        "DSK-30: rate drop below 50% of 28d baseline must raise exactly 1 ALARM:\n{}",
-        r.out
+        db.query_row("SELECT state FROM desk_items", [], |r| r
+            .get::<_, String>(0))
+            .unwrap(),
+        "Closed"
+    );
+    rolekit::leases::retire(&db, "researcher+waiter", DEFAULT_NOW).unwrap();
+    let current = bind(&db, "default", 2);
+    s.run_as(&old, &["desk", "inbox"])
+        .assert_refused("LSE-3", "retired holder");
+    let inbox = json(&s.run_as(&current, &["desk", "inbox"]));
+    assert_eq!(inbox.as_array().unwrap().len(), 1);
+    assert_eq!(inbox[0]["body"], "0");
+    s.run_as(
+        &current,
+        &["desk", "inbox", "--ack", "DESK-1", "--revision", "0"],
+    )
+    .assert_ok("acknowledge receipt");
+    s.run(&answer).assert_ok("replay owner answer");
+    assert!(
+        json(&s.run_as(&current, &["desk", "inbox"]))
+            .as_array()
+            .unwrap()
+            .is_empty()
     );
 }
 
 #[test]
-#[ignore = "pending: desk-exec"]
-fn dsk_31_client_text_stays_in_scope_owned_storage() {
-    // SPEC DSK-31 / plans/phase-5-desk-adapter.md: desk::client_text_in_scope_storage.
-    // Client text stays in storage owned by its scope; a session reads only through the scoped CLI.
+fn dsk_28_refused_create_cap_hit_and_parent_answer_logged_in_events() {
     let s = Sandbox::new();
     s.init_sandbox();
-
-    let p = s.write_file(
-        "dsk31-a.json",
-        r#"{"origin_order_id":"ord-31","scope":"client-a","project":"proj-a","decision_kind":"deploy","subject":"secret-a","epoch":"ep-1","title":"Client A confidential deploy","description":"SENTINEL_CLIENT_A_ONLY_TEXT","options":[{"label":"Go","effect":"deploy","undo":null}],"recommended":0,"filter_evidence":"owner-only","evidence_ref":"deploy","source_rev":"rev-1"}"#,
+    let db = database(&s);
+    event(&db, "default", "refused");
+    event(&db, "default", "cap_hit");
+    let ask = ledger_message(
+        &db,
+        "ask",
+        "researcher+waiter",
+        Some("chief-of-staff"),
+        DEFAULT_NOW,
+        None,
     );
-    s.run(&["desk", "create", "--payload", p.to_str().unwrap()])
-        .assert_ok("DSK-31: create client-a item");
-
-    let reader_b = s.run(&[
-        "spawn",
-        "--role",
-        "researcher+read-b",
-        "--scope",
-        "client-b",
-    ]);
-    reader_b.assert_ok("DSK-31: spawn client-b session");
-    let cross = s.run_as(
-        reader_b.out.trim(),
-        &["desk", "list", "--scope", "client-a"],
+    ledger_message(
+        &db,
+        "answer",
+        "chief-of-staff",
+        Some("researcher+waiter"),
+        DEFAULT_NOW,
+        Some(ask),
     );
-    cross.assert_refused(
-        "DSK-31",
-        "DSK-31: client-b session reading client-a scope must exit 2",
-    );
-    assert!(
-        !cross.combined().contains("SENTINEL_CLIENT_A_ONLY_TEXT"),
-        "DSK-31: cross-scope refusal must leak zero client-a text"
-    );
+    let events = json(&s.run(&["desk", "events", "--json"]));
+    let kinds: Vec<_> = events
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["kind"].as_str().unwrap())
+        .collect();
+    assert_eq!(kinds, ["refused", "cap_hit", "parent_answered"]);
+    assert_eq!(json(&s.run(&["desk", "events", "--json"])), events);
 }
 
 #[test]
-#[ignore = "pending: desk-exec"]
-fn dsk_33_client_b_reader_sees_zero_client_a_text_in_views_and_desk_md() {
-    // SPEC DSK-33 / plans/phase-5-desk-adapter.md: drill desk-flood step 7.
-    // Reader of scope `client-b` sees zero text of scope `client-a` in each desk view and in `desk.md`.
+fn dsk_29_desk_audit_sample_returns_weekly_sample() {
     let s = Sandbox::new();
     s.init_sandbox();
-
-    let pa = s.write_file(
-        "dsk33-a.json",
-        r#"{"origin_order_id":"ord-33a","scope":"client-a","project":"proj-a","decision_kind":"deploy","subject":"s-a","epoch":"ep-1","title":"ALPHA_PRIVATE_TITLE","description":"ALPHA_PRIVATE_BODY","options":[{"label":"Go","effect":"deploy","undo":null}],"recommended":0,"filter_evidence":"owner-only","evidence_ref":"deploy","source_rev":"rev-1"}"#,
-    );
-    let pb = s.write_file(
-        "dsk33-b.json",
-        r#"{"origin_order_id":"ord-33b","scope":"client-b","project":"proj-b","decision_kind":"deploy","subject":"s-b","epoch":"ep-1","title":"BETA_PUBLIC_TITLE","description":"BETA_PUBLIC_BODY","options":[{"label":"Go","effect":"deploy","undo":null}],"recommended":0,"filter_evidence":"owner-only","evidence_ref":"deploy","source_rev":"rev-1"}"#,
-    );
-    s.run(&["desk", "create", "--payload", pa.to_str().unwrap()])
-        .assert_ok("DSK-33: create A");
-    s.run(&["desk", "create", "--payload", pb.to_str().unwrap()])
-        .assert_ok("DSK-33: create B");
-
-    let view_b = s.run(&["desk", "view", "--scope", "client-b"]);
-    view_b.assert_ok("DSK-33: desk view client-b");
-    assert!(
-        !view_b.out.contains("ALPHA_PRIVATE_TITLE") && !view_b.out.contains("ALPHA_PRIVATE_BODY"),
-        "DSK-33: client-b view leaked client-a text:\n{}",
-        view_b.out
-    );
-
-    let md_path = s.home().join("client-b-desk.md");
-    s.run(&[
-        "desk",
-        "render",
-        "--scope",
-        "client-b",
-        "--out",
-        md_path.to_str().unwrap(),
-    ])
-    .assert_ok("DSK-33: render client-b desk.md");
-    let md = std::fs::read_to_string(&md_path).expect("DSK-33: read rendered desk.md");
-    assert!(
-        !md.contains("ALPHA_PRIVATE_TITLE") && !md.contains("ALPHA_PRIVATE_BODY"),
-        "DSK-33: client-b desk.md leaked client-a text:\n{md}"
-    );
+    let db = database(&s);
+    event(&db, "default", "refused");
+    event(&db, "client-a", "cap_hit");
+    let sample = json(&s.run(&["desk", "audit-sample", "--json"]));
+    assert_eq!(sample.as_array().unwrap().len(), 1);
+    assert_eq!(sample[0]["kind"], "refused");
+    assert_eq!(json(&s.run(&["desk", "audit-sample", "--json"])), sample);
 }
 
 #[test]
-#[ignore = "pending: desk-exec"]
-fn dsk_35_owner_view_sorts_reserves_oldest_and_packs_hands() {
-    // SPEC DSK-35 / plans/phase-5-desk-adapter.md: desk::owner_view_order.
-    // Owner view sorts by latest_safe_answer_at, reserves 1 slot for oldest open item,
-    // and packs `hands` items into one time box.
+fn dsk_30_under_escalation_rate_drop_raises_one_alarm() {
     let s = Sandbox::new();
     s.init_sandbox();
-
-    let view = s.run(&["desk", "view", "--json"]);
-    view.assert_ok("DSK-35: owner view --json");
-    let v: serde_json::Value = serde_json::from_str(&view.out).expect("DSK-35: valid json");
-    assert!(
-        v.get("decisions").is_some() && v.get("hands_box").is_some(),
-        "DSK-35: owner view must separate sorted decisions (with oldest slot) and packed hands box:\n{}",
-        view.out
-    );
-}
-
-#[test]
-#[ignore = "pending: desk-exec"]
-fn dsk_36_owner_delivery_batches_twice_daily_respecting_quiet_hours() {
-    // SPEC DSK-36 / plans/phase-5-desk-adapter.md: desk::two_batches_and_quiet_hours.
-    // Delivery to owner batches 2x/day per roster times and respects quiet hours.
-    let s = Sandbox::new();
-    s.init_sandbox();
-
-    // Quiet hour tick (03:00Z): must hold delivery.
-    let quiet = s.run(&["desk", "deliver", "--now", "2026-01-31T03:00:00Z"]);
-    quiet.assert_ok("DSK-36: quiet-hours deliver check");
-    assert!(
-        quiet.out.contains("quiet") || quiet.out.contains("delivered 0"),
-        "DSK-36: must not deliver during quiet hours:\n{}",
-        quiet.out
-    );
-}
-
-#[test]
-#[ignore = "pending: desk-exec"]
-fn dsk_37_decisions_ui_json_and_desk_md_share_one_query() {
-    // SPEC DSK-37 / plans/phase-5-desk-adapter.md: desk::one_query_two_views.
-    // Decisions UI view and `desk.md` come from the same query and list identical keys in order.
-    let s = Sandbox::new();
-    s.init_sandbox();
-
-    let ui = s.run(&["desk", "view", "--json"]);
-    ui.assert_ok("DSK-37: decisions UI JSON view");
-    let md_path = s.home().join("desk.md");
-    s.run(&["desk", "render", "--out", md_path.to_str().unwrap()])
-        .assert_ok("DSK-37: render desk.md");
-
-    let v: serde_json::Value = serde_json::from_str(&ui.out).expect("DSK-37: json");
-    let md = std::fs::read_to_string(&md_path).expect("DSK-37: read desk.md");
-    if let Some(items) = v["decisions"].as_array() {
-        for item in items {
-            if let Some(key) = item["key"].as_str() {
-                assert!(
-                    md.contains(key),
-                    "DSK-37: desk.md missing key {key} present in UI view"
-                );
-            }
-        }
+    let db = database(&s);
+    let role = "researcher+waiter";
+    for _ in 0..10 {
+        ledger_message(&db, "escalate", role, None, "2026-01-17T12:00:00Z", None);
+        ledger_message(&db, "ask", role, None, "2026-01-29T12:00:00Z", None);
     }
+    let cmd = ["desk", "audit-escalation", "--role", role];
+    let first = s.run(&cmd);
+    first.assert_ok("under-escalation run");
+    assert_eq!(
+        first
+            .out
+            .lines()
+            .filter(|line| line.starts_with("ALARM"))
+            .count(),
+        1
+    );
+    assert!(s.run(&cmd).out.is_empty());
 }
 
 #[test]
-#[ignore = "pending: desk-exec"]
-fn dsk_38_mootness_probe_closes_item_and_informs_waiters() {
-    // SPEC DSK-38 / plans/phase-5-desk-adapter.md: desk::mootness_closes_and_informs.
-    // Mootness probe closes a desk item when its source is resolved and informs each waiter.
+fn dsk_31_client_text_stays_in_scope_owned_storage() {
     let s = Sandbox::new();
     s.init_sandbox();
+    row(
+        &s,
+        "client-a",
+        "ALPHA",
+        Kind::Decision,
+        "SENTINEL_CLIENT_A_ONLY_TEXT",
+        0,
+        0,
+    );
+    let db = database(&s);
+    let stored: String = db
+        .query_row(
+            "SELECT title || description FROM desk_view_row WHERE scope='client-a'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert!(!stored.contains("SENTINEL_CLIENT_A_ONLY_TEXT"));
+    let own = s.run(&["desk", "view", "--scope", "client-a"]);
+    own.assert_ok("operator view");
+    assert!(own.out.contains("SENTINEL_CLIENT_A_ONLY_TEXT"));
+    let reader = bind(&db, "client-b", 1);
+    let cross = s.run_as(&reader, &["desk", "view", "--scope", "client-a"]);
+    cross.assert_refused("DSK-31", "cross-scope read");
+    assert!(!cross.combined().contains("SENTINEL_CLIENT_A_ONLY_TEXT"));
+}
 
-    let r = s.run(&["desk", "probe-moot", "--key", "DESK-1", "--source-resolved"]);
-    r.assert_ok("DSK-38: mootness probe");
+#[test]
+fn dsk_33_client_b_reader_sees_zero_client_a_text_in_views_and_desk_md() {
+    let s = Sandbox::new();
+    s.init_sandbox();
+    let db = database(&s);
+    core_item(&db, "client-a", "ALPHA", "Alpha private fixture");
+    core_item(&db, "client-b", "BETA", "Beta visible fixture");
+    let reader = bind(&db, "client-b", 1);
+    let view = s.run_as(&reader, &["desk", "view", "--json"]);
+    view.assert_ok("client-b reader");
+    assert!(view.out.contains("Beta visible fixture"));
+    assert!(!view.out.contains("Alpha private fixture"));
+    let rendered = s.run_as(&reader, &["desk", "render"]);
+    rendered.assert_ok("render own scope");
+    let markdown = std::fs::read_to_string(rendered.out.trim()).unwrap();
+    assert!(markdown.contains("Beta visible fixture"));
+    assert!(!markdown.contains("Alpha private fixture"));
+}
+
+#[test]
+fn dsk_35_owner_view_sorts_reserves_oldest_and_packs_hands() {
+    let s = Sandbox::new();
+    s.init_sandbox();
+    row(&s, "default", "Oldest", Kind::Decision, "Oldest", 999, 0);
+    for index in 1..=10 {
+        row(
+            &s,
+            "default",
+            &format!("Decision{index}"),
+            Kind::Decision,
+            "Decision",
+            index,
+            index,
+        );
+    }
+    row(&s, "default", "Pairing", Kind::Hands, "Pairing", 5, 1);
+    row(&s, "default", "Keychain", Kind::Hands, "Keychain", 6, 2);
+    let view = json(&s.run(&["desk", "view", "--json"]));
+    let decisions = view["decisions"].as_array().unwrap();
+    assert_eq!(decisions.len(), 9);
+    assert_eq!(decisions[0]["key"], "Decision1");
+    assert_eq!(decisions[8]["key"], "Oldest");
+    assert_eq!(view["hands_box"].as_array().unwrap().len(), 2);
+}
+
+#[test]
+fn dsk_36_owner_delivery_batches_twice_daily_respecting_quiet_hours() {
+    let s = Sandbox::new();
+    s.init_sandbox();
+    s.write_file("roster.json", r#"{"desk_delivery":{"batch_minutes":[540,900],"quiet_hours":[1200,480],"utc_offset_minutes":0}}"#);
+    row(&s, "default", "Decision", Kind::Decision, "Decision", 0, 0);
+    let check = |time| s.run(&["desk", "deliver", "--now", time]);
+    let quiet = check("2026-01-31T03:00:00Z");
+    quiet.assert_ok("quiet hours");
+    assert_eq!(quiet.out.trim(), "delivered 0");
+    assert_eq!(
+        json(&check("2026-01-31T09:00:00Z"))["decisions"][0]["key"],
+        "Decision"
+    );
+    assert_eq!(check("2026-01-31T10:00:00Z").out.trim(), "delivered 0");
+    assert_eq!(
+        json(&check("2026-01-31T15:00:00Z"))["decisions"][0]["key"],
+        "Decision"
+    );
+    assert_eq!(check("2026-01-31T16:00:00Z").out.trim(), "delivered 0");
+}
+
+#[test]
+fn dsk_37_decisions_ui_json_and_desk_md_share_one_query() {
+    let s = Sandbox::new();
+    s.init_sandbox();
+    row(
+        &s,
+        "default",
+        "Earlier",
+        Kind::Decision,
+        "Earlier item",
+        1,
+        2,
+    );
+    row(&s, "default", "Later", Kind::Decision, "Later item", 2, 1);
+    let ui = json(&s.run(&["desk", "view", "--json"]));
+    let md = s.run(&["desk", "render"]);
+    md.assert_ok("scoped Markdown");
+    let body = std::fs::read_to_string(md.out.trim()).unwrap();
+    let decisions = ui["decisions"].as_array().unwrap();
+    assert_eq!(decisions.len(), 2);
+    let first = body.find(decisions[0]["key"].as_str().unwrap()).unwrap();
+    let second = body.find(decisions[1]["key"].as_str().unwrap()).unwrap();
+    assert!(first < second);
+}
+
+#[test]
+fn dsk_38_mootness_probe_closes_item_and_informs_waiters() {
+    let s = Sandbox::new();
+    s.init_sandbox();
+    let db = job(&s);
+    core_item(&db, "default", "DESK-1", "Mootness target");
+    let probe = ["desk", "probe-moot", "--key", "DESK-1"];
+    s.run(&probe)
+        .assert_refused("DSK-38", "source still unresolved");
+    db.execute("UPDATE desk_jobs SET resolved=1", []).unwrap();
+    s.run(&probe).assert_ok("close resolved source");
     assert!(
-        r.out.contains("closed") || r.out.contains("moot"),
-        "DSK-38: mootness probe must close item and inform waiters:\n{}",
-        r.out
+        json(&s.run(&["desk", "view", "--json"]))["decisions"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(
+        chat::pending_answers(&db, "default", "researcher+waiter").unwrap()[0].body,
+        "moot"
     );
 }
 
 #[test]
-#[ignore = "pending: desk-exec"]
 fn dsk_40_shadow_mode_cursor_count_match_and_rollback() {
     // SPEC DSK-40 / plans/phase-5-desk-adapter.md: desk::shadow_cursor_and_rollback & exit test 2.
     // Shadow mode tracks a cursor beside the legacy list; retirement refused on count mismatch,
@@ -748,9 +840,23 @@ fn dsk_40_shadow_mode_cursor_count_match_and_rollback() {
         "DSK-40: cannot retire legacy list while shadow counts differ",
     );
 
-    // Rollback must succeed cleanly.
-    s.run(&["desk", "shadow", "rollback"])
+    let mut s = s;
+    let path = legacy.to_str().unwrap();
+    let sync = ["desk", "shadow", "sync", "--legacy", path];
+    let retire = ["desk", "shadow", "retire-legacy", "--legacy", path];
+    s.write_file("legacy-decisions.json", r#"{"items":[]}"#);
+    s.set_now("2026-02-07T12:00:00Z");
+    s.run(&sync)
+        .assert_ok("capture matched counts after one week");
+    s.write_file("legacy-decisions.json", r#"{"items":["new-item"]}"#);
+    s.run(&retire)
+        .assert_refused("DSK-40", "legacy changed after the last sync");
+    s.write_file("legacy-decisions.json", r#"{"items":[]}"#);
+    s.run(&retire).assert_ok("retire the matching snapshot");
+    s.run(&["desk", "shadow", "rollback", "--legacy", path])
         .assert_ok("DSK-40: shadow rollback");
+    s.run(&retire)
+        .assert_refused("DSK-40", "rollback clears retirement eligibility");
 }
 
 #[test]

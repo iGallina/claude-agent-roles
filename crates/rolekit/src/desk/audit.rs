@@ -123,6 +123,98 @@ pub fn observe_rate(
     ))?;
     Ok(false)
 }
+#[derive(Serialize)]
+pub struct LedgerEvent {
+    id: i64,
+    role: String,
+    kind: String,
+    at: String,
+}
+
+pub fn events(db: &Connection, scope: &str) -> Res<Vec<LedgerEvent>> {
+    let mut query = sql(
+        db.prepare("SELECT id, subject, kind, created_at FROM events WHERE scope=?1 ORDER BY id")
+    )?;
+    let rows = sql(query.query_map([scope], |row| {
+        Ok(LedgerEvent {
+            id: row.get(0)?,
+            role: row.get(1)?,
+            kind: row.get(2)?,
+            at: row.get(3)?,
+        })
+    }))?;
+    sql(rows.collect())
+}
+
+pub fn import_events(db: &mut Connection, scope: &str) -> Res<()> {
+    let tx = transaction(db)?;
+    // Ledger answers preserve the original ask and answering role. Operators can answer
+    // through other paths, so require an answer from the role that received the ask.
+    sql(tx.execute(
+        "INSERT INTO events(scope, kind, subject, detail_json, created_at)
+         SELECT a.scope, 'parent_answered', q.from_role,
+                json_object('answer_id', a.id), a.created_at
+         FROM messages a JOIN messages q ON q.id=a.parent_id AND q.scope=a.scope
+         WHERE a.scope=?1 AND a.kind='answer' AND q.kind='ask' AND a.from_role=q.to_role
+         AND NOT EXISTS (SELECT 1 FROM events e WHERE e.scope=a.scope AND e.kind='parent_answered'
+                         AND json_extract(e.detail_json,'$.answer_id')=a.id)",
+        [scope],
+    ))?;
+    sql(tx.execute(
+        "INSERT OR IGNORE INTO desk_audit_event
+         SELECT scope, id, subject, kind, unixepoch(created_at)
+         FROM events WHERE scope=?1 AND unixepoch(created_at) IS NOT NULL AND
+           (kind IN ('cap_hit', 'parent_answered') OR
+            (kind='refused' AND (subject LIKE 'desk%' OR
+             json_extract(detail_json,'$.requirement') LIKE 'DSK-%')))",
+        [scope],
+    ))?;
+    sql(tx.commit())
+}
+
+pub fn threshold(home: &std::path::Path) -> Res<u32> {
+    let roster = super::exec_cli::roster(home)?;
+    match roster.get("desk_audit_threshold_percent") {
+        None => Ok(DEFAULT_THRESHOLD_PERCENT),
+        Some(value) => serde_json::from_value(value.clone()).map_err(|_| crate::error::Fail {
+            code: NONE,
+            msg: "invalid Desk audit threshold".into(),
+        }),
+    }
+}
+
+pub fn check_ledger_rate(
+    db: &Connection,
+    scope: &str,
+    role: &str,
+    now: i64,
+    minimum: u32,
+) -> Res<bool> {
+    let rate = |start: i64, end: i64| {
+        sql(db.query_row(
+            "SELECT count(*) FILTER (WHERE kind='escalate'), count(*)
+         FROM messages WHERE scope=?1 AND from_role=?2 AND kind IN ('ask','escalate')
+         AND unixepoch(created_at)>?3 AND unixepoch(created_at)<=?4",
+            params![scope, role, start, end],
+            |row| {
+                Ok(Rate {
+                    escalated: row.get(0)?,
+                    total: row.get(1)?,
+                })
+            },
+        ))
+    };
+    let historical_end = now - WEEK;
+    observe_rate(
+        db,
+        scope,
+        role,
+        rate(historical_end, now)?,
+        rate(historical_end - 28 * DAY, historical_end)?,
+        minimum,
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

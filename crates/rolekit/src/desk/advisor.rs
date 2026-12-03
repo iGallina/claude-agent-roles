@@ -9,6 +9,10 @@ const WINDOW: usize = 20;
 #[derive(Debug, Default, Serialize, Deserialize)]
 pub struct Slice {
     promoted: bool,
+    #[serde(default)]
+    approved: bool,
+    #[serde(default)]
+    owner_required: bool,
     observations: VecDeque<bool>,
 }
 
@@ -28,6 +32,7 @@ impl Slice {
         let overrides = self.observations.iter().filter(|&&agrees| !agrees).count();
         if self.promoted && (consecutive || (enough && overrides > 1)) {
             self.promoted = false;
+            self.approved = false;
             self.observations.clear();
         } else if enough && overrides <= 1 {
             self.promoted = true;
@@ -74,29 +79,80 @@ pub fn record_item(
     agrees: bool,
 ) -> Res<bool> {
     let tx = transaction(db)?;
-    let saved: Option<String> = sql(tx.query_row(
-        "SELECT state FROM desk_advisor_slice WHERE scope=?1 AND project=?2 AND decision_class=?3",
-        params![scope, project, decision_class], |row| row.get(0),
-    ).optional())?;
-    let mut slice: Slice = saved
-        .as_deref()
-        .map(decode_state)
-        .transpose()?
-        .unwrap_or_default();
+    let mut slice = load(&tx, scope, project, decision_class)?;
     if sql(tx.execute(
         "INSERT OR IGNORE INTO desk_advisor_observation VALUES (?1, ?2, ?3, ?4)",
         params![scope, project, decision_class, item_key],
     ))? == 1
     {
         slice.record(agrees);
-        sql(tx.execute(
-            "INSERT INTO desk_advisor_slice VALUES (?1, ?2, ?3, ?4)
-             ON CONFLICT (scope, project, decision_class) DO UPDATE SET state=excluded.state",
-            params![scope, project, decision_class, encode_state(&slice)?],
-        ))?;
+        save(&tx, scope, project, decision_class, &slice)?;
     }
     sql(tx.commit())?;
     Ok(slice.promoted())
+}
+
+pub fn status(db: &Connection, scope: &str, project: &str, class: &str) -> Res<&'static str> {
+    let slice = load(db, scope, project, class)?;
+    Ok(
+        match (slice.promoted, slice.approved, slice.owner_required) {
+            (true, true, false) => "active",
+            (true, false, false) => "eligible",
+            _ => "shadow",
+        },
+    )
+}
+
+fn load(db: &Connection, scope: &str, project: &str, class: &str) -> Res<Slice> {
+    let saved: Option<String> = sql(db.query_row(
+        "SELECT state FROM desk_advisor_slice WHERE scope=?1 AND project=?2 AND decision_class=?3",
+        params![scope, project, class], |row| row.get(0),
+    ).optional())?;
+    Ok(saved
+        .as_deref()
+        .map(decode_state)
+        .transpose()?
+        .unwrap_or_default())
+}
+
+fn save(db: &Connection, scope: &str, project: &str, class: &str, slice: &Slice) -> Res<()> {
+    sql(db.execute(
+        "INSERT INTO desk_advisor_slice VALUES (?1, ?2, ?3, ?4)
+         ON CONFLICT (scope, project, decision_class) DO UPDATE SET state=excluded.state",
+        params![scope, project, class, encode_state(slice)?],
+    ))?;
+    Ok(())
+}
+
+pub fn approve(db: &mut Connection, scope: &str, project: &str, class: &str) -> Res<()> {
+    let tx = transaction(db)?;
+    let mut slice = load(&tx, scope, project, class)?;
+    if !slice.promoted || slice.owner_required {
+        return crate::error::fail(
+            crate::error::NONE,
+            "DSK-15: advisor slice is still in shadow",
+        );
+    }
+    slice.approved = true;
+    save(&tx, scope, project, class, &slice)?;
+    sql(tx.commit())
+}
+
+pub fn set_owner_required(
+    db: &mut Connection,
+    scope: &str,
+    project: &str,
+    class: &str,
+    required: bool,
+) -> Res<()> {
+    let tx = transaction(db)?;
+    let mut slice = load(&tx, scope, project, class)?;
+    slice.owner_required = required;
+    if required {
+        slice.approved = false;
+    }
+    save(&tx, scope, project, class, &slice)?;
+    sql(tx.commit())
 }
 
 #[cfg(test)]

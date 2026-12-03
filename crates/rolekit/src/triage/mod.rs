@@ -1,15 +1,18 @@
 //! Group open work for review and keep the raw view available when summaries fail.
 
+pub mod cli;
+
+use serde::Serialize;
 use std::collections::BTreeMap;
 
-#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
+#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd, Serialize)]
 pub struct GroupKey {
     pub task: String,
     pub role: String,
     pub kind: String,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 pub struct Item {
     pub id: String,
     pub task: String,
@@ -19,7 +22,7 @@ pub struct Item {
     pub raw: String,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 pub struct Group {
     pub key: GroupKey,
     pub items: Vec<Item>,
