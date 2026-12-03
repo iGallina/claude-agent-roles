@@ -17,6 +17,7 @@ const USAGE_TEXT: &str = "usage: rolekit <command>
   list [--all] [--json]                entries with live status
   whoami                               the caller's key (from ROLEKIT_SESSION)
   sweep                                drop archived or gone ephemeral entries
+  drill replace-holder                 the lifecycle drill (in memory, fake adapter)
 key: <role> | <role>+<area> | <role>/<task name> (ephemeral roles)
 env: ROLEKIT_HOME (required), ROLEKIT_NOW (RFC 3339 clock), ROLEKIT_RUNNER (fake)";
 
@@ -48,6 +49,9 @@ fn run(args: &[String]) -> Res<i32> {
         _ => {}
     }
     let home = guard::check()?;
+    if cmd == "drill" {
+        return crate::lifecycle::drill::run(rest).map(|()| OK);
+    }
     // The whole command line is checked before the roster or the store is read.
     let a = parse_cmd(cmd, rest)?;
     let roster = Roster::load(&home)?;

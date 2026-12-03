@@ -4,6 +4,7 @@ pub mod clock;
 pub mod error;
 pub mod guard;
 pub mod key;
+pub mod lifecycle;
 pub mod runner;
 pub mod state;
 pub mod store;
