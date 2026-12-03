@@ -1,5 +1,6 @@
 //! `rolekit status` counters of the ledger (VRB-6).
 use super::{Ledger, db};
+use rusqlite::Connection;
 use crate::error::Res;
 
 #[derive(Debug, PartialEq)]
@@ -12,8 +13,12 @@ pub struct Counters {
 /// descend from it; the mean over all one-way asks (0 when there is none).
 /// `two_way_reached_owner`: `two-way` asks that have any receiver (code gives them none).
 pub fn counters(l: &Ledger) -> Res<Counters> {
-    let hops: Option<f64> = l
-        .conn
+    counters_of(l.conn)
+}
+
+/// The same counters, read from a store connection alone (for the merged `rolekit status`).
+pub fn counters_of(conn: &Connection) -> Res<Counters> {
+    let hops: Option<f64> = conn
         .query_row(
             "WITH RECURSIVE tree(root, id, kind) AS (
                  SELECT id, id, kind FROM messages WHERE kind = 'ask' AND door = 'one-way'
@@ -27,8 +32,7 @@ pub fn counters(l: &Ledger) -> Res<Counters> {
             |r| r.get(0),
         )
         .map_err(db)?;
-    let two: i64 = l
-        .conn
+    let two: i64 = conn
         .query_row("SELECT COUNT(*) FROM messages WHERE kind = 'ask' AND door = 'two-way' AND to_role IS NOT NULL", [], |r| r.get(0))
         .map_err(db)?;
     Ok(Counters { hops_per_ask: hops.unwrap_or(0.0), two_way_reached_owner: two })

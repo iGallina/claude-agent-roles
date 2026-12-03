@@ -1,0 +1,18 @@
+{
+  "note": "Recorded paseo observations, replayed with no daemon. Sessions are tokens s1, s2, ...; the loader expands each to a synthetic id.",
+  "runner_version": "0.18.2",
+  "agents": [
+    {"id": "s1", "role_key": "pm+alpha", "lease": "active", "labels": ["role=pm+alpha", "spawned_by_role=am+alpha", "scope=alpha"]},
+    {"id": "s2", "role_key": "worker+fix-race", "lease": "active", "labels": ["role=worker+fix-race", "spawned_by_role=pm+alpha", "scope=alpha"]},
+    {"id": "s3", "role_key": "worker+docs", "lease": "active", "labels": ["role=worker+docs", "spawned_by_role=pm+alpha", "scope=alpha"]},
+    {"id": "s4", "role_key": "pm+old", "lease": "retired", "labels": ["role=pm+old-retired", "spawned_by_role=am+alpha", "scope=alpha"]}
+  ],
+  "events": [
+    {"kind": "turn_failure", "session": "s1"},
+    {"kind": "manual_archive", "session": "s2"},
+    {"kind": "permission_prompt", "session": "s3", "age_secs": 900, "call": "git push origin main"},
+    {"kind": "permission_prompt", "session": "s3", "age_secs": 30, "call": "ls"},
+    {"kind": "unsupported_model", "model": "model-that-does-not-exist"},
+    {"kind": "turn_failure", "session": "s4"}
+  ]
+}

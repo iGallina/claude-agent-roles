@@ -1,0 +1,432 @@
+//! Adapters (SPEC Section 13): the six runner calls `spawn`, `send`, `list`, `inspect`, `archive`
+//! and `observe`, a capability declaration with a pinned runner version (`ADP-1`), a conformance
+//! suite (`ADP-2`) and an in-memory `fake`. The `paseo` and `cli` adapters live in submodules.
+//!
+//! This trait is shaped by SPEC Section 13 and is owned by this lane. The older `runner::Runner`
+//! keeps serving the key commands until the lease lane wires both together at rebase.
+pub mod cli;
+pub mod paseo;
+
+use crate::error::{DRIFT, NONE, Res, fail};
+use crate::key;
+use crate::runner::Agent;
+use std::collections::BTreeMap;
+use std::sync::Mutex;
+
+/// The six verbs that carry a capability level.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Verb {
+    Spawn,
+    Send,
+    Report,
+    Rotate,
+    Archive,
+    Gate,
+}
+
+pub const VERBS: [Verb; 6] = [
+    Verb::Spawn,
+    Verb::Send,
+    Verb::Report,
+    Verb::Rotate,
+    Verb::Archive,
+    Verb::Gate,
+];
+
+impl Verb {
+    pub fn name(self) -> &'static str {
+        match self {
+            Verb::Spawn => "spawn",
+            Verb::Send => "send",
+            Verb::Report => "report",
+            Verb::Rotate => "rotate",
+            Verb::Archive => "archive",
+            Verb::Gate => "gate",
+        }
+    }
+}
+
+/// `enforced`: a harness hook denies a call that skips `rolekit`. `detected`: `tick` finds the
+/// effect in one tick and raises one alarm. `open`: neither.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Level {
+    Enforced,
+    Detected,
+    Open,
+}
+
+impl Level {
+    pub fn name(self) -> &'static str {
+        match self {
+            Level::Enforced => "enforced",
+            Level::Detected => "detected",
+            Level::Open => "open",
+        }
+    }
+}
+
+/// What one adapter declares: the runner it pins and one level for each verb (`ADP-1`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Capabilities {
+    pub adapter: &'static str,
+    /// The runner version that this adapter was written against. Never empty.
+    pub runner_version: &'static str,
+    levels: [Level; 6],
+}
+
+impl Capabilities {
+    /// `levels` follow the order of [`VERBS`].
+    pub fn new(
+        adapter: &'static str,
+        runner_version: &'static str,
+        levels: [Level; 6],
+    ) -> Capabilities {
+        Capabilities {
+            adapter,
+            runner_version,
+            levels,
+        }
+    }
+
+    pub fn level(&self, v: Verb) -> Level {
+        self.levels[v as usize]
+    }
+
+    pub fn all_enforced(&self) -> bool {
+        self.levels.iter().all(|l| *l == Level::Enforced)
+    }
+}
+
+/// Input of `spawn`: role spec, provider, model, options, permission preset, labels, prompt path.
+#[derive(Debug, Clone, Default)]
+pub struct SpawnSpec {
+    pub role: String,
+    pub provider: String,
+    pub model: String,
+    pub options: BTreeMap<String, String>,
+    pub preset: String,
+    /// Must carry `role=`, `spawned_by_role=` and `scope=` (`RUN-2`).
+    pub labels: Vec<String>,
+    pub prompt_path: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Listed {
+    pub id: String,
+    pub labels: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Inspected {
+    pub state: Agent,
+    pub context_size: u64,
+    pub turn_healthy: bool,
+    /// Age in seconds of the oldest open permission prompt, if one is open.
+    pub open_prompt_age_secs: Option<u64>,
+    pub labels: Vec<String>,
+}
+
+/// One event that `observe` returns.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Obs {
+    TurnFailure {
+        session: String,
+    },
+    /// A session was archived outside `rolekit`.
+    ManualArchive {
+        session: String,
+    },
+    PermissionPrompt {
+        session: String,
+        age_secs: u64,
+        call: String,
+    },
+    UnsupportedModel {
+        model: String,
+    },
+    /// A session exited and filed no report.
+    ExitNoReport {
+        session: String,
+    },
+}
+
+pub trait Adapter {
+    fn capabilities(&self) -> Capabilities;
+    /// Start a session. The adapter sets `ROLEKIT_SESSION` to the new id in its environment.
+    fn spawn(&self, spec: &SpawnSpec) -> Res<String>;
+    fn send(&self, id: &str, text: &str) -> Res<()>;
+    /// Live sessions with their labels.
+    fn list(&self) -> Res<Vec<Listed>>;
+    fn inspect(&self, id: &str) -> Res<Inspected>;
+    /// Archiving an archived session is not an error.
+    fn archive(&self, id: &str) -> Res<()>;
+    /// Events after `cursor`, and the next cursor. Observing from the next cursor repeats nothing.
+    fn observe(&self, cursor: u64) -> Res<(Vec<Obs>, u64)>;
+}
+
+/// The labels that every spawn carries (`RUN-2`).
+pub const REQUIRED_LABELS: [&str; 3] = ["role", "spawned_by_role", "scope"];
+
+/// Refuse a spawn whose labels miss `role`, `spawned_by_role` or `scope` (`RUN-2`).
+pub fn check_labels(spec: &SpawnSpec) -> Res<()> {
+    for need in REQUIRED_LABELS {
+        let ok = spec.labels.iter().any(|l| {
+            l.split_once('=')
+                .is_some_and(|(k, v)| k == need && !v.is_empty())
+        });
+        if !ok {
+            return fail(NONE, format!("RUN-2: spawn needs the label {need}=<value>"));
+        }
+    }
+    Ok(())
+}
+
+/// In-memory adapter for tests and drills (`RUN-1`). Every verb is `enforced`: nothing outside
+/// `rolekit` can reach it.
+pub struct FakeAdapter {
+    world: Mutex<FakeWorld>,
+}
+
+#[derive(Default)]
+struct FakeWorld {
+    next: u64,
+    agents: BTreeMap<String, FakeRec>,
+    events: Vec<Obs>,
+}
+
+#[derive(Default)]
+struct FakeRec {
+    labels: Vec<String>,
+    archived: bool,
+    inbox: Vec<String>,
+}
+
+impl FakeAdapter {
+    pub fn new() -> FakeAdapter {
+        FakeAdapter {
+            world: Mutex::new(FakeWorld::default()),
+        }
+    }
+
+    /// Queue an observation for `observe`.
+    pub fn push_obs(&self, o: Obs) {
+        self.world.lock().unwrap().events.push(o);
+    }
+
+    pub fn inbox(&self, id: &str) -> Vec<String> {
+        self.world
+            .lock()
+            .unwrap()
+            .agents
+            .get(id)
+            .map(|r| r.inbox.clone())
+            .unwrap_or_default()
+    }
+}
+
+impl Default for FakeAdapter {
+    fn default() -> Self {
+        FakeAdapter::new()
+    }
+}
+
+impl Adapter for FakeAdapter {
+    fn capabilities(&self) -> Capabilities {
+        Capabilities::new("fake", "in-memory-1", [Level::Enforced; 6])
+    }
+
+    fn spawn(&self, spec: &SpawnSpec) -> Res<String> {
+        check_labels(spec)?;
+        let mut w = self.world.lock().unwrap();
+        w.next += 1;
+        let id = crate::runner::fake_id(w.next);
+        w.agents.insert(
+            id.clone(),
+            FakeRec {
+                labels: spec.labels.clone(),
+                ..FakeRec::default()
+            },
+        );
+        Ok(id)
+    }
+
+    fn send(&self, id: &str, text: &str) -> Res<()> {
+        let mut w = self.world.lock().unwrap();
+        match w.agents.get_mut(id) {
+            Some(r) if !r.archived => {
+                r.inbox.push(text.to_string());
+                Ok(())
+            }
+            Some(_) => fail(DRIFT, format!("session {id} is archived")),
+            None => fail(DRIFT, format!("session {id} not found")),
+        }
+    }
+
+    fn list(&self) -> Res<Vec<Listed>> {
+        let w = self.world.lock().unwrap();
+        Ok(w.agents
+            .iter()
+            .filter(|(_, r)| !r.archived)
+            .map(|(id, r)| Listed {
+                id: id.clone(),
+                labels: r.labels.clone(),
+            })
+            .collect())
+    }
+
+    fn inspect(&self, id: &str) -> Res<Inspected> {
+        let w = self.world.lock().unwrap();
+        Ok(match w.agents.get(id) {
+            None => Inspected {
+                state: Agent::NotFound,
+                context_size: 0,
+                turn_healthy: false,
+                open_prompt_age_secs: None,
+                labels: vec![],
+            },
+            Some(r) => Inspected {
+                state: if r.archived {
+                    Agent::Archived
+                } else {
+                    Agent::Live
+                },
+                context_size: r.inbox.iter().map(|m| m.len() as u64).sum(),
+                turn_healthy: !r.archived,
+                open_prompt_age_secs: None,
+                labels: r.labels.clone(),
+            },
+        })
+    }
+
+    fn archive(&self, id: &str) -> Res<()> {
+        let mut w = self.world.lock().unwrap();
+        match w.agents.get_mut(id) {
+            Some(r) => {
+                r.archived = true;
+                Ok(())
+            }
+            None => fail(DRIFT, format!("session {id} not found")),
+        }
+    }
+
+    fn observe(&self, cursor: u64) -> Res<(Vec<Obs>, u64)> {
+        let w = self.world.lock().unwrap();
+        let from = (cursor as usize).min(w.events.len());
+        Ok((w.events[from..].to_vec(), w.events.len() as u64))
+    }
+}
+
+/// The conformance suite (`ADP-2`): the six calls behave the same on every adapter. Returns the
+/// first deviation.
+pub fn conformance(a: &dyn Adapter) -> Result<(), String> {
+    let caps = a.capabilities();
+    if caps.runner_version.is_empty() {
+        return Err("ADP-1: the adapter pins no runner version".into());
+    }
+    let spec = SpawnSpec {
+        role: "worker".into(),
+        provider: "test".into(),
+        model: "test".into(),
+        labels: vec![
+            "role=worker+conf".into(),
+            "spawned_by_role=pm+conf".into(),
+            "scope=conf".into(),
+        ],
+        ..SpawnSpec::default()
+    };
+    let bad = SpawnSpec {
+        labels: vec!["role=worker+conf".into()],
+        ..spec.clone()
+    };
+    if a.spawn(&bad).is_ok() {
+        return Err("RUN-2: spawn accepted labels without spawned_by_role and scope".into());
+    }
+    let id = a.spawn(&spec).map_err(|e| format!("spawn: {e}"))?;
+    if !key::is_agent_id(&id) {
+        return Err("spawn returned an id that is not a session id".into());
+    }
+    let i = a.inspect(&id).map_err(|e| format!("inspect: {e}"))?;
+    if i.state != Agent::Live {
+        return Err(format!("inspect after spawn: {:?}, wanted Live", i.state));
+    }
+    for l in &spec.labels {
+        if !i.labels.contains(l) {
+            return Err(format!("RUN-2: label {l} missing after spawn"));
+        }
+    }
+    let listed = a.list().map_err(|e| format!("list: {e}"))?;
+    if !listed.iter().any(|x| x.id == id) {
+        return Err("list does not show the new session".into());
+    }
+    a.send(&id, "hello")
+        .map_err(|e| format!("send to a live session: {e}"))?;
+    let (_, c1) = a.observe(0).map_err(|e| format!("observe: {e}"))?;
+    let (again, c2) = a
+        .observe(c1)
+        .map_err(|e| format!("observe from the next cursor: {e}"))?;
+    if !again.is_empty() || c2 < c1 {
+        return Err("observe from the next cursor repeated events or moved the cursor back".into());
+    }
+    a.archive(&id).map_err(|e| format!("archive: {e}"))?;
+    a.archive(&id).map_err(|e| format!("archive twice: {e}"))?;
+    if a.inspect(&id).map_err(|e| format!("inspect: {e}"))?.state == Agent::Live {
+        return Err("inspect after archive: still Live".into());
+    }
+    if a.list()
+        .map_err(|e| format!("list: {e}"))?
+        .iter()
+        .any(|x| x.id == id)
+    {
+        return Err("list shows an archived session".into());
+    }
+    if a.send(&id, "late").is_ok() {
+        return Err("send to an archived session was accepted".into());
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fake_passes_conformance() {
+        assert_eq!(conformance(&FakeAdapter::new()), Ok(()));
+    }
+
+    #[test]
+    fn every_adapter_declares_six_levels_and_pins_a_version() {
+        let c = FakeAdapter::new().capabilities();
+        for v in VERBS {
+            assert_eq!(c.level(v), Level::Enforced);
+        }
+        assert!(!c.runner_version.is_empty());
+        assert_eq!(
+            VERBS.map(Verb::name),
+            ["spawn", "send", "report", "rotate", "archive", "gate"]
+        );
+    }
+
+    #[test]
+    fn spawn_refuses_missing_labels_with_the_requirement_id() {
+        let e = FakeAdapter::new()
+            .spawn(&SpawnSpec {
+                labels: vec!["role=a".into()],
+                ..Default::default()
+            })
+            .unwrap_err();
+        assert_eq!(e.code, NONE);
+        assert!(e.msg.contains("RUN-2"));
+    }
+
+    #[test]
+    fn observe_never_repeats_an_event() {
+        let f = FakeAdapter::new();
+        f.push_obs(Obs::UnsupportedModel { model: "m".into() });
+        let (a, c) = f.observe(0).unwrap();
+        assert_eq!(a.len(), 1);
+        assert!(f.observe(c).unwrap().0.is_empty());
+        f.push_obs(Obs::UnsupportedModel { model: "n".into() });
+        assert_eq!(f.observe(c).unwrap().0.len(), 1);
+    }
+}

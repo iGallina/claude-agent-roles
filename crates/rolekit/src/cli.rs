@@ -19,7 +19,7 @@ const USAGE_TEXT: &str = "usage: rolekit <command>
   whoami                               the caller's key (from ROLEKIT_SESSION)
   sweep                                drop archived or gone ephemeral entries
   report ask answer escalate delegate pending ack send deliver status drill   ledger verbs
-  drill <name>                         blind-reader lost-reply replace-holder spawn-gates closed-pool
+  drill <name>                         blind-reader lost-reply replace-holder spawn-gates closed-pool adapter
 key: <role> | <role>+<area> | <role>/<task name> (ephemeral roles)
 env: ROLEKIT_HOME (required), ROLEKIT_NOW (RFC 3339 clock), ROLEKIT_RUNNER (fake)";
 
@@ -30,6 +30,7 @@ enum DrillOwner {
     Ledger,
     Lifecycle,
     Spawn,
+    Doctor,
 }
 
 /// One table for every `rolekit drill <name>`.
@@ -39,7 +40,24 @@ const DRILLS: &[(&str, DrillOwner)] = &[
     ("replace-holder", DrillOwner::Lifecycle),
     ("spawn-gates", DrillOwner::Spawn),
     ("closed-pool", DrillOwner::Spawn),
+    ("adapter", DrillOwner::Doctor),
 ];
+
+/// `rolekit status`: one block with the counters of the ledger, the desk and the doctor.
+fn status(home: &std::path::Path, rest: &[String]) -> Res<i32> {
+    if !rest.is_empty() {
+        return fail(USAGE, "rolekit status takes no argument");
+    }
+    let l = crate::ledger::status::counters_of(&crate::ledger::open(home)?)?;
+    let c = crate::doctor::Counters {
+        hops_per_ask: l.hops_per_ask,
+        two_way_reached_owner: l.two_way_reached_owner.max(0) as u64,
+        ..Default::default()
+    };
+    let d = crate::doctor::DeskStat::default();
+    print!("{}", crate::doctor::render_status(&c, &d));
+    Ok(OK)
+}
 
 fn drill(home: &std::path::Path, rest: &[String]) -> Res<i32> {
     let name = rest.first().map(String::as_str).unwrap_or("");
@@ -55,6 +73,7 @@ fn drill(home: &std::path::Path, rest: &[String]) -> Res<i32> {
         }
         DrillOwner::Lifecycle => crate::lifecycle::drill::run(rest).map(|()| OK),
         DrillOwner::Spawn => crate::spawn::cli_cmd::dispatch("drill", rest, home),
+        DrillOwner::Doctor => crate::doctor::dispatch("drill", rest, home).expect("doctor owns drill"),
     }
 }
 
@@ -97,6 +116,9 @@ fn run(args: &[String]) -> Res<i32> {
     if cmd == "drill" {
         return drill(&home, rest);
     }
+    if cmd == "status" {
+        return status(&home, rest);
+    }
     if mon_cli::COMMANDS.contains(&cmd.as_str()) {
         return mon_cli::run(&home, cmd, rest);
     }
@@ -106,6 +128,9 @@ fn run(args: &[String]) -> Res<i32> {
     }
     if crate::spawn::cli_cmd::handles(cmd) {
         return crate::spawn::cli_cmd::dispatch(cmd, rest, &home);
+    }
+    if let Some(r) = crate::doctor::dispatch(cmd, rest, &home) {
+        return r;
     }
     // The whole command line is checked before the roster or the store is read.
     let a = parse_cmd(cmd, rest)?;
