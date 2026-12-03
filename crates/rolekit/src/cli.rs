@@ -160,6 +160,10 @@ fn run(args: &[String]) -> Res<i32> {
     if cmd == "tick" {
         return tick(&home, rest);
     }
+    if cmd == "rotate" || cmd == "archive" {
+        let runner = runner::from_env(&home)?;
+        return crate::wiring_lifecycle::run_verb(cmd, rest, &home, runner.as_ref());
+    }
     if mon_cli::COMMANDS.contains(&cmd.as_str()) {
         return mon_cli::run(&home, cmd, rest);
     }

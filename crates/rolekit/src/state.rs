@@ -74,6 +74,12 @@ pub struct Role {
     /// The role types this one may spawn (SPEC `may_spawn` edges).
     #[serde(default)]
     pub may_spawn: Vec<String>,
+    /// Context budget of a holder; `tick` rotates a holder above it (SPEC `LIF-8`).
+    #[serde(default)]
+    pub context_budget: Option<u64>,
+    /// Command of an ephemeral role; exit `0` accepts its report (SPEC `LIF-8`).
+    #[serde(default)]
+    pub done_when: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]

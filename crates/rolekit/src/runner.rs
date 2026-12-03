@@ -39,6 +39,9 @@ struct Rec {
     archived: bool,
     #[serde(default)]
     inbox: Vec<String>,
+    /// Context the session has used; a test sets it in `fake-runner.json`.
+    #[serde(default)]
+    context_used: u64,
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -107,6 +110,16 @@ impl Fake {
             .get(id)
             .map(|r| r.inbox.clone())
             .unwrap_or_default()
+    }
+
+    /// Context the session has used (0 when unknown).
+    pub fn context_used(&self, id: &str) -> u64 {
+        self.world
+            .lock()
+            .unwrap()
+            .agents
+            .get(id)
+            .map_or(0, |r| r.context_used)
     }
 
     fn save(&self, w: &World) -> Res<()> {
