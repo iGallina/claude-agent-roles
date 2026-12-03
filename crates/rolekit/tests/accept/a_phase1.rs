@@ -624,9 +624,31 @@ fn run_1_fake_calls_in_memory() {
 /// RUN-1: the sixth call, `observe` (cursor in, events and the next cursor out). The trait of the
 /// seed crate has no `observe`; this test waits for it (see the lane report).
 #[test]
-#[ignore = "pending: adapters"]
 fn run_1_fake_observe() {
-    panic!("pending: adapters: the fake adapter has no observe call yet (SPEC Section 13, call 6)");
+    use rolekit::adapters::Obs;
+    use rolekit::runner::{Fake, Runner};
+    let f = Fake::in_memory();
+    let id = f.spawn(&["role=worker+a".to_string()]).unwrap();
+    assert_eq!(f.observe(0).unwrap(), (vec![], 0));
+    f.push_event("turn_failure", &id).unwrap();
+    f.push_event("manual_archive", &id).unwrap();
+    let (events, next) = f.observe(0).unwrap();
+    assert_eq!(
+        events,
+        vec![
+            Obs::TurnFailure {
+                session: id.clone()
+            },
+            Obs::ManualArchive {
+                session: id.clone()
+            }
+        ]
+    );
+    assert_eq!(next, 2);
+    assert!(
+        f.observe(next).unwrap().0.is_empty(),
+        "observe repeats nothing"
+    );
 }
 
 /// RUN-2: adapter `spawn` attaches the labels `role`, `spawned_by_role`, `scope` and sets
