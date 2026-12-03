@@ -1,8 +1,8 @@
-//! `rolekit drill adapter --fixture paseo`, steps 1 to 3 (Phase 5, drill 2). Step 4 (the outward
-//! probe) belongs to the outward module.
+//! `rolekit drill adapter --fixture paseo`, steps 1 to 4 (Phase 5, drill 2; OUT-3, ADP-1..ADP-4).
 use super::{PaseoAdapter, Reaction, Replay};
 use crate::adapters::{Adapter, FakeAdapter, cli, conformance};
 use crate::error::{ERR, Res, fail};
+use crate::receipt::{Alarm, Probe, Receipt, SendChannel, Status};
 use std::path::Path;
 
 /// Run steps 1 to 3 on a sandbox `home`. Prints one line for each check. Exit 0 when all pass.
@@ -69,5 +69,67 @@ pub fn run(home: &Path) -> Res<()> {
         return fail(ERR, format!("drill adapter: {bad} check(s) failed"));
     }
     println!("drill adapter: steps 1-2 passed; step 3 is `rolekit doctor` on this home");
+    Ok(())
+}
+
+/// Step 4 (`OUT-3`, F-75): outward send with a probe that times out becomes `uncertain`, raises
+/// one alarm, and 3 later `tick` calls send nothing.
+pub fn run_step4() -> Res<()> {
+    #[derive(Default)]
+    struct CountingChannel {
+        sends: usize,
+    }
+    impl SendChannel for CountingChannel {
+        fn send(&mut self, _: &str) -> Result<(), String> {
+            self.sends += 1;
+            Ok(())
+        }
+    }
+    struct TimeoutProbe;
+    impl Probe for TimeoutProbe {
+        fn read_back(&mut self, _: &str) -> Result<Option<String>, String> {
+            Err("probe timed out".into())
+        }
+    }
+    #[derive(Default)]
+    struct CountingAlarm {
+        count: usize,
+    }
+    impl Alarm for CountingAlarm {
+        fn raise(&mut self, _: &str) {
+            self.count += 1;
+        }
+    }
+
+    let mut receipt = Receipt::new("out-drill-1", "email", "drill payload", "rev-1");
+    let approved = receipt.approve("drill payload", "rev-1");
+    let mut channel = CountingChannel::default();
+    let mut probe = TimeoutProbe;
+    let mut alarm = CountingAlarm::default();
+    receipt.send_once(&mut channel, &mut probe, &mut alarm);
+    let sends_after_first = channel.sends;
+    for _ in 0..3 {
+        receipt.tick(&mut channel, &mut probe, &mut alarm);
+    }
+    let ok = approved
+        && receipt.status == Status::Uncertain
+        && alarm.count == 1
+        && sends_after_first == 1
+        && channel.sends == 1;
+    println!(
+        "step 4: {} outward probe timeout -> uncertain, {} alarm, 3 ticks sent {}",
+        if ok { "ok  " } else { "FAIL" },
+        alarm.count,
+        channel.sends - sends_after_first
+    );
+    if !ok {
+        return fail(
+            ERR,
+            format!(
+                "drill adapter step 4 failed: status={:?} alarms={} sends={}",
+                receipt.status, alarm.count, channel.sends
+            ),
+        );
+    }
     Ok(())
 }

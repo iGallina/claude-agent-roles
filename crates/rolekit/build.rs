@@ -4,6 +4,7 @@ use std::process::Command;
 
 fn main() {
     println!("cargo:rerun-if-env-changed=ROLEKIT_GIT_SHA");
+    println!("cargo:rerun-if-env-changed=ROLEKIT_RELEASE_TAG");
     let from_git = |args: &[&str]| {
         Command::new("git")
             .args(args)
@@ -27,4 +28,11 @@ fn main() {
         .or_else(|| from_git(&["rev-parse", "--short=12", "HEAD"]))
         .unwrap_or_else(|| "unknown".into());
     println!("cargo:rustc-env=ROLEKIT_GIT_SHA={sha}");
+
+    // F-77 / REL-4: a dirty working tree must never claim to be a tagged release.
+    let dirty = match from_git(&["status", "--porcelain"]) {
+        Some(out) if !out.is_empty() => "1",
+        _ => "0",
+    };
+    println!("cargo:rustc-env=ROLEKIT_GIT_DIRTY={dirty}");
 }

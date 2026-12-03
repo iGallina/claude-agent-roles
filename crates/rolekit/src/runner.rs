@@ -111,7 +111,14 @@ impl Default for Rec {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct FakeEvent {
     kind: String,
+    #[serde(default)]
     session: String,
+    #[serde(default)]
+    age_secs: Option<u64>,
+    #[serde(default)]
+    call: Option<String>,
+    #[serde(default)]
+    model: Option<String>,
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -215,13 +222,70 @@ impl Fake {
             .unwrap_or_default()
     }
 
-    /// Record an event that `observe` will serve: `turn_failure`, `manual_archive` or `exit_no_report`.
+    /// Record an event that `observe` will serve: `turn_failure`, `manual_archive`,
+    /// `exit_no_report`, `permission_prompt` or `unsupported_model` (F-78).
     pub fn push_event(&self, kind: &str, session: &str) -> Res<()> {
         let mut w = self.world.lock().unwrap();
+        let (sess, model) = if kind == "unsupported_model" {
+            (String::new(), Some(session.to_string()))
+        } else {
+            (session.to_string(), None)
+        };
         w.events.push(FakeEvent {
             kind: kind.into(),
-            session: session.into(),
+            session: sess,
+            age_secs: None,
+            call: None,
+            model,
         });
+        self.save(&w)
+    }
+
+    /// Record a structured observation for `observe` (RUN-1, F-78).
+    pub fn push_obs(&self, obs: Obs) -> Res<()> {
+        let mut w = self.world.lock().unwrap();
+        let ev = match obs {
+            Obs::TurnFailure { session } => FakeEvent {
+                kind: "turn_failure".into(),
+                session,
+                age_secs: None,
+                call: None,
+                model: None,
+            },
+            Obs::ManualArchive { session } => FakeEvent {
+                kind: "manual_archive".into(),
+                session,
+                age_secs: None,
+                call: None,
+                model: None,
+            },
+            Obs::PermissionPrompt {
+                session,
+                age_secs,
+                call,
+            } => FakeEvent {
+                kind: "permission_prompt".into(),
+                session,
+                age_secs: Some(age_secs),
+                call: Some(call),
+                model: None,
+            },
+            Obs::UnsupportedModel { model } => FakeEvent {
+                kind: "unsupported_model".into(),
+                session: String::new(),
+                age_secs: None,
+                call: None,
+                model: Some(model),
+            },
+            Obs::ExitNoReport { session } => FakeEvent {
+                kind: "exit_no_report".into(),
+                session,
+                age_secs: None,
+                call: None,
+                model: None,
+            },
+        };
+        w.events.push(ev);
         self.save(&w)
     }
 
@@ -365,6 +429,14 @@ impl Runner for Fake {
                 Some(match e.kind.as_str() {
                     "turn_failure" => Obs::TurnFailure { session },
                     "manual_archive" => Obs::ManualArchive { session },
+                    "permission_prompt" => Obs::PermissionPrompt {
+                        session,
+                        age_secs: e.age_secs.unwrap_or(0),
+                        call: e.call.clone().unwrap_or_default(),
+                    },
+                    "unsupported_model" => Obs::UnsupportedModel {
+                        model: e.model.clone().unwrap_or(session),
+                    },
                     "exit_no_report" => Obs::ExitNoReport { session },
                     _ => return None,
                 })
@@ -385,13 +457,119 @@ impl Runner for Fake {
     }
 }
 
-/// The adapter named by `ROLEKIT_RUNNER` (default `fake`). Any other name is refused.
+/// Bridge any [`crate::adapters::Adapter`] into the [`Runner`] trait used by the CLI (`F-66`).
+pub struct AdapterRunner<A: crate::adapters::Adapter> {
+    inner: A,
+}
+
+impl<A: crate::adapters::Adapter> AdapterRunner<A> {
+    pub fn new(inner: A) -> AdapterRunner<A> {
+        AdapterRunner { inner }
+    }
+}
+
+impl<A: crate::adapters::Adapter> Runner for AdapterRunner<A> {
+    fn spawn(&self, labels: &[String]) -> Res<String> {
+        let mut lbls = labels.to_vec();
+        if !lbls.iter().any(|l| l.starts_with("role=")) {
+            lbls.push("role=worker".into());
+        }
+        if !lbls.iter().any(|l| l.starts_with("spawned_by_role=")) {
+            lbls.push("spawned_by_role=operator".into());
+        }
+        if !lbls.iter().any(|l| l.starts_with("scope=")) {
+            lbls.push("scope=default".into());
+        }
+        let spec = SpawnSpec {
+            labels: lbls,
+            ..SpawnSpec::default()
+        };
+        self.inner.spawn(&spec)
+    }
+
+    fn spawn_spec(&self, spec: &SpawnSpec) -> Res<String> {
+        self.inner.spawn(spec)
+    }
+
+    fn send(&self, id: &str, text: &str) -> Res<()> {
+        self.inner.send(id, text)
+    }
+
+    fn send_with_id(&self, id: &str, text: &str, delivery_id: &str) -> Res<()> {
+        self.inner.send_with_id(id, text, delivery_id)
+    }
+
+    fn list(&self, labels: &[String]) -> Res<Vec<String>> {
+        let listed = self.inner.list()?;
+        Ok(listed
+            .into_iter()
+            .filter(|x| labels.iter().all(|l| x.labels.contains(l)))
+            .map(|x| x.id)
+            .collect())
+    }
+
+    fn archive(&self, id: &str) -> Res<()> {
+        self.inner.archive(id)
+    }
+
+    fn inspect(&self, id: &str) -> Res<Agent> {
+        Ok(self.inner.inspect(id)?.state)
+    }
+
+    fn inspect_detail(&self, id: &str) -> Res<Inspected> {
+        self.inner.inspect(id)
+    }
+
+    fn labels(&self, id: &str, labels: &[String]) -> Res<()> {
+        self.inner.set_labels(id, labels)
+    }
+
+    fn observe(&self, cursor: u64) -> Res<(Vec<Obs>, u64)> {
+        self.inner.observe(cursor)
+    }
+
+    fn capabilities(&self) -> Capabilities {
+        self.inner.capabilities()
+    }
+}
+
+fn cli_cmd_from_env() -> Vec<String> {
+    match std::env::var("ROLEKIT_CLI_CMD")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+    {
+        Some(cmd) => vec!["sh".into(), "-c".into(), cmd],
+        None => vec!["sleep".into(), "300".into()],
+    }
+}
+
+/// The adapter named by `ROLEKIT_RUNNER`: `fake` (default), `cli`, or `paseo` (`F-66`).
 pub fn from_env(home: &std::path::Path) -> Res<Box<dyn Runner>> {
     match std::env::var(RUNNER_VAR).as_deref() {
-        Ok("fake") | Err(_) => Ok(Box::new(Fake::persisted(home)?)),
+        Ok("fake") | Ok("") | Err(_) => Ok(Box::new(Fake::persisted(home)?)),
+        Ok("cli") => {
+            let cli = crate::adapters::cli::CliAdapter::new_persistent(
+                &home.join("cli-runner"),
+                cli_cmd_from_env(),
+            )?;
+            Ok(Box::new(AdapterRunner::new(cli)))
+        }
+        Ok("paseo") => {
+            let bin = std::env::var("ROLEKIT_PASEO_BIN")
+                .ok()
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or_else(|| "paseo".into());
+            let daemon = crate::adapters::paseo::ShellDaemon::new(&bin);
+            let adapter = crate::adapters::paseo::PaseoAdapter::with_home(
+                daemon,
+                BTreeMap::new(),
+                home.to_path_buf(),
+            )?;
+            Ok(Box::new(AdapterRunner::new(adapter)))
+        }
         Ok(other) => fail(
             DRIFT,
-            format!("{RUNNER_VAR}={other:?}: only the fake adapter exists in this build"),
+            format!("{RUNNER_VAR}={other:?}: unknown adapter (valid: fake, cli, paseo)"),
         ),
     }
 }

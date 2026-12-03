@@ -41,6 +41,7 @@ fn drill_adapter_fixture_paseo_passes_steps_1_to_3() {
         "step 2: ok   conformance on fake",
         "step 2: ok   conformance on cli",
         "step 3: ok",
+        "step 4: ok",
     ] {
         assert!(out.contains(want), "missing {want:?} in\n{out}");
     }
