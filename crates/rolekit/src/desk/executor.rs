@@ -418,6 +418,9 @@ pub fn dispatch(command: &str, args: &[String], home: &Path) -> Option<Res<()>> 
             .as_slice(),
     ) {
         ("doctor", []) => boundary::doctor_store(home).err().map(Err),
+        ("drill", ["desk-flood"]) => {
+            Some(crate::desk::flood::run(home).and_then(|()| run_drill(home)))
+        }
         ("drill", ["desk-flood", "--steps", "6-8"]) => Some(run_drill(home)),
         _ => exec_cli::dispatch(command, args, home),
     }

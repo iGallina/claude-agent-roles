@@ -23,7 +23,7 @@ const USAGE_TEXT: &str = "usage: rolekit <command>
   build [--check] [--root DIR]         generate role prompts and the PROTOCOL.md roster block
 key: <role> | <role>+<area> (ephemeral roles: <role>+<task name>)
   desk <view|audit-sample> --scope S   owner desk view or weekly audit sample
-  drill desk-flood --steps 6-8          offline executor-lane drill
+  drill desk-flood [--steps 6-8]        offline desk drill, steps 1-8 (6-8: executor lane only)
 env: ROLEKIT_HOME (required), ROLEKIT_NOW (RFC 3339 clock), ROLEKIT_RUNNER (fake)";
 
 /// Which module runs a drill.
@@ -126,14 +126,10 @@ fn drill(home: &std::path::Path, rest: &[String]) -> Res<i32> {
         DrillOwner::Doctor => {
             crate::doctor::dispatch("drill", rest, home).expect("doctor owns drill")
         }
-        // The desk-exec drill has steps 6-8 only: `drill desk-flood` runs them.
-        DrillOwner::DeskExec => {
-            let all = ["desk-flood", "--steps", "6-8"].map(String::from);
-            let args = if rest.len() == 1 { &all[..] } else { rest };
-            crate::desk_executor::dispatch("drill", args, home)
-                .unwrap_or_else(|| fail(USAGE, "usage: rolekit drill desk-flood [--steps 6-8]"))
-                .map(|()| OK)
-        }
+        // `drill desk-flood` runs steps 1-8 (F-96); `--steps 6-8` keeps the executor lane alone.
+        DrillOwner::DeskExec => crate::desk_executor::dispatch("drill", rest, home)
+            .unwrap_or_else(|| fail(USAGE, "usage: rolekit drill desk-flood [--steps 6-8]"))
+            .map(|()| OK),
         DrillOwner::Triage => crate::triage::cli::drill_bad_summarizer().map(|()| OK),
     }
 }

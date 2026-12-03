@@ -38,54 +38,39 @@ fn db_fail(e: rusqlite::Error) -> crate::error::Fail {
 /// The desk section of `roster.json` (optional): `desk.creators`, `desk.projects`, `desk.owner_role`,
 /// `desk.caps{per_role, per_project, burst, burst_window_secs, owner_throughput_per_day, owner_share}`.
 fn load_config(home: &Path) -> Res<(DeskRoster, Caps)> {
-    let mut roster = DeskRoster {
-        owner_role: "cos".into(),
-        desk_creators: ["am", "operator"].map(String::from).into(),
-        projects: ["proj-a", "proj-b", "proj-c"].map(String::from).into(),
-    };
-    let mut caps = Caps::default();
+    // F-91: the roster (file or built-in preset) is the one source; there is no code default project.
+    // A roster file is read for its `desk` key only (other keys belong to other readers); with no
+    // file the built-in preset answers.
     let path = home.join("roster.json");
-    let Ok(text) = std::fs::read_to_string(&path) else {
-        return Ok((roster, caps));
+    let desk = match std::fs::read_to_string(&path) {
+        Ok(text) => {
+            let v: Value = serde_json::from_str(&text)
+                .or_else(|e| fail(ERR, format!("{}: {e}", path.display())))?;
+            match v.get("desk") {
+                Some(d) => serde_json::from_value(d.clone())
+                    .or_else(|e| fail(ERR, format!("{}: desk: {e}", path.display())))?,
+                None => Default::default(),
+            }
+        }
+        Err(_) => crate::state::Roster::load(home)?.desk.unwrap_or_default(),
     };
-    let v: Value =
-        serde_json::from_str(&text).or_else(|e| fail(ERR, format!("{}: {e}", path.display())))?;
-    let Some(d) = v.get("desk") else {
-        return Ok((roster, caps));
+    let mut roster = DeskRoster {
+        owner_role: desk.owner_role.unwrap_or_else(|| "cos".into()),
+        desk_creators: desk.creators.unwrap_or_default().into_iter().collect(),
+        projects: desk.projects.unwrap_or_default().into_iter().collect(),
     };
-    let list = |k: &str| {
-        d.get(k).and_then(Value::as_array).map(|a| {
-            a.iter()
-                .filter_map(|x| x.as_str().map(String::from))
-                .collect()
-        })
-    };
-    if let Some(o) = d.get("owner_role").and_then(Value::as_str) {
-        roster.owner_role = o.into();
-    }
-    if let Some(c) = list("creators") {
-        roster.desk_creators = c;
-        roster.desk_creators.insert("operator".into());
-    }
-    if let Some(p) = list("projects") {
-        roster.projects = p;
-    }
-    if let Some(c) = d.get("caps") {
-        let n = |k: &str| c.get(k).and_then(Value::as_u64).map(|x| x as usize);
-        caps.per_role = n("per_role").unwrap_or(caps.per_role);
-        caps.per_project = n("per_project").unwrap_or(caps.per_project);
-        caps.burst = n("burst").unwrap_or(caps.burst);
-        caps.burst_window_secs = c
-            .get("burst_window_secs")
-            .and_then(Value::as_i64)
-            .unwrap_or(caps.burst_window_secs);
+    roster.desk_creators.insert("operator".into());
+    let mut caps = Caps::default();
+    if let Some(c) = desk.caps {
+        caps.per_role = c.per_role.unwrap_or(caps.per_role);
+        caps.per_project = c.per_project.unwrap_or(caps.per_project);
+        caps.burst = c.burst.unwrap_or(caps.burst);
+        caps.burst_window_secs = c.burst_window_secs.unwrap_or(caps.burst_window_secs);
         caps.owner_throughput_per_day = c
-            .get("owner_throughput_per_day")
-            .and_then(Value::as_f64)
+            .owner_throughput_per_day
             .unwrap_or(caps.owner_throughput_per_day);
         caps.owner_share = c
-            .get("owner_share")
-            .and_then(Value::as_f64)
+            .owner_share
             .filter(|s| *s > 0.0)
             .unwrap_or(caps.owner_share);
     }
@@ -187,8 +172,28 @@ fn save(conn: &Connection, home: &Path, s: &DeskStore) -> Res<()> {
     Ok(())
 }
 
+thread_local! {
+    /// The drill `desk-flood` runs 1 000 creates through this module and keeps their output off the terminal.
+    static QUIET: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Runs `f` with the create output of this thread muted (the drill reads the store instead).
+pub(super) fn quiet<T>(f: impl FnOnce() -> T) -> T {
+    let before = QUIET.replace(true);
+    let out = f();
+    QUIET.set(before);
+    out
+}
+
+fn muted() -> bool {
+    QUIET.get()
+}
+
 /// Runs `f` on the loaded desk inside one write transaction; commits whatever `f` returns.
-fn with_desk<T>(home: &Path, f: impl FnOnce(&mut DeskStore, &Connection) -> Res<T>) -> Res<T> {
+pub(super) fn with_desk<T>(
+    home: &Path,
+    f: impl FnOnce(&mut DeskStore, &Connection) -> Res<T>,
+) -> Res<T> {
     let conn = crate::db::open(home)?;
     crate::db::migrate(&conn)?;
     conn.execute_batch("BEGIN IMMEDIATE").map_err(db_fail)?;
@@ -211,7 +216,9 @@ fn with_desk<T>(home: &Path, f: impl FnOnce(&mut DeskStore, &Connection) -> Res<
 }
 
 fn refusal(r: &Refusal) -> i32 {
-    eprintln!("refused {r}");
+    if !muted() {
+        eprintln!("refused {r}");
+    }
     Refusal::EXIT
 }
 
@@ -443,10 +450,23 @@ pub const POLICY_VERSION: &str = "v1";
 
 /// `desk create` of one parsed payload; `desk check-turn` converts a structured ask with it.
 pub fn create_value(home: &Path, p: &Value) -> Res<i32> {
+    create_as(home, p, None)
+}
+
+/// `create_value` for a caller the drill names (`Some((role, scope))`; the inner `None` is the
+/// operator). `None` reads the caller from `ROLEKIT_SESSION`, as the command does.
+pub(super) fn create_as(
+    home: &Path,
+    p: &Value,
+    forced: Option<Option<(String, String)>>,
+) -> Res<i32> {
     let p = p.clone();
     let now = clock::now_secs()?;
     with_desk(home, |s, conn| {
-        let who = caller(conn)?;
+        let who = match forced {
+            Some(who) => who,
+            None => caller(conn)?,
+        };
         let role = who.as_ref().map_or("operator", |(r, _)| r.as_str());
         let mut req = parse_request(&p, role)?;
         // F-86: a session creates in the scope of its lease; the payload cannot move it.
@@ -480,7 +500,9 @@ pub fn create_value(home: &Path, p: &Value) -> Res<i32> {
         // `events` row, so it returns exit 2 inside the committed transaction.
         if let Some(Err(e)) = req.waiter.as_deref().map(crate::ledger::addr::parse) {
             s.log_on("refused", &log_scope, role, &e.msg, now);
-            eprintln!("refused {}", e.msg);
+            if !muted() {
+                eprintln!("refused {}", e.msg);
+            }
             return Ok(e.code);
         }
         let waiter = req.waiter.clone().unwrap_or_else(|| role.to_string());
@@ -553,10 +575,12 @@ pub fn create_value(home: &Path, p: &Value) -> Res<i32> {
                         POLICY_VERSION,
                     )?;
                 }
-                if c.queued {
-                    eprintln!("queued above a cap: {} (see rolekit desk list)", c.key);
+                if !muted() {
+                    if c.queued {
+                        eprintln!("queued above a cap: {} (see rolekit desk list)", c.key);
+                    }
+                    println!("{}", c.key);
                 }
-                println!("{}", c.key);
                 Ok(0)
             }
             Err(r) => Ok(refusal(&r)),

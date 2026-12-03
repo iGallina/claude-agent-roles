@@ -12,7 +12,8 @@ const ROSTER: &str = r#"{"roles": {
   "cos": {"kind": "perennial", "may_spawn": [], "provider": "provider-a"},
   "am": {"kind": "perennial", "may_spawn": [], "provider": "provider-a"},
   "worker": {"kind": "ephemeral", "may_spawn": [], "provider": "provider-a"}},
-  "provider_model_map": {"provider-a": {"options": []}}}"#;
+  "provider_model_map": {"provider-a": {"options": []}},
+  "desk": {"owner_role": "cos", "creators": ["am"], "projects": ["proj-a", "proj-b", "proj-c"]}}"#;
 /// A session id with no lease (UUID shape, built at run time for the leak scan).
 fn uuid() -> String {
     ["0b7c1f7e", "1111", "4222", "8333", "944455556666"].join("-")
@@ -72,6 +73,10 @@ fn item(s: &Sandbox, key: &str) -> Value {
 
 /// A session with an active lease of `role` in `scope`; returns its id.
 fn session(s: &Sandbox, role: &str, scope: &str) -> String {
+    session_on(s, role, scope, "provider-a")
+}
+
+fn session_on(s: &Sandbox, role: &str, scope: &str, provider: &str) -> String {
     if !s.home().join("roster.json").exists() {
         s.write_file("roster.json", ROSTER);
     }
@@ -80,7 +85,7 @@ fn session(s: &Sandbox, role: &str, scope: &str) -> String {
         "upsert",
         scope,
         "--provider",
-        "provider-a",
+        provider,
         "--scope",
         scope,
         "--allowed-scopes",
@@ -816,4 +821,50 @@ fn f104_widening_rule_needs_a_recorded_owner_approval() {
     )
     .unwrap();
     rule(&["--approval", "7"]).assert_ok("recorded owner approval");
+}
+
+/// The six-roles preset as shipped (its `desk` section names `chief-of-staff` and project `default`).
+const SIX_ROLES: &str = include_str!("../../../presets/six-roles.json");
+
+#[test]
+fn f91_six_roles_preset_desk_section_drives_admission() {
+    let s = Sandbox::new();
+    s.init_sandbox();
+    s.write_file("roster.json", SIX_ROLES);
+    for cmd in [&["list"][..], &["tick"][..]] {
+        s.run(cmd)
+            .assert_ok(&format!("{cmd:?} with a desk section"));
+    }
+    // The owner role of the roster creates in the roster project; no code default applies.
+    let p = payload(&s, "a", json!({"scope": "client-a", "project": "default"}));
+    let r = s.run_as(
+        &session_on(&s, "chief-of-staff", "client-a", "default"),
+        &["desk", "create", "--payload", &p],
+    );
+    r.assert_ok("chief-of-staff creates in the preset project");
+    // A code-default project is no longer valid; the refusal names the roster section.
+    let p = payload(&s, "b", json!({"scope": "client-a", "project": "proj-a"}));
+    let r = s.run(&["desk", "create", "--payload", &p]);
+    refused(&r, "DSK-8", "code default project");
+    assert!(r.combined().contains("desk.projects"), "{}", r.combined());
+}
+
+#[test]
+fn f96_drill_desk_flood_runs_steps_1_to_8_through_the_cli_path() {
+    let s = Sandbox::new();
+    s.init_sandbox();
+    let r = s.run(&["drill", "desk-flood"]);
+    r.assert_ok("drill desk-flood");
+    for n in 1..=8 {
+        assert!(
+            r.out.contains(&format!("desk-flood step {n} passed")),
+            "step {n} missing in\n{}",
+            r.combined()
+        );
+    }
+    assert!(
+        r.out.contains("1000 creates"),
+        "no 1000-creates line:\n{}",
+        r.out
+    );
 }
