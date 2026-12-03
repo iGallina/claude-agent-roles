@@ -55,3 +55,77 @@ fn f03_unset_home_refusal_names_gen1_and_a_valid_command() {
     assert!(err.contains("GEN-1"), "{err}");
     assert!(err.contains("Valid:"), "{err}");
 }
+
+fn build(cwd: &std::path::Path, args: &[&str]) -> (i32, String, String) {
+    let o = std::process::Command::new(env!("CARGO_BIN_EXE_rolekit"))
+        .arg("build")
+        .args(args)
+        .current_dir(cwd)
+        .env_clear()
+        .output()
+        .unwrap();
+    (
+        o.status.code().unwrap(),
+        String::from_utf8_lossy(&o.stdout).into_owned(),
+        String::from_utf8_lossy(&o.stderr).into_owned(),
+    )
+}
+
+#[test]
+fn f15_build_with_no_roles_dir_and_no_out_refuses_and_leaves_the_file() {
+    let d = tempfile::tempdir().unwrap();
+    std::fs::write(d.path().join("PROTOCOL.md"), "mine\n").unwrap();
+    let (code, _, err) = build(d.path(), &[]);
+    assert_ne!(code, 0, "{err}");
+    assert_eq!(
+        std::fs::read_to_string(d.path().join("PROTOCOL.md")).unwrap(),
+        "mine\n"
+    );
+    assert_eq!(
+        std::fs::read_dir(d.path()).unwrap().count(),
+        1,
+        "wrote files"
+    );
+}
+
+#[test]
+fn f15_build_out_never_replaces_a_file_without_a_generated_note() {
+    let d = tempfile::tempdir().unwrap();
+    let out = d.path().join("out");
+    std::fs::create_dir(&out).unwrap();
+    std::fs::write(out.join("PROTOCOL.md"), "mine\n").unwrap();
+    let (code, _, err) = build(d.path(), &["--out", out.to_str().unwrap()]);
+    assert_ne!(code, 0, "{err}");
+    assert_eq!(
+        std::fs::read_to_string(out.join("PROTOCOL.md")).unwrap(),
+        "mine\n"
+    );
+}
+
+#[test]
+fn f15_build_out_on_an_empty_directory_writes_the_embedded_sources() {
+    let d = tempfile::tempdir().unwrap();
+    let out = d.path().join("out");
+    let (code, _, err) = build(d.path(), &["--out", out.to_str().unwrap()]);
+    assert_eq!(code, 0, "{err}");
+    assert!(out.join("PROTOCOL.md").is_file());
+}
+
+#[test]
+fn f19_build_roster_lists_the_roles_of_the_roster() {
+    let d = tempfile::tempdir().unwrap();
+    let out = d.path().join("out");
+    let solo = concat!(env!("CARGO_MANIFEST_DIR"), "/../../presets/solo.json");
+    let (code, stdout, err) = build(
+        d.path(),
+        &["--roster", solo, "--out", out.to_str().unwrap()],
+    );
+    assert_eq!(code, 0, "{err}");
+    let p = std::fs::read_to_string(out.join("PROTOCOL.md")).unwrap();
+    let block: Vec<&str> = p
+        .lines()
+        .filter(|l| l.starts_with("| ") && l.contains('`'))
+        .collect();
+    assert_eq!(block.len(), 3, "{p}");
+    assert!(stdout.contains("3 role"), "{stdout}");
+}
