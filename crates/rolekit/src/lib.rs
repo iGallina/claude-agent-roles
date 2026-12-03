@@ -4,6 +4,7 @@ pub mod check;
 pub mod cli;
 pub mod clock;
 pub mod db;
+pub mod desk;
 pub mod doctor;
 pub mod drill;
 pub mod error;
