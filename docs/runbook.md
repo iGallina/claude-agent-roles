@@ -21,7 +21,7 @@ With no `roster.json` in `ROLEKIT_HOME`, `rolekit` loads `solo`. To use another 
 
 ## 3. Sandbox first
 
-`export ROLEKIT_HOME="$(rolekit init --sandbox)"` makes a temporary home. Tests and drills run only there, with the `fake` adapter (`GEN-2`). With `ROLEKIT_HOME` unset, every command exits non-zero.
+`ROLEKIT_HOME="$(mktemp -d)"; export ROLEKIT_HOME`, then `rolekit init --sandbox`, makes a temporary home and marks it. Tests and drills run only there, with the `fake` adapter (`GEN-2`). With `ROLEKIT_HOME` unset, every command exits non-zero.
 
 ## 4. Run the drills
 
@@ -35,8 +35,8 @@ Each exits `0` offline.
 | `rolekit drill replace-holder` | 3 | A holder that cannot take a turn is replaced with no call to it. |
 | `rolekit drill spawn-gates` | 4 | One admission path for each spawn. |
 | `rolekit drill closed-pool` | 4 | A closed pool refuses a spawn and says when it reopens. |
-| `rolekit drill desk-flood` | 5 | 1 000 creates from 20 roles stay inside the caps. |
-| `rolekit adapter --fixture paseo` | 5 | The `paseo` adapter replays recorded observations with no daemon. |
+| `rolekit drill desk-flood` | 5 | The executor lane (steps 6 to 8) keeps its caps and its recovery items. |
+| `rolekit drill adapter --fixture paseo` | 5 | The `paseo` adapter replays recorded observations with no daemon. |
 | `rolekit drill bad-summarizer` | 5 | Bad summary output shows the raw view and raises no alarm. |
 
 `scripts/second_adopter.sh` runs all of them in order and prints one line for each.

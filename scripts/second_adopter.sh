@@ -22,6 +22,8 @@ for d in blind-reader lost-reply door-replay replace-holder spawn-gates closed-p
   run "drill $d" "$BIN" drill "$d"
 done
 run "drill adapter --fixture paseo" "$BIN" drill adapter --fixture paseo
+run "drill adapter --conformance fake" "$BIN" drill adapter --conformance fake
+run "drill adapter --conformance cli" env ROLEKIT_RUNNER=cli "$BIN" drill adapter --conformance cli
 run "doctor" "$BIN" doctor
 run "build --check" "$BIN" build --check
 run "python tests" python3 -m unittest discover -s tests
