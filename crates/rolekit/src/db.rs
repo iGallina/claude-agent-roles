@@ -21,6 +21,7 @@ pub const MIGRATIONS: &[(&str, &str)] = &[
     ("desk-exec", include_str!("desk/exec.sql")),
     ("desk-core", crate::desk::cli::MIGRATION),
     ("door-origin", include_str!("door_origin.sql")),
+    ("receipt", include_str!("../migrations/receipt.sql")),
 ];
 
 const MIGRATION_LOG: &str = "CREATE TABLE IF NOT EXISTS schema_migrations (area TEXT PRIMARY KEY, applied_at TEXT NOT NULL);";
