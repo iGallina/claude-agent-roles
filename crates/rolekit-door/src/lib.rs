@@ -1,5 +1,12 @@
 mod check;
+mod origin;
 mod time;
+
+pub use crate::origin::{
+    approval_check, approval_exit_code, delegate_row, deliver_approval, record_approval,
+    reject_origin_fields, spawn_brief, Approval, Ask, Brief, Delivery, Origin, OriginError,
+    OriginSlot, Payload, Row, MAX_APPROVAL_HOPS,
+};
 
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
