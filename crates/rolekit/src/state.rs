@@ -109,10 +109,38 @@ pub struct ProviderEntry {
     pub options: Vec<String>,
 }
 
+/// Caps of the `desk` section of `roster.json` (DSK caps); an absent field keeps the code default.
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct DeskCapsSection {
+    pub per_role: Option<usize>,
+    pub per_project: Option<usize>,
+    pub burst: Option<usize>,
+    pub burst_window_secs: Option<i64>,
+    pub owner_throughput_per_day: Option<f64>,
+    pub owner_share: Option<f64>,
+}
+
+/// The optional `desk` section of `roster.json` (DSK-1, DSK-8): the owner-facing role, the role types
+/// that may create desk items, the closed project set and the caps. The desk lane reads it from here.
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct DeskSection {
+    pub owner_role: Option<String>,
+    pub creators: Option<Vec<String>>,
+    pub projects: Option<Vec<String>>,
+    #[serde(default)]
+    pub caps: Option<DeskCapsSection>,
+    /// Fields a later desk lane adds; the roster loads them without refusing.
+    #[serde(flatten)]
+    pub extra: BTreeMap<String, serde_json::Value>,
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Roster {
     pub roles: BTreeMap<String, Role>,
+    /// The desk section (F-91): present in the file or `None`.
+    #[serde(default)]
+    pub desk: Option<DeskSection>,
     /// SPEC `provider_model_map`: provider name to the options it lists (SPN-3).
     #[serde(default)]
     pub provider_model_map: BTreeMap<String, ProviderEntry>,
