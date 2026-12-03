@@ -140,7 +140,11 @@ pub fn enqueue(l: &Ledger, m: NewMsg) -> Res<Msg> {
         if let Some(k) = m.idempotency_key
             && let Some(id) = l
                 .conn
-                .query_row("SELECT id FROM messages WHERE idempotency_key = ?1", [k], |r| r.get::<_, i64>(0))
+                .query_row(
+                    "SELECT id FROM messages WHERE idempotency_key = ?1",
+                    [k],
+                    |r| r.get::<_, i64>(0),
+                )
                 .optional()
                 .map_err(db)?
         {
@@ -150,7 +154,11 @@ pub fn enqueue(l: &Ledger, m: NewMsg) -> Res<Msg> {
     }
     let row = get(l, l.conn.last_insert_rowid())?.expect("row exists");
     // STO-3: each new row is one transition.
-    l.events.record("enqueued", &row.scope, &format!("{} row {}", row.kind, row.id));
+    l.events.record(
+        "enqueued",
+        &row.scope,
+        &format!("{} row {}", row.kind, row.id),
+    );
     Ok(row)
 }
 
@@ -457,7 +465,11 @@ pub fn delegate_re(
     // F-26: every gate runs before the row exists and before a session starts.
     match leases::active(l.conn, role)? {
         Some(held) => {
-            if held.spawned_by_role.as_deref().is_some_and(|p| p != lease.role_key) {
+            if held
+                .spawned_by_role
+                .as_deref()
+                .is_some_and(|p| p != lease.role_key)
+            {
                 return Err(refuse(
                     "SPN-1",
                     format!(

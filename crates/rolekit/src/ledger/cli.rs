@@ -115,13 +115,23 @@ fn store_payloads(home: &Path, p: &mut Parsed) -> Res<()> {
         msg: format!("{what}: {e}"),
     };
     let bytes = std::fs::read(&path).map_err(|e| io(&path, e))?;
-    let hash: String = Sha256::digest(&bytes).iter().take(8).map(|b| format!("{b:02x}")).collect();
+    let hash: String = Sha256::digest(&bytes)
+        .iter()
+        .take(8)
+        .map(|b| format!("{b:02x}"))
+        .collect();
     let name: String = Path::new(&path)
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default()
         .chars()
-        .map(|c| if c.is_ascii_alphanumeric() || c == '.' || c == '-' { c } else { '_' })
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '.' || c == '-' {
+                c
+            } else {
+                '_'
+            }
+        })
         .collect();
     let dir = home.join("payloads");
     std::fs::create_dir_all(&dir).map_err(|e| io("payloads", e))?;
@@ -129,8 +139,9 @@ fn store_payloads(home: &Path, p: &mut Parsed) -> Res<()> {
     if !dest.exists() {
         std::fs::write(&dest, &bytes).map_err(|e| io("payloads", e))?;
     }
-    let dest = dest.canonicalize().map_err(|e| io("payloads", e))?;
-    p.flags.insert("--payload".into(), dest.to_string_lossy().into_owned());
+    let dest = dest.to_path_buf();
+    p.flags
+        .insert("--payload".into(), dest.to_string_lossy().into_owned());
     Ok(())
 }
 
@@ -270,7 +281,10 @@ fn run(cmd: &str, rest: &[String], home: &Path, runner: &dyn Runner) -> Res<i32>
             if let Err(e) = crate::wiring::spawn_child(&conn, runner, who.lease("delegate")?, role)
             {
                 // The row was enqueued first; a session that did not start leaves no row behind.
-                let _ = conn.execute("DELETE FROM messages WHERE id = ?1 AND status = 'queued'", [row.id]);
+                let _ = conn.execute(
+                    "DELETE FROM messages WHERE id = ?1 AND status = 'queued'",
+                    [row.id],
+                );
                 return Err(e);
             }
             println!("row {}", row.id)

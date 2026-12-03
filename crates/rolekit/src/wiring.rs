@@ -82,7 +82,11 @@ pub fn spawn_child(
         &clock::now()?,
     )?;
     use crate::ledger::traits::EventSink;
-    DbEvents { conn }.record("lease_bound", &parent.scope, &format!("{child} by delegate"));
+    DbEvents { conn }.record(
+        "lease_bound",
+        &parent.scope,
+        &format!("{child} by delegate"),
+    );
     Ok(Some(sid))
 }
 

@@ -180,8 +180,15 @@ fn f23_delegate_re_names_the_parent_row_and_a_newer_originless_row_keeps_the_ori
     let r1 = queue(&w.l(), "delegate", "operator", "pm+x", Some(&o1));
     let _r2 = queue(&w.l(), "delegate", "operator", "pm+x", Some(&o2));
     let p = w.payload("p.txt");
-    let m = verbs::delegate_re(&w.l(), &Caller::Session(pm.clone()), "worker+a", &p, None, Some(r1.id))
-        .unwrap();
+    let m = verbs::delegate_re(
+        &w.l(),
+        &Caller::Session(pm.clone()),
+        "worker+a",
+        &p,
+        None,
+        Some(r1.id),
+    )
+    .unwrap();
     assert_eq!(m.origin.as_deref(), Some(o1.as_str()), "--re names order 1");
     assert_eq!(m.parent_id, Some(r1.id));
 
@@ -212,7 +219,10 @@ fn stale_ask(w: &W, to: &str, status: &str) -> verbs::Msg {
     )
     .unwrap();
     w.conn
-        .execute("UPDATE messages SET status = ?2 WHERE id = ?1", rusqlite::params![m.id, status])
+        .execute(
+            "UPDATE messages SET status = ?2 WHERE id = ?1",
+            rusqlite::params![m.id, status],
+        )
         .unwrap();
     if status == "acked" {
         w.conn
@@ -235,7 +245,11 @@ fn f24_stale_ask_routes_to_the_real_parent_lease_not_the_parent_type_plus_suffix
     assert_eq!(lines.len(), 1, "{lines:?}");
     let to: String = w
         .conn
-        .query_row("SELECT to_role FROM messages WHERE kind = 'escalate'", [], |r| r.get(0))
+        .query_row(
+            "SELECT to_role FROM messages WHERE kind = 'escalate'",
+            [],
+            |r| r.get(0),
+        )
         .unwrap();
     assert_eq!(to, "am+client-a");
 }
@@ -251,7 +265,10 @@ fn f24_no_parent_at_all_gives_one_alarm_and_no_route() {
     assert!(first[0].contains("ALARM"), "{first:?}");
     let again = rolekit::origin::route_stale_waits(&w.at(T0 + 7200)).unwrap();
     assert!(again.is_empty(), "one alarm for each episode: {again:?}");
-    assert_eq!(w.n("SELECT COUNT(*) FROM messages WHERE kind = 'escalate'"), 0);
+    assert_eq!(
+        w.n("SELECT COUNT(*) FROM messages WHERE kind = 'escalate'"),
+        0
+    );
 }
 
 #[test]
@@ -262,8 +279,15 @@ fn f25_an_acked_unanswered_ask_is_routed_with_one_alarm() {
     stale_ask(&w, "pm+x", "acked");
     let lines = rolekit::origin::route_stale_waits(&w.at(T0 + 3600)).unwrap();
     assert_eq!(lines.len(), 1, "{lines:?}");
-    assert_eq!(w.n("SELECT COUNT(*) FROM messages WHERE kind = 'escalate'"), 1);
-    assert!(rolekit::origin::route_stale_waits(&w.at(T0 + 7200)).unwrap().is_empty());
+    assert_eq!(
+        w.n("SELECT COUNT(*) FROM messages WHERE kind = 'escalate'"),
+        1
+    );
+    assert!(
+        rolekit::origin::route_stale_waits(&w.at(T0 + 7200))
+            .unwrap()
+            .is_empty()
+    );
 }
 
 // ---------------------------------------------------------------- F-26
@@ -284,10 +308,7 @@ fn pool(closed_until: Option<&str>, wip_limit: i64, active_wip: i64) -> rolekit:
 
 #[test]
 fn f26_delegate_is_refused_by_a_closed_pool_and_by_a_full_wip_limit() {
-    for p in [
-        pool(Some("2099-01-01T00:00:00Z"), 5, 0),
-        pool(None, 1, 1),
-    ] {
+    for p in [pool(Some("2099-01-01T00:00:00Z"), 5, 0), pool(None, 1, 1)] {
         let w = W::new();
         let pm = w.bind("pm+a", None, None);
         rolekit::pools::upsert_pool(&w.conn, &p).unwrap();
@@ -323,7 +344,15 @@ fn f27_two_deliver_processes_on_one_queued_row_send_once() {
         let conn = open(home.path()).unwrap();
         bind_in(&conn, &run, "pm+x", None, None, S);
         let (roster, ev) = (TestRoster::standard(), MemEvents::default());
-        let l = Ledger { conn: &conn, now: T0, roster: &roster, door: &TestDoor, admission: &AllowAll, events: &ev, runner: &run };
+        let l = Ledger {
+            conn: &conn,
+            now: T0,
+            roster: &roster,
+            door: &TestDoor,
+            admission: &AllowAll,
+            events: &ev,
+            runner: &run,
+        };
         queue(&l, "delegate", "operator", "pm+x", None);
     }
     std::thread::scope(|s| {
@@ -331,12 +360,24 @@ fn f27_two_deliver_processes_on_one_queued_row_send_once() {
             s.spawn(|| {
                 let conn = open(home.path()).unwrap();
                 let (roster, ev) = (TestRoster::standard(), MemEvents::default());
-                let l = Ledger { conn: &conn, now: T0, roster: &roster, door: &TestDoor, admission: &AllowAll, events: &ev, runner: &run };
+                let l = Ledger {
+                    conn: &conn,
+                    now: T0,
+                    roster: &roster,
+                    door: &TestDoor,
+                    admission: &AllowAll,
+                    events: &ev,
+                    runner: &run,
+                };
                 let _ = deliver::deliver(&l);
             });
         }
     });
-    assert_eq!(run.count.load(Ordering::SeqCst), 1, "MSG-2: one send for one row");
+    assert_eq!(
+        run.count.load(Ordering::SeqCst),
+        1,
+        "MSG-2: one send for one row"
+    );
 }
 
 #[test]
@@ -351,9 +392,19 @@ fn f27_a_crash_before_the_commit_resends_the_same_delivery_id() {
     w.conn.execute_batch("DROP TRIGGER boom").unwrap();
     deliver::deliver(&w.l()).unwrap();
     let sends = w.run.sends.lock().unwrap();
-    assert!(sends.len() >= 2, "the first attempt sent and did not commit: {sends:?}");
-    assert!(sends.iter().all(|s| s.1 == sends[0].1), "same text, same delivery id: {sends:?}");
-    assert!(sends[0].1.contains("delivery"), "the text carries a delivery id: {}", sends[0].1);
+    assert!(
+        sends.len() >= 2,
+        "the first attempt sent and did not commit: {sends:?}"
+    );
+    assert!(
+        sends.iter().all(|s| s.1 == sends[0].1),
+        "same text, same delivery id: {sends:?}"
+    );
+    assert!(
+        sends[0].1.contains("delivery"),
+        "the text carries a delivery id: {}",
+        sends[0].1
+    );
 }
 
 // ---------------------------------------------------------------- F-28
@@ -367,13 +418,23 @@ fn f28_answer_needs_a_delivered_or_acked_ask_and_closes_it_once() {
     let ask = queue(&w.l(), "ask", "worker+a", "pm+x", None);
     // A queued row: the holder has not received it.
     assert_eq!(code(verbs::answer(&w.l(), &who, ask.id, &p, None)), 2);
-    w.conn.execute("UPDATE messages SET status = 'delivered' WHERE id = ?1", [ask.id]).unwrap();
+    w.conn
+        .execute(
+            "UPDATE messages SET status = 'delivered' WHERE id = ?1",
+            [ask.id],
+        )
+        .unwrap();
     verbs::answer(&w.l(), &who, ask.id, &p, None).unwrap();
     // The second answer to the same ask.
     assert_eq!(code(verbs::answer(&w.l(), &who, ask.id, &p, Some("k2"))), 2);
     // A report row is no ask.
     let rep = queue(&w.l(), "report", "worker+a", "pm+x", None);
-    w.conn.execute("UPDATE messages SET status = 'delivered' WHERE id = ?1", [rep.id]).unwrap();
+    w.conn
+        .execute(
+            "UPDATE messages SET status = 'delivered' WHERE id = ?1",
+            [rep.id],
+        )
+        .unwrap();
     assert_eq!(code(verbs::answer(&w.l(), &who, rep.id, &p, None)), 2);
 }
 
@@ -387,7 +448,10 @@ fn f29_one_no_holder_alarm_for_three_held_rows_and_a_new_one_for_a_new_vacancy()
     }
     let d = deliver::deliver(&w.l()).unwrap();
     assert_eq!(d.alarms.len(), 1, "{:?}", d.alarms);
-    assert!(deliver::deliver(&w.l()).unwrap().alarms.is_empty(), "no repeat in one vacancy");
+    assert!(
+        deliver::deliver(&w.l()).unwrap().alarms.is_empty(),
+        "no repeat in one vacancy"
+    );
     // A holder arrives and takes the rows; the next vacancy alarms again.
     w.bind("pm+x", None, None);
     assert_eq!(deliver::deliver(&w.l()).unwrap().delivered.len(), 3);
@@ -406,10 +470,22 @@ fn f31_an_unacked_row_of_a_retired_holder_reaches_the_new_holder_once() {
     let b = w.bind("pm+x", None, None);
     let d = deliver::deliver(&w.l()).unwrap();
     assert_eq!(d.delivered.len(), 1, "{d:?}");
-    let to_b = |id: &str| w.run.sends.lock().unwrap().iter().filter(|s| s.0 == id).count();
+    let to_b = |id: &str| {
+        w.run
+            .sends
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|s| s.0 == id)
+            .count()
+    };
     assert_eq!(to_b(b.holder_session_id.as_deref().unwrap()), 1);
     assert_eq!(to_b(a.holder_session_id.as_deref().unwrap()), 1);
-    assert_eq!(deliver::deliver(&w.l()).unwrap().delivered.len(), 0, "not again");
+    assert_eq!(
+        deliver::deliver(&w.l()).unwrap().delivered.len(),
+        0,
+        "not again"
+    );
 }
 
 // ---------------------------------------------------------------- F-30
@@ -421,17 +497,39 @@ fn f30_set_with_a_scope_binds_that_scope_and_msg6_separates_the_trees() {
     let sid = run.spawn(&[]).unwrap();
     rolekit::wiring::bind_on_set_scoped(home.path(), "am+client-a", &sid, "client-a").unwrap();
     let conn = open(home.path()).unwrap();
-    assert_eq!(leases::active(&conn, "am+client-a").unwrap().unwrap().scope, "client-a");
+    assert_eq!(
+        leases::active(&conn, "am+client-a").unwrap().unwrap().scope,
+        "client-a"
+    );
     let (roster, ev) = (TestRoster::standard(), MemEvents::default());
-    let l = Ledger { conn: &conn, now: T0, roster: &roster, door: &TestDoor, admission: &AllowAll, events: &ev, runner: &run };
-    let m = verbs::send(&l, &Caller::Operator, "am+client-a", &{
-        let p = home.path().join("p.txt");
-        std::fs::write(&p, "x").unwrap();
-        p.to_string_lossy().into_owned()
-    }, Some("client-b"), None)
+    let l = Ledger {
+        conn: &conn,
+        now: T0,
+        roster: &roster,
+        door: &TestDoor,
+        admission: &AllowAll,
+        events: &ev,
+        runner: &run,
+    };
+    let m = verbs::send(
+        &l,
+        &Caller::Operator,
+        "am+client-a",
+        &{
+            let p = home.path().join("p.txt");
+            std::fs::write(&p, "x").unwrap();
+            p.to_string_lossy().into_owned()
+        },
+        Some("client-b"),
+        None,
+    )
     .unwrap();
     let d = deliver::deliver(&l).unwrap();
-    assert!(d.delivered.is_empty() && d.refused.iter().any(|r| r.contains("MSG-6")), "{d:?} row {}", m.id);
+    assert!(
+        d.delivered.is_empty() && d.refused.iter().any(|r| r.contains("MSG-6")),
+        "{d:?} row {}",
+        m.id
+    );
 }
 
 // ---------------------------------------------------------------- F-32
@@ -458,20 +556,38 @@ fn f32_a_fault_between_the_answer_row_and_the_approval_leaves_no_answer_row() {
     .unwrap();
     let sha = {
         use sha2::{Digest, Sha256};
-        Sha256::digest(b"x").iter().map(|b| format!("{b:02x}")).collect::<String>()
+        Sha256::digest(b"x")
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>()
     };
     w.conn
-        .execute("INSERT INTO door_asks (ask_id, rule, topic, payload_sha256) VALUES (?1,'r',NULL,?2)", rusqlite::params![ask.id, sha])
+        .execute(
+            "INSERT INTO door_asks (ask_id, rule, topic, payload_sha256) VALUES (?1,'r',NULL,?2)",
+            rusqlite::params![ask.id, sha],
+        )
         .unwrap();
     w.conn
         .execute_batch("CREATE TRIGGER boom BEFORE INSERT ON approvals BEGIN SELECT RAISE(ABORT,'fault'); END;")
         .unwrap();
     let of = w.dir.path().join("origin.json");
     std::fs::write(&of, origin("owner")).unwrap();
-    let r = rolekit::origin::approval_record(&w.l(), &Caller::Operator, &format!("ASK-{}", ask.id), of.to_str().unwrap());
+    let r = rolekit::origin::approval_record(
+        &w.l(),
+        &Caller::Operator,
+        &format!("ASK-{}", ask.id),
+        of.to_str().unwrap(),
+    );
     assert!(r.is_err());
-    assert_eq!(w.n("SELECT COUNT(*) FROM messages WHERE kind = 'answer'"), 0, "no answer row without an approval");
-    assert_eq!(w.n("SELECT COUNT(*) FROM message_records WHERE record = 'outcome'"), 0);
+    assert_eq!(
+        w.n("SELECT COUNT(*) FROM messages WHERE kind = 'answer'"),
+        0,
+        "no answer row without an approval"
+    );
+    assert_eq!(
+        w.n("SELECT COUNT(*) FROM message_records WHERE record = 'outcome'"),
+        0
+    );
 }
 
 // ---------------------------------------------------------------- F-33
@@ -480,14 +596,28 @@ fn f32_a_fault_between_the_answer_row_and_the_approval_leaves_no_answer_row() {
 fn f33_bind_is_refused_while_the_lease_is_rotating() {
     let w = W::new();
     w.bind("pm+x", None, None);
-    w.conn.execute("UPDATE leases SET state = 'rotating' WHERE role_key = 'pm+x'", []).unwrap();
+    w.conn
+        .execute(
+            "UPDATE leases SET state = 'rotating' WHERE role_key = 'pm+x'",
+            [],
+        )
+        .unwrap();
     let r = leases::bind(
         &w.conn,
-        &Bind { role_key: "pm+x", session_id: "s2", spawned_by_role: None, reply_to_role: None, scope: S },
+        &Bind {
+            role_key: "pm+x",
+            session_id: "s2",
+            spawned_by_role: None,
+            reply_to_role: None,
+            scope: S,
+        },
         AT,
     );
     assert_eq!(code(r), 2);
-    assert_eq!(w.n("SELECT COUNT(*) FROM leases WHERE role_key = 'pm+x'"), 1);
+    assert_eq!(
+        w.n("SELECT COUNT(*) FROM leases WHERE role_key = 'pm+x'"),
+        1
+    );
 }
 
 // ---------------------------------------------------------------- F-35
@@ -519,15 +649,34 @@ fn f36_a_relative_payload_is_stored_as_an_absolute_path_under_the_home() {
             .unwrap()
     };
     assert_eq!(run(&["init", "--sandbox"]).status.code(), Some(0));
-    let o = run(&["send", "--to-role", "task-worker+a", "--payload", "note.txt"]);
-    assert_eq!(o.status.code(), Some(0), "{}", String::from_utf8_lossy(&o.stderr));
+    let o = run(&[
+        "send",
+        "--to-role",
+        "task-worker+a",
+        "--payload",
+        "note.txt",
+    ]);
+    assert_eq!(
+        o.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&o.stderr)
+    );
     let conn = Connection::open(home.path().join("rolekit.db")).unwrap();
     let p: String = conn
-        .query_row("SELECT payload_path FROM messages ORDER BY id DESC LIMIT 1", [], |r| r.get(0))
+        .query_row(
+            "SELECT payload_path FROM messages ORDER BY id DESC LIMIT 1",
+            [],
+            |r| r.get(0),
+        )
         .unwrap();
     assert!(std::path::Path::new(&p).is_absolute(), "{p}");
     let want = home.path().join("payloads");
-    assert!(std::path::Path::new(&p).starts_with(&want), "{p} not under {}", want.display());
+    assert!(
+        std::path::Path::new(&p).starts_with(&want),
+        "{p} not under {}",
+        want.display()
+    );
     // The copy no longer follows the original file.
     std::fs::write(cwd.path().join("note.txt"), "changed").unwrap();
     assert_eq!(std::fs::read_to_string(&p).unwrap(), "hello");
@@ -564,7 +713,12 @@ fn f04a_report_and_answer_write_one_events_row_each() {
     verbs::report(&w.l(), &Caller::Session(wk), "DONE", Some(&p), None).unwrap();
     assert_eq!(n() - n0, 1, "report");
     let ask = queue(&w.l(), "ask", "worker+a", "pm+x", None);
-    w.conn.execute("UPDATE messages SET status = 'delivered' WHERE id = ?1", [ask.id]).unwrap();
+    w.conn
+        .execute(
+            "UPDATE messages SET status = 'delivered' WHERE id = ?1",
+            [ask.id],
+        )
+        .unwrap();
     let n1 = n();
     verbs::answer(&w.l(), &Caller::Session(pm), ask.id, &p, None).unwrap();
     assert_eq!(n() - n1, 1, "answer");

@@ -410,8 +410,11 @@ pub fn route_stale_waits(l: &Ledger) -> Res<Vec<String>> {
                         ..NewMsg::default()
                     },
                 )?;
-                l.events
-                    .record("alarm_raised", &scope, &format!("wait-unanswered ASK-{id} no-parent"));
+                l.events.record(
+                    "alarm_raised",
+                    &scope,
+                    &format!("wait-unanswered ASK-{id} no-parent"),
+                );
                 lines.push(format!("ALARM wait-unanswered ASK-{id} no parent for {to}"));
             }
             continue;

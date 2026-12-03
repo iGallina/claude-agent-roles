@@ -248,9 +248,14 @@ fn vrb_1_session_verbs_take_no_receiver() {
         .sql("SELECT * FROM messages WHERE kind = 'report'")
         .remove(0);
     assert_eq!(rep["to_role"], "pm+x");
+    // F-28: the answer goes to a delivered ask, not to the report row.
+    let o = s.options("q.json", &[("deploy", "deploy", None)], 0);
+    s.ok_as(&w, &["ask", "--options", &o]);
+    s.ok(&["deliver"]);
+    let ask = s.sql("SELECT * FROM messages WHERE kind = 'ask'").remove(0);
     s.ok_as(
         &pm,
-        &["answer", "--id", &rep["id"].to_string(), "--payload", &p],
+        &["answer", "--id", &ask["id"].to_string(), "--payload", &p],
     );
     let ans = s
         .sql("SELECT * FROM messages WHERE kind = 'answer'")
@@ -332,7 +337,11 @@ fn msg_2_vrb_5_idempotent_enqueue_and_delivery() {
         first.out, again.out,
         "the second enqueue returns the first row"
     );
-    assert_eq!(s.count("messages", "idempotency_key = 'idem-1'"), 1);
+    // F-22: a session key lives in its own namespace: session:<role>:<key>.
+    assert_eq!(
+        s.count("messages", "idempotency_key = 'session:worker+a:idem-1'"),
+        1
+    );
     for _ in 0..3 {
         s.ok(&["deliver"]);
     }
@@ -496,7 +505,11 @@ fn sto_4_no_payload_text_in_rows() {
     s.ok_as(&w, &["report", "--status", "DONE", "--payload", &p]);
     s.ok(&["deliver"]);
     let a = s.file("a.md", marker);
-    let id = s.sql("SELECT id FROM messages WHERE kind = 'report'")[0]["id"].to_string();
+    // F-28: an answer closes a delivered ask, never a report row.
+    let o = s.options("q.json", &[("deploy", "deploy", None)], 0);
+    s.ok_as(&w, &["ask", "--options", &o]);
+    s.ok(&["deliver"]);
+    let id = s.sql("SELECT id FROM messages WHERE kind = 'ask'")[0]["id"].to_string();
     s.ok_as(&pm, &["answer", "--id", &id, "--payload", &a]);
     for (t, c, v) in all_cells(&s) {
         assert!(

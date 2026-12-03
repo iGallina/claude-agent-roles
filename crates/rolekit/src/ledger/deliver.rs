@@ -178,6 +178,8 @@ pub fn deliver(l: &Ledger) -> Res<Delivery> {
 
 fn get_status(l: &Ledger, id: i64) -> Res<String> {
     l.conn
-        .query_row("SELECT status FROM messages WHERE id = ?1", [id], |r| r.get(0))
+        .query_row("SELECT status FROM messages WHERE id = ?1", [id], |r| {
+            r.get(0)
+        })
         .map_err(db)
 }
