@@ -1,0 +1,506 @@
+//! Command dispatch: resolve, set, retire, list, whoami, sweep. The guard runs first, except for
+//! `--help` and `--version`.
+use crate::clock;
+use crate::error::{DRIFT, Fail, MANY, NONE, OK, ROSTER, Res, USAGE, fail};
+use crate::guard;
+use crate::key::{self, Key};
+use crate::runner::{self, Agent, Runner};
+use crate::state::{Entry, Kind, Roster, State};
+use crate::store::Store;
+use serde_json::json;
+use std::path::PathBuf;
+
+const USAGE_TEXT: &str = "usage: rolekit <command>
+  resolve <key>                        print the id of the live holder
+  set <key> <id> --name N --desc D     record a holder (refuses a live holder)
+  retire <key|id>                      free the key (label first, then state)
+  list [--all] [--json]                entries with live status
+  whoami                               the caller's key (from ROLEKIT_SESSION)
+  sweep                                drop archived or gone ephemeral entries
+key: <role> | <role>+<area> | <role>/<task name> (ephemeral roles)
+env: ROLEKIT_HOME (required), ROLEKIT_NOW (RFC 3339 clock), ROLEKIT_RUNNER (fake)";
+
+pub fn main(args: Vec<String>) -> i32 {
+    match run(&args) {
+        Ok(code) => code,
+        Err(Fail { code, msg }) => {
+            eprintln!("rolekit: {msg}");
+            code
+        }
+    }
+}
+
+fn run(args: &[String]) -> Res<i32> {
+    let Some((cmd, rest)) = args.split_first() else {
+        // No command: the usage text, then the guard decides nothing: nothing was asked.
+        println!("{USAGE_TEXT}");
+        return fail(USAGE, "no command");
+    };
+    match cmd.as_str() {
+        "-h" | "--help" | "help" => {
+            println!("{USAGE_TEXT}");
+            return Ok(OK);
+        }
+        "-V" | "--version" | "version" => {
+            println!("rolekit {}", env!("CARGO_PKG_VERSION"));
+            return Ok(OK);
+        }
+        _ => {}
+    }
+    let home = guard::check()?;
+    // The whole command line is checked before the roster or the store is read.
+    let a = parse_cmd(cmd, rest)?;
+    let roster = Roster::load(&home)?;
+    let runner = runner::from_env(&home)?;
+    let ctx = Ctx {
+        home,
+        runner: runner.as_ref(),
+    };
+    match cmd.as_str() {
+        "resolve" => resolve(&ctx, &roster, a),
+        "set" => set(&ctx, &roster, a),
+        "retire" => retire(&ctx, &roster, a),
+        "list" => list(&ctx, &roster, a),
+        "whoami" => whoami(&ctx),
+        "sweep" => sweep(&ctx),
+        _ => unreachable!("parse_cmd refuses unknown commands"),
+    }
+    .map(|()| OK)
+}
+
+struct Ctx<'a> {
+    home: PathBuf,
+    runner: &'a dyn Runner,
+}
+
+/// Flags and positionals per command. Exit 64 for anything else.
+fn parse_cmd(cmd: &str, rest: &[String]) -> Res<Args> {
+    let (value_flags, bool_flags, npos): (&[&str], &[&str], usize) = match cmd {
+        "resolve" | "retire" => (&[], &[], 1),
+        "set" => (&["--name", "--desc"], &[], 2),
+        "list" => (&[], &["--all", "--json"], 0),
+        "whoami" | "sweep" => (&[], &[], 0),
+        other => return fail(USAGE, format!("unknown command {other:?}\n{USAGE_TEXT}")),
+    };
+    let a = parse_args(rest, value_flags, bool_flags)?;
+    if a.pos.len() != npos {
+        return fail(
+            USAGE,
+            format!(
+                "rolekit {cmd}: expected {npos} argument(s), got {}\n{USAGE_TEXT}",
+                a.pos.len()
+            ),
+        );
+    }
+    if cmd == "set" {
+        if a.name.is_none() || a.desc.is_none() {
+            return fail(USAGE, "rolekit set needs --name and --desc");
+        }
+        if !key::is_agent_id(&a.pos[1]) {
+            return fail(
+                USAGE,
+                format!(
+                    "rolekit set needs the full session id (8-4-4-4-12 hex), got {:?}",
+                    a.pos[1]
+                ),
+            );
+        }
+    }
+    Ok(a)
+}
+
+struct Args {
+    pos: Vec<String>,
+    name: Option<String>,
+    desc: Option<String>,
+    all: bool,
+    json: bool,
+}
+
+fn parse_args(rest: &[String], value_flags: &[&str], bool_flags: &[&str]) -> Res<Args> {
+    let mut a = Args {
+        pos: vec![],
+        name: None,
+        desc: None,
+        all: false,
+        json: false,
+    };
+    let mut it = rest.iter();
+    while let Some(x) = it.next() {
+        match x.as_str() {
+            f @ ("--name" | "--desc") if value_flags.contains(&f) => {
+                let Some(v) = it.next() else {
+                    return fail(USAGE, format!("{f} needs a value"));
+                };
+                if f == "--name" {
+                    a.name = Some(v.clone())
+                } else {
+                    a.desc = Some(v.clone())
+                }
+            }
+            "--all" if bool_flags.contains(&"--all") => a.all = true,
+            "--json" if bool_flags.contains(&"--json") => a.json = true,
+            f if f.starts_with("--") => return fail(USAGE, format!("unknown flag {f}")),
+            _ => a.pos.push(x.clone()),
+        }
+    }
+    Ok(a)
+}
+
+/// Parses the key and checks it against the roster: the role exists and the key shape fits its
+/// kind (ephemeral roles need `/<task name>`, perennial roles refuse it).
+fn checked_key(roster: &Roster, s: &str) -> Res<(Key, Kind)> {
+    let key = key::parse(s).or_else(|e| fail(ROSTER, e))?;
+    let Some(role) = roster.roles.get(&key.role) else {
+        return fail(ROSTER, format!("role {:?} is not in the roster", key.role));
+    };
+    if role.area_required && key.area.is_none() {
+        return fail(
+            ROSTER,
+            format!("{} needs an area: use {}+<area>", key.role, key.role),
+        );
+    }
+    if !role.area_required && key.area.is_some() {
+        return fail(
+            ROSTER,
+            format!("{} takes no area: use {}", key.role, key.role),
+        );
+    }
+    match (role.kind, &key.task) {
+        (Kind::Ephemeral, None) => fail(
+            ROSTER,
+            format!("{} is ephemeral: use {}/<task name>", key.role, key.role),
+        ),
+        (Kind::Perennial, Some(_)) => fail(
+            ROSTER,
+            format!("{} is perennial: no /<task name>", key.role),
+        ),
+        (kind, _) => Ok((key, kind)),
+    }
+}
+
+/// Ephemeral entries whose session is archived or gone move to history. `strict` turns a runner
+/// error into a failure; otherwise the entry stays and the next run retries.
+fn sweep_ephemeral(runner: &dyn Runner, st: &mut State, strict: bool) -> Res<usize> {
+    let keys: Vec<String> = st
+        .entries
+        .iter()
+        .filter(|(_, e)| e.kind == Kind::Ephemeral)
+        .map(|(k, _)| k.clone())
+        .collect();
+    let at = clock::now()?;
+    let mut n = 0;
+    for k in keys {
+        match runner.inspect(&st.entries[&k].id) {
+            Ok(Agent::Archived | Agent::NotFound) => {
+                st.retire(&k, &at);
+                n += 1;
+            }
+            Ok(Agent::Live) => {}
+            Err(e) if strict => return Err(e),
+            Err(_) => break,
+        }
+    }
+    Ok(n)
+}
+
+fn locked_state(ctx: &Ctx) -> Res<(Store, State)> {
+    let store = Store::locked(&ctx.home)?;
+    let mut st = store.load()?;
+    if sweep_ephemeral(ctx.runner, &mut st, false)? > 0 {
+        store.save(&st)?;
+    }
+    Ok((store, st))
+}
+
+/// What the match on (holders, entry) decided: an id to print, or a drift from the match.
+enum Decision {
+    Id(String),
+    Drift(Fail),
+}
+
+fn decide(runner: &dyn Runner, key: &Key, st: &State) -> Res<Decision> {
+    let holders = runner.list(&key.labels())?;
+    let entry = st.entries.get(&key.to_string());
+    let drift = |m: String| {
+        Ok(Decision::Drift(Fail {
+            code: DRIFT,
+            msg: m,
+        }))
+    };
+    match (holders.as_slice(), entry) {
+        ([], None) => fail(NONE, format!("no live holder: {key}")),
+        ([], Some(e)) => match runner.inspect(&e.id)? {
+            Agent::Live => drift(format!(
+                "drift: state says {} holds {key}, but no live session carries its label (a retire stopped half way?). repair: rolekit retire {key}",
+                e.id
+            )),
+            Agent::Archived | Agent::NotFound => fail(
+                NONE,
+                format!(
+                    "no live holder: {key} (holder {} is archived or gone)",
+                    e.id
+                ),
+            ),
+        },
+        ([_, _, ..], _) => fail(
+            MANY,
+            format!("two live holders for {key}: {}", holders.join(", ")),
+        ),
+        ([id], Some(e)) if e.id == *id => match runner.inspect(id)? {
+            Agent::Live => Ok(Decision::Id(id.clone())),
+            other => drift(format!(
+                "drift: label holder {id} for {key} is {other:?}. repair: rolekit retire {key}"
+            )),
+        },
+        ([id], Some(e)) => drift(format!(
+            "drift: state says {} holds {key}, but the label is on {id}. repair: rolekit retire {key}, then rolekit set {key} <id> --name N --desc D",
+            e.id
+        )),
+        ([id], None) => drift(format!(
+            "drift: {id} carries the label for {key} but the state has no entry. repair: rolekit retire {key}, then rolekit set {key} {id} --name N --desc D"
+        )),
+    }
+}
+
+fn resolve(ctx: &Ctx, roster: &Roster, a: Args) -> Res<()> {
+    let (key, _) = checked_key(roster, &a.pos[0])?;
+    // A read: no exclusive lock unless a sweep is due.
+    let st = Store::shared(&ctx.home)?.load()?;
+    let (_store, st) = if st.entries.values().any(|e| e.kind == Kind::Ephemeral) {
+        let (store, st) = locked_state(ctx)?;
+        (Some(store), st)
+    } else {
+        (None, st)
+    };
+    let locked = _store.is_some();
+    let d = match decide(ctx.runner, &key, &st)? {
+        // A drift may be a set or retire in flight: decide once more under the lock, which waits
+        // for that writer. When the first pass already held the lock, it saw a settled state.
+        Decision::Drift(first) if !locked => {
+            let (_store, st) = locked_state(ctx)?;
+            match decide(ctx.runner, &key, &st) {
+                Ok(d) => d,
+                Err(e) if e.code == DRIFT => Decision::Drift(first),
+                Err(e) => return Err(e),
+            }
+        }
+        d => d,
+    };
+    match d {
+        Decision::Id(id) => {
+            println!("{id}");
+            Ok(())
+        }
+        Decision::Drift(f) => Err(f),
+    }
+}
+
+fn set(ctx: &Ctx, roster: &Roster, a: Args) -> Res<()> {
+    let (raw, id) = (&a.pos[0], &a.pos[1]);
+    let (Some(name), Some(desc)) = (a.name.clone(), a.desc.clone()) else {
+        unreachable!("parse_cmd checked")
+    };
+    let (key, kind) = checked_key(roster, raw)?;
+    let skey = key.to_string();
+    let (store, mut st) = locked_state(ctx)?;
+
+    if let Some(other) = st.key_of(id)
+        && other != skey
+    {
+        return fail(
+            MANY,
+            format!(
+                "session {id} already holds {other}. rolekit retire {other} first (one session, one key)"
+            ),
+        );
+    }
+    let holders = ctx.runner.list(&key.labels())?;
+    if !holders.is_empty() {
+        return fail(
+            MANY,
+            format!(
+                "{skey} has a live holder: {}. rolekit retire {skey} first",
+                holders.join(", ")
+            ),
+        );
+    }
+    if let Some(e) = st.entries.get(&skey) {
+        match ctx.runner.inspect(&e.id)? {
+            Agent::Live => {
+                return fail(
+                    MANY,
+                    format!(
+                        "{skey} has a live holder in the state: {}. rolekit retire {skey} first",
+                        e.id
+                    ),
+                );
+            }
+            Agent::Archived | Agent::NotFound => {
+                st.retire(&skey, &clock::now()?);
+            }
+        }
+    }
+    match ctx.runner.inspect(id)? {
+        Agent::Live => {}
+        other => {
+            return fail(
+                DRIFT,
+                format!("session {id} is {other:?}: cannot hold {skey}"),
+            );
+        }
+    }
+
+    let before = store.load()?;
+    st.entries.insert(
+        skey.clone(),
+        Entry {
+            id: id.clone(),
+            name,
+            desc,
+            set_at: clock::now()?,
+            kind,
+        },
+    );
+    store.save(&st)?; // entry first, label second
+    if let Err(e) = ctx.runner.labels(id, &key.labels()) {
+        // Roll back to the state on disk before this command. A failed rollback is reported, too.
+        let rb = store.save(&before);
+        let extra = rb
+            .err()
+            .map(|r| format!("; rollback also failed: {r}"))
+            .unwrap_or_default();
+        return fail(e.code, format!("{}{extra}", e.msg));
+    }
+    Ok(())
+}
+
+fn retire(ctx: &Ctx, roster: &Roster, a: Args) -> Res<()> {
+    let arg = a.pos[0].clone();
+    let store = Store::locked(&ctx.home)?;
+    let mut st = store.load()?;
+    let skey = if key::is_agent_id(&arg) {
+        match st.key_of(&arg) {
+            Some(k) => k.to_string(),
+            None => return fail(NONE, format!("no entry holds session {arg}")),
+        }
+    } else {
+        // A role in the roster must pass the shape check: `retire project-manager` would
+        // otherwise match every area. A role missing from the roster may still be retired.
+        let parsed = key::parse(&arg).or_else(|e| fail(ROSTER, e))?;
+        if roster.roles.contains_key(&parsed.role) {
+            checked_key(roster, &arg)?;
+        }
+        parsed.to_string()
+    };
+    let key = key::parse(&skey).expect("stored keys parse");
+
+    // Every live session that carries the key's label, plus the entry's session if it is still live.
+    let mut targets = ctx.runner.list(&key.labels())?;
+    let entry_id = st.entries.get(&skey).map(|e| e.id.clone());
+    if let Some(id) = &entry_id
+        && !targets.contains(id)
+        && ctx.runner.inspect(id)? == Agent::Live
+    {
+        targets.push(id.clone());
+    }
+    if targets.is_empty() && entry_id.is_none() {
+        return fail(NONE, format!("no holder for {skey}"));
+    }
+    let retired = [format!("role={}-retired", key.role)];
+    for id in &targets {
+        ctx.runner.labels(id, &retired)?; // label first
+    }
+    if st.retire(&skey, &clock::now()?) {
+        store.save(&st)?; // entry second
+    }
+    Ok(())
+}
+
+fn status_of(runner: &dyn Runner, id: &str, down: &mut bool) -> &'static str {
+    if *down {
+        return "error";
+    }
+    match runner.inspect(id) {
+        Ok(Agent::Live) => "live",
+        Ok(Agent::Archived) => "archived",
+        Ok(Agent::NotFound) => "gone",
+        Err(_) => {
+            *down = true;
+            "error"
+        }
+    }
+}
+
+fn list(ctx: &Ctx, roster: &Roster, a: Args) -> Res<()> {
+    let (_store, st) = locked_state(ctx)?;
+    let mut down = false;
+    let rows: Vec<_> = st
+        .entries
+        .iter()
+        .map(|(k, e)| {
+            let role = k.split(['+', '/']).next().unwrap_or(k);
+            (
+                k,
+                e,
+                status_of(ctx.runner, &e.id, &mut down),
+                roster.roles.contains_key(role),
+            )
+        })
+        .collect();
+    if a.json {
+        let entries: Vec<_> = rows
+            .iter()
+            .map(|(k, e, s, in_roster)| {
+                json!({"key": k, "id": e.id, "name": e.name, "desc": e.desc, "kind": e.kind,
+                       "set_at": e.set_at, "status": s, "in_roster": in_roster})
+            })
+            .collect();
+        let mut out = json!({ "entries": entries });
+        if a.all {
+            out["history"] = serde_json::to_value(&st.history).expect("history serializes");
+        }
+        println!("{}", serde_json::to_string_pretty(&out).expect("json"));
+        return Ok(());
+    }
+    for (k, e, s, in_roster) in &rows {
+        let flag = if *in_roster { "" } else { " not-in-roster" };
+        println!("{k:<36} {s}{flag:<15} {}  {}", e.id, e.name);
+    }
+    if a.all {
+        println!("history:");
+        for h in &st.history {
+            println!(
+                "  {:<36} {}  {}  retired {}",
+                h.key, h.entry.id, h.entry.name, h.retired_at
+            );
+        }
+    }
+    Ok(())
+}
+
+fn whoami(ctx: &Ctx) -> Res<()> {
+    let id = std::env::var("ROLEKIT_SESSION").unwrap_or_default();
+    if id.is_empty() {
+        return fail(NONE, "ROLEKIT_SESSION is not set");
+    }
+    let st = Store::shared(&ctx.home)?.load()?;
+    match st.entries.iter().find(|(_, e)| e.id == id) {
+        Some((k, e)) => {
+            println!("key: {k}\nname: {}\ndesc: {}", e.name, e.desc);
+            Ok(())
+        }
+        None => fail(NONE, format!("no entry holds session {id}")),
+    }
+}
+
+fn sweep(ctx: &Ctx) -> Res<()> {
+    let store = Store::locked(&ctx.home)?;
+    let mut st = store.load()?;
+    let n = sweep_ephemeral(ctx.runner, &mut st, true)?;
+    if n > 0 {
+        store.save(&st)?;
+    }
+    println!("swept {n}");
+    Ok(())
+}
