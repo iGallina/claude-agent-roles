@@ -10,6 +10,7 @@ pub mod paseo;
 use crate::error::{DRIFT, NONE, Res, fail};
 use crate::key;
 use crate::runner::Agent;
+use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::sync::Mutex;
 
@@ -98,7 +99,8 @@ impl Capabilities {
 }
 
 /// Input of `spawn`: role spec, provider, model, options, permission preset, labels, prompt path.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct SpawnSpec {
     pub role: String,
     pub provider: String,
@@ -155,6 +157,12 @@ pub trait Adapter {
     /// Start a session. The adapter sets `ROLEKIT_SESSION` to the new id in its environment.
     fn spawn(&self, spec: &SpawnSpec) -> Res<String>;
     fn send(&self, id: &str, text: &str) -> Res<()>;
+    /// Idempotent delivery keyed by `delivery_id` (`MSG-2`). A repeat with the same
+    /// `(id, delivery_id)` succeeds without delivering twice.
+    fn send_with_id(&self, id: &str, text: &str, delivery_id: &str) -> Res<()> {
+        let _ = delivery_id;
+        self.send(id, text)
+    }
     /// Live sessions with their labels.
     fn list(&self) -> Res<Vec<Listed>>;
     fn inspect(&self, id: &str) -> Res<Inspected>;
@@ -199,6 +207,7 @@ struct FakeRec {
     labels: Vec<String>,
     archived: bool,
     inbox: Vec<String>,
+    delivered_ids: Vec<String>,
 }
 
 impl FakeAdapter {
@@ -251,9 +260,19 @@ impl Adapter for FakeAdapter {
     }
 
     fn send(&self, id: &str, text: &str) -> Res<()> {
+        self.send_with_id(id, text, "")
+    }
+
+    fn send_with_id(&self, id: &str, text: &str, delivery_id: &str) -> Res<()> {
         let mut w = self.world.lock().unwrap();
         match w.agents.get_mut(id) {
             Some(r) if !r.archived => {
+                if !delivery_id.is_empty() && r.delivered_ids.iter().any(|d| d == delivery_id) {
+                    return Ok(());
+                }
+                if !delivery_id.is_empty() {
+                    r.delivered_ids.push(delivery_id.to_string());
+                }
                 r.inbox.push(text.to_string());
                 Ok(())
             }

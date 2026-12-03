@@ -1,6 +1,7 @@
 //! The runner interface: six calls between `rolekit` and a harness. Only the `fake` adapter ships here.
 //! The fake keeps its agents in memory; with a path it also persists them, so separate CLI runs
 //! share one world.
+pub use crate::adapters::{Capabilities, Inspected, Obs, SpawnSpec};
 use crate::error::{DRIFT, Res, fail};
 use crate::store::write_atomic;
 use serde::{Deserialize, Serialize};
@@ -21,24 +22,54 @@ pub enum Agent {
 pub trait Runner {
     /// Start a session with these labels. Returns its id.
     fn spawn(&self, labels: &[String]) -> Res<String>;
+    /// Start a session from a full spawn spec: role, provider, model, options, permission preset,
+    /// labels, and prompt path (SPEC Section 13 call 1; F-63).
+    fn spawn_spec(&self, spec: &SpawnSpec) -> Res<String> {
+        self.spawn(&spec.labels)
+    }
     /// Deliver text to a live session.
     fn send(&self, id: &str, text: &str) -> Res<()>;
+    /// Deliver text with a caller-supplied `delivery_id` (MSG-2; F-27). A repeat with the same
+    /// `(id, delivery_id)` succeeds without delivering twice.
+    fn send_with_id(&self, id: &str, text: &str, delivery_id: &str) -> Res<()> {
+        let _ = delivery_id;
+        self.send(id, text)
+    }
     /// Ids of the live sessions that carry every one of `labels`.
     fn list(&self, labels: &[String]) -> Res<Vec<String>>;
     /// Archive a session. Archiving an archived session is not an error.
     fn archive(&self, id: &str) -> Res<()>;
     /// State of one session.
     fn inspect(&self, id: &str) -> Res<Agent>;
+    /// Detailed session state: context size, turn health, open prompt age, labels (SPEC Section 13 call 4).
+    fn inspect_detail(&self, id: &str) -> Res<Inspected> {
+        let state = self.inspect(id)?;
+        Ok(Inspected {
+            state,
+            context_size: 0,
+            turn_healthy: state == Agent::Live,
+            open_prompt_age_secs: None,
+            labels: vec![],
+        })
+    }
     /// Add labels to a live session. A label with an existing `name=` prefix replaces it.
     fn labels(&self, id: &str, labels: &[String]) -> Res<()>;
     /// Call 6 (SPEC Section 13): events after `cursor`, and the next cursor. An adapter with no
     /// event source returns none and keeps the cursor.
-    fn observe(&self, cursor: u64) -> Res<(Vec<crate::adapters::Obs>, u64)> {
+    fn observe(&self, cursor: u64) -> Res<(Vec<Obs>, u64)> {
         Ok((vec![], cursor))
+    }
+    /// Capability levels and pinned runner version for this runner (ADP-1, ADP-4).
+    fn capabilities(&self) -> Capabilities {
+        crate::adapters::Adapter::capabilities(&crate::adapters::FakeAdapter::new())
     }
 }
 
-#[derive(Debug, Default, Clone, Serialize, Deserialize)]
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 struct Rec {
     labels: Vec<String>,
     archived: bool,
@@ -47,6 +78,33 @@ struct Rec {
     /// Context the session has used; a test sets it in `fake-runner.json`.
     #[serde(default)]
     context_used: u64,
+    /// Delivery ids already accepted for this session (MSG-2).
+    #[serde(default)]
+    delivered_ids: Vec<String>,
+    /// Spawn specification recorded by `spawn_spec` (F-63).
+    #[serde(default)]
+    spec: Option<SpawnSpec>,
+    /// Whether the session can take a turn (LIF-8); defaults to true.
+    #[serde(default = "default_true")]
+    turn_healthy: bool,
+    /// Age in seconds of an open permission prompt, if any (PRE-2).
+    #[serde(default)]
+    open_prompt_age_secs: Option<u64>,
+}
+
+impl Default for Rec {
+    fn default() -> Self {
+        Rec {
+            labels: Vec::new(),
+            archived: false,
+            inbox: Vec::new(),
+            context_used: 0,
+            delivered_ids: Vec::new(),
+            spec: None,
+            turn_healthy: true,
+            open_prompt_age_secs: None,
+        }
+    }
 }
 
 /// One recorded event of the fake, for `observe`.
@@ -136,6 +194,27 @@ impl Fake {
             .map_or(0, |r| r.context_used)
     }
 
+    /// The `SpawnSpec` recorded when `id` was started via `spawn_spec`, if any.
+    pub fn spawn_spec_of(&self, id: &str) -> Option<SpawnSpec> {
+        self.world
+            .lock()
+            .unwrap()
+            .agents
+            .get(id)
+            .and_then(|r| r.spec.clone())
+    }
+
+    /// Delivery ids accepted by `send_with_id` for `id`, oldest first.
+    pub fn delivered_ids(&self, id: &str) -> Vec<String> {
+        self.world
+            .lock()
+            .unwrap()
+            .agents
+            .get(id)
+            .map(|r| r.delivered_ids.clone())
+            .unwrap_or_default()
+    }
+
     /// Record an event that `observe` will serve: `turn_failure`, `manual_archive` or `exit_no_report`.
     pub fn push_event(&self, kind: &str, session: &str) -> Res<()> {
         let mut w = self.world.lock().unwrap();
@@ -182,15 +261,45 @@ impl Runner for Fake {
         Ok(id)
     }
 
-    fn send(&self, id: &str, text: &str) -> Res<()> {
+    fn spawn_spec(&self, spec: &SpawnSpec) -> Res<String> {
         let mut w = self.world.lock().unwrap();
+        w.next += 1;
         w.wakes += 1;
+        let id = fake_id(w.next);
+        w.agents.insert(
+            id.clone(),
+            Rec {
+                labels: spec.labels.clone(),
+                spec: Some(spec.clone()),
+                ..Rec::default()
+            },
+        );
+        self.save(&w)?;
+        Ok(id)
+    }
+
+    fn send(&self, id: &str, text: &str) -> Res<()> {
+        self.send_with_id(id, text, "")
+    }
+
+    fn send_with_id(&self, id: &str, text: &str, delivery_id: &str) -> Res<()> {
+        let mut w = self.world.lock().unwrap();
         let rec = Fake::live(&mut w, id)?;
-        // A repeated text is one delivery: the ledger text names the row id (MSG-2).
-        if text.starts_with("rolekit row ") && rec.inbox.iter().any(|t| t == text) {
+        if !delivery_id.is_empty() && rec.delivered_ids.iter().any(|d| d == delivery_id) {
             return Ok(());
         }
+        // A repeated text is one delivery: the ledger text names the row id (MSG-2).
+        if delivery_id.is_empty()
+            && text.starts_with("rolekit row ")
+            && rec.inbox.iter().any(|t| t == text)
+        {
+            return Ok(());
+        }
+        if !delivery_id.is_empty() {
+            rec.delivered_ids.push(delivery_id.to_string());
+        }
         rec.inbox.push(text.to_string());
+        w.wakes += 1;
         self.save(&w)
     }
 
@@ -218,6 +327,30 @@ impl Runner for Fake {
             None => Agent::NotFound,
             Some(r) if r.archived => Agent::Archived,
             Some(_) => Agent::Live,
+        })
+    }
+
+    fn inspect_detail(&self, id: &str) -> Res<Inspected> {
+        let w = self.world.lock().unwrap();
+        Ok(match w.agents.get(id) {
+            None => Inspected {
+                state: Agent::NotFound,
+                context_size: 0,
+                turn_healthy: false,
+                open_prompt_age_secs: None,
+                labels: vec![],
+            },
+            Some(r) => Inspected {
+                state: if r.archived {
+                    Agent::Archived
+                } else {
+                    Agent::Live
+                },
+                context_size: r.context_used,
+                turn_healthy: !r.archived && r.turn_healthy,
+                open_prompt_age_secs: r.open_prompt_age_secs,
+                labels: r.labels.clone(),
+            },
         })
     }
 
