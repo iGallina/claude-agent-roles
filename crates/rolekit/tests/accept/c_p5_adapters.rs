@@ -71,8 +71,12 @@ fn adp_03_paseo_replay_no_daemon_and_zero_sends_to_retired() {
         "ADP-3: expected old permission prompt BLOCKED row:\n{out}"
     );
     assert!(
-        !out.contains("sent to retired"),
-        "ADP-3: must send nothing to a retired session:\n{out}"
+        out.contains("zero send calls to a retired session (0)"),
+        "ADP-3: must prove zero sends to retired sessions:\n{out}"
+    );
+    assert!(
+        out.contains("step 4: ok") && out.contains("uncertain"),
+        "OUT-3: drill adapter step 4 must prove uncertain on probe timeout:\n{out}"
     );
 }
 
@@ -116,21 +120,30 @@ fn adp_04_doctor_reports_capabilities_sha_ids_drift_and_desk() {
 fn adp_05_no_full_enforcement_claim_when_not_all_enforced() {
     // SPEC ADP-5 / plans/phase-5-desk-adapter.md: doctor::no_full_enforcement_claim.
     // CLI output must not claim full enforcement while any verb is `detected` or `open`.
-    let s = Sandbox::new();
+    // Use the `cli` adapter so non-enforced verbs are guaranteed present (F-09).
+    let mut s = Sandbox::new();
+    s.set_runner("cli");
     s.init_sandbox();
 
     let doc = s.run(&["doctor"]);
-    doc.assert_ok("ADP-5: rolekit doctor");
+    doc.assert_ok("ADP-5: rolekit doctor with cli runner");
 
-    let has_non_enforced = doc.out.contains("detected") || doc.out.contains("open");
-    if has_non_enforced {
-        let lower = doc.out.to_lowercase();
-        assert!(
-            !lower.contains("full enforcement") && !lower.contains("fully enforced"),
-            "ADP-5: must not claim full enforcement when a verb is detected/open:\n{}",
-            doc.out
-        );
-    }
+    assert!(
+        doc.out.contains("detected") || doc.out.contains("open"),
+        "ADP-5: cli adapter must declare non-enforced verbs:\n{}",
+        doc.out
+    );
+    let lower = doc.out.to_lowercase();
+    assert!(
+        !lower.contains("full enforcement") && !lower.contains("fully enforced"),
+        "ADP-5: must not claim full enforcement when a verb is detected/open:\n{}",
+        doc.out
+    );
+    assert!(
+        doc.out.contains("Not enforced:"),
+        "ADP-5: must list non-enforced verbs:\n{}",
+        doc.out
+    );
 }
 
 #[test]

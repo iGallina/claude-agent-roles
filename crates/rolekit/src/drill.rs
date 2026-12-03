@@ -22,10 +22,11 @@ pub fn require_sandbox(home: &Path) -> Res<()> {
         );
     }
     match std::env::var(RUNNER_VAR) {
-        Ok(v) if !v.is_empty() && v != "fake" => fail(
+        // Q2: a sandbox home plus an offline adapter: `fake` or the sandboxed `cli` adapter.
+        Ok(v) if !v.is_empty() && v != "fake" && v != "cli" => fail(
             REFUSED,
             format!(
-                "refused GEN-2: a drill runs with the fake adapter only, {RUNNER_VAR}={v:?}. Valid: unset {RUNNER_VAR}"
+                "refused GEN-2: a drill runs with an offline adapter (fake or cli) only, {RUNNER_VAR}={v:?}. Valid: unset {RUNNER_VAR}"
             ),
         ),
         _ => Ok(()),

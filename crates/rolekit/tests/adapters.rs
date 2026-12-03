@@ -25,6 +25,7 @@ fn has_id(s: &str) -> bool {
 #[test]
 fn drill_adapter_fixture_paseo_passes_steps_1_to_3() {
     let (h, u) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    assert_eq!(run(h.path(), u.path(), &["init", "--sandbox"]).0, 0);
     let (code, out, err) = run(
         h.path(),
         u.path(),
@@ -40,6 +41,7 @@ fn drill_adapter_fixture_paseo_passes_steps_1_to_3() {
         "step 2: ok   conformance on fake",
         "step 2: ok   conformance on cli",
         "step 3: ok",
+        "step 4: ok",
     ] {
         assert!(out.contains(want), "missing {want:?} in\n{out}");
     }
@@ -94,6 +96,7 @@ fn status_prints_the_desk_counters() {
 #[test]
 fn drill_with_another_fixture_is_a_usage_error() {
     let (h, u) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    assert_eq!(run(h.path(), u.path(), &["init", "--sandbox"]).0, 0);
     assert_eq!(
         run(
             h.path(),

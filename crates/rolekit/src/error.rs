@@ -30,6 +30,16 @@ pub fn fail<T>(code: i32, msg: impl Into<String>) -> Result<T, Fail> {
     })
 }
 
+/// GEN-3: a refusal names the requirement id and one valid command. Exit code 2.
+pub fn refuse<T>(id: &str, valid_cmd: &str) -> Res<T> {
+    fail(NONE, format!("refused {id}. Valid: {valid_cmd}"))
+}
+
+/// `refuse` with the reason: `refused <id>: <why>. Valid: <valid_cmd>`.
+pub fn refuse_why<T>(id: &str, why: impl fmt::Display, valid_cmd: &str) -> Res<T> {
+    fail(NONE, format!("refused {id}: {why}. Valid: {valid_cmd}"))
+}
+
 impl fmt::Display for Fail {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(&self.msg)

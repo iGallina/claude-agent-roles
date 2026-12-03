@@ -3,32 +3,92 @@
 //! reads (`$ROLEKIT_INBOX`). `ROLEKIT_SESSION` is set in the child environment (`RUN-2`).
 use super::{Adapter, Capabilities, Inspected, Level, Listed, Obs, SpawnSpec, check_labels};
 use crate::error::{DRIFT, ERR, Res, fail};
-use crate::runner::{Agent, fake_id};
+use crate::runner::Agent;
 use crate::store::write_atomic;
+use fs2::FileExt;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
-use std::io::Write;
+use std::io::{Read, Write};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 /// The registry format that this adapter reads and writes. Bump it on a change of shape.
 pub const PINNED_RUNNER: &str = "cli-registry-1";
 const REGISTRY: &str = "cli-adapter.json";
+const LOCK_FILE: &str = "cli-adapter.lock";
 
-/// No hook sits between a child process and its tools, so every verb is `detected` at best, and
-/// `gate` is `open`.
+/// Generate a non-guessable UUIDv4-shaped session id (`RUN-2`, F-73).
+pub fn random_session_id() -> String {
+    let mut b = [0u8; 16];
+    let ok = std::fs::File::open("/dev/urandom")
+        .and_then(|mut f| f.read_exact(&mut b))
+        .is_ok();
+    if !ok {
+        static FALLBACK: AtomicU64 = AtomicU64::new(1);
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let seq = FALLBACK.fetch_add(1, Ordering::Relaxed) as u128;
+        let pid = std::process::id() as u128;
+        let mixed = nanos ^ (seq.wrapping_mul(0x9e3779b97f4a7c15)) ^ (pid << 64);
+        b = mixed.to_le_bytes();
+    }
+    b[6] = (b[6] & 0x0f) | 0x40;
+    b[8] = (b[8] & 0x3f) | 0x80;
+    format!(
+        "{:02x}{:02x}{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}",
+        b[0],
+        b[1],
+        b[2],
+        b[3],
+        b[4],
+        b[5],
+        b[6],
+        b[7],
+        b[8],
+        b[9],
+        b[10],
+        b[11],
+        b[12],
+        b[13],
+        b[14],
+        b[15]
+    )
+}
+
+/// Process start timestamp from `ps`, used to detect PID reuse before signalling (F-73).
+fn process_start_stamp(pid: u32) -> Option<String> {
+    if pid == 0 {
+        return None;
+    }
+    let out = Command::new("ps")
+        .args(["-o", "lstart=", "-p", &pid.to_string()])
+        .stderr(Stdio::null())
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    (!s.is_empty()).then_some(s)
+}
+
+/// Only `report` has an observation detector (`ExitNoReport`); all other verbs declare `open`
+/// (`ADP-1`, `ADP-5`, F-72).
 pub fn capabilities() -> Capabilities {
     Capabilities::new(
         "cli",
         PINNED_RUNNER,
         [
+            Level::Open,
+            Level::Open,
             Level::Detected,
-            Level::Detected,
-            Level::Detected,
-            Level::Detected,
-            Level::Detected,
+            Level::Open,
+            Level::Open,
             Level::Open,
         ],
     )
@@ -42,6 +102,12 @@ struct Rec {
     /// An archive that `rolekit` did not ask for was seen, or a failure was seen: reported once.
     #[serde(default)]
     reported: bool,
+    /// Process start timestamp captured at spawn, to guard against PID reuse (F-73).
+    #[serde(default)]
+    started_at: Option<String>,
+    /// Delivery ids already accepted for this session (MSG-2).
+    #[serde(default)]
+    delivered_ids: Vec<String>,
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -63,11 +129,22 @@ pub struct CliAdapter {
     dir: PathBuf,
     cmd: Vec<String>,
     children: Mutex<BTreeMap<String, Child>>,
+    reg_lock: Mutex<()>,
+    keep_children: bool,
 }
 
 impl CliAdapter {
     /// `dir` holds the registry and the inboxes. `cmd` is the command line of one session.
     pub fn new(dir: &Path, cmd: Vec<String>) -> Res<CliAdapter> {
+        Self::build(dir, cmd, false)
+    }
+
+    /// Like `new`, but leaves spawned child processes alive when the adapter drops (for CLI runs).
+    pub fn new_persistent(dir: &Path, cmd: Vec<String>) -> Res<CliAdapter> {
+        Self::build(dir, cmd, true)
+    }
+
+    fn build(dir: &Path, cmd: Vec<String>, keep_children: bool) -> Res<CliAdapter> {
         if cmd.is_empty() {
             return fail(ERR, "cli adapter needs a command");
         }
@@ -77,7 +154,26 @@ impl CliAdapter {
             dir: dir.to_path_buf(),
             cmd,
             children: Mutex::new(BTreeMap::new()),
+            reg_lock: Mutex::new(()),
+            keep_children,
         })
+    }
+
+    fn with_lock<T>(&self, f: impl FnOnce() -> Res<T>) -> Res<T> {
+        let _guard = self.reg_lock.lock().unwrap();
+        let lock_path = self.dir.join(LOCK_FILE);
+        let file = std::fs::OpenOptions::new()
+            .create(true)
+            .read(true)
+            .write(true)
+            .truncate(false)
+            .open(&lock_path)
+            .or_else(|e| fail(DRIFT, format!("{}: {e}", lock_path.display())))?;
+        file.lock_exclusive()
+            .or_else(|e| fail(DRIFT, format!("lock {}: {e}", lock_path.display())))?;
+        let res = f();
+        let _ = file.unlock();
+        res
     }
 
     fn load(&self) -> Res<Registry> {
@@ -103,18 +199,27 @@ impl CliAdapter {
     }
 
     /// Is the process of this record running? An owned child is checked with `try_wait`, so a
-    /// zombie counts as dead. Another process is checked with `kill -0`.
+    /// zombie counts as dead. Another process is checked with `kill -0` and its start timestamp.
     fn alive(&self, id: &str, rec: &Rec) -> bool {
         if let Some(c) = self.children.lock().unwrap().get_mut(id) {
             return matches!(c.try_wait(), Ok(None));
         }
-        rec.pid != 0
-            && Command::new("kill")
-                .arg("-0")
-                .arg(rec.pid.to_string())
-                .stderr(Stdio::null())
-                .status()
-                .is_ok_and(|s| s.success())
+        if rec.pid == 0 {
+            return false;
+        }
+        let running = Command::new("kill")
+            .arg("-0")
+            .arg(rec.pid.to_string())
+            .stderr(Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success());
+        if !running {
+            return false;
+        }
+        if let Some(expected) = &rec.started_at {
+            return process_start_stamp(rec.pid).as_deref() == Some(expected.as_str());
+        }
+        true
     }
 }
 
@@ -125,156 +230,232 @@ impl Adapter for CliAdapter {
 
     fn spawn(&self, spec: &SpawnSpec) -> Res<String> {
         check_labels(spec)?;
-        let mut reg = self.load()?;
-        reg.next += 1;
-        let id = fake_id(reg.next);
-        let inbox = self.inbox(&id);
-        std::fs::write(&inbox, b"")
-            .or_else(|e| fail(DRIFT, format!("{}: {e}", inbox.display())))?;
-        let child = Command::new(&self.cmd[0])
-            .args(&self.cmd[1..])
-            .env("ROLEKIT_SESSION", &id)
-            .env("ROLEKIT_INBOX", &inbox)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .process_group(0)
-            .spawn()
-            .or_else(|e| fail(ERR, format!("{}: {e}", self.cmd[0])))?;
-        let pid = child.id();
-        self.children.lock().unwrap().insert(id.clone(), child);
-        reg.agents.insert(
-            id.clone(),
-            Rec {
-                labels: spec.labels.clone(),
-                pid,
-                ..Rec::default()
-            },
-        );
-        self.save(&reg)?;
-        Ok(id)
+        self.with_lock(|| {
+            let mut reg = self.load()?;
+            let mut id = random_session_id();
+            while reg.agents.contains_key(&id) {
+                id = random_session_id();
+            }
+            let inbox = self.inbox(&id);
+            std::fs::write(&inbox, b"")
+                .or_else(|e| fail(DRIFT, format!("{}: {e}", inbox.display())))?;
+
+            let conformance_exit = spec
+                .options
+                .get("conformance_trigger")
+                .is_some_and(|v| v == "exit_no_report");
+            let mut command = if conformance_exit {
+                let probe = spec
+                    .options
+                    .get("conformance_probe")
+                    .cloned()
+                    .unwrap_or_default();
+                let mut c = Command::new("sh");
+                c.args([
+                    "-c",
+                    "if [ -n \"$1\" ]; then printf %s \"$ROLEKIT_SESSION\" > \"$1\"; fi",
+                    "--",
+                    &probe,
+                ]);
+                c
+            } else {
+                let mut c = Command::new(&self.cmd[0]);
+                c.args(&self.cmd[1..]);
+                c
+            };
+            let child = command
+                .env("ROLEKIT_SESSION", &id)
+                .env("ROLEKIT_INBOX", &inbox)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .process_group(0)
+                .spawn()
+                .or_else(|e| fail(ERR, format!("{}: {e}", self.cmd[0])))?;
+            let pid = child.id();
+            let started_at = process_start_stamp(pid);
+            self.children.lock().unwrap().insert(id.clone(), child);
+            reg.agents.insert(
+                id.clone(),
+                Rec {
+                    labels: spec.labels.clone(),
+                    pid,
+                    started_at,
+                    ..Rec::default()
+                },
+            );
+            self.save(&reg)?;
+            Ok(id)
+        })
     }
 
     fn send(&self, id: &str, text: &str) -> Res<()> {
-        let reg = self.load()?;
-        match reg.agents.get(id) {
-            Some(r) if !r.archived && self.alive(id, r) => {
-                let p = self.inbox(id);
-                let mut f = std::fs::OpenOptions::new()
-                    .append(true)
-                    .open(&p)
-                    .or_else(|e| fail(DRIFT, format!("{}: {e}", p.display())))?;
-                writeln!(f, "{}", text.replace('\n', "\\n"))
-                    .or_else(|e| fail(DRIFT, format!("{}: {e}", p.display())))
+        self.send_with_id(id, text, "")
+    }
+
+    fn send_with_id(&self, id: &str, text: &str, delivery_id: &str) -> Res<()> {
+        self.with_lock(|| {
+            let mut reg = self.load()?;
+            let Some(r) = reg.agents.get_mut(id) else {
+                return fail(DRIFT, format!("session {id} not found"));
+            };
+            if r.archived || !self.alive(id, r) {
+                return fail(DRIFT, format!("session {id} is not live"));
             }
-            Some(_) => fail(DRIFT, format!("session {id} is not live")),
-            None => fail(DRIFT, format!("session {id} not found")),
-        }
+            if !delivery_id.is_empty() && r.delivered_ids.iter().any(|d| d == delivery_id) {
+                return Ok(());
+            }
+            let p = self.inbox(id);
+            let mut f = std::fs::OpenOptions::new()
+                .append(true)
+                .open(&p)
+                .or_else(|e| fail(DRIFT, format!("{}: {e}", p.display())))?;
+            writeln!(f, "{}", text.replace('\n', "\\n"))
+                .or_else(|e| fail(DRIFT, format!("{}: {e}", p.display())))?;
+            if !delivery_id.is_empty() {
+                r.delivered_ids.push(delivery_id.to_string());
+                self.save(&reg)?;
+            }
+            Ok(())
+        })
     }
 
     fn list(&self) -> Res<Vec<Listed>> {
-        let reg = self.load()?;
-        Ok(reg
-            .agents
-            .iter()
-            .filter(|(id, r)| !r.archived && self.alive(id, r))
-            .map(|(id, r)| Listed {
-                id: id.clone(),
-                labels: r.labels.clone(),
-            })
-            .collect())
+        self.with_lock(|| {
+            let reg = self.load()?;
+            Ok(reg
+                .agents
+                .iter()
+                .filter(|(id, r)| !r.archived && self.alive(id, r))
+                .map(|(id, r)| Listed {
+                    id: id.clone(),
+                    labels: r.labels.clone(),
+                })
+                .collect())
+        })
     }
 
     fn inspect(&self, id: &str) -> Res<Inspected> {
-        let reg = self.load()?;
-        Ok(match reg.agents.get(id) {
-            None => Inspected {
-                state: Agent::NotFound,
-                context_size: 0,
-                turn_healthy: false,
-                open_prompt_age_secs: None,
-                labels: vec![],
-            },
-            Some(r) => {
-                let alive = !r.archived && self.alive(id, r);
-                let size = std::fs::metadata(self.inbox(id))
-                    .map(|m| m.len())
-                    .unwrap_or(0);
-                Inspected {
-                    state: if r.archived || !alive {
-                        Agent::Archived
-                    } else {
-                        Agent::Live
-                    },
-                    context_size: size,
-                    turn_healthy: alive,
+        self.with_lock(|| {
+            let reg = self.load()?;
+            Ok(match reg.agents.get(id) {
+                None => Inspected {
+                    state: Agent::NotFound,
+                    context_size: 0,
+                    turn_healthy: false,
                     open_prompt_age_secs: None,
-                    labels: r.labels.clone(),
+                    labels: vec![],
+                },
+                Some(r) => {
+                    let alive = !r.archived && self.alive(id, r);
+                    let size = std::fs::metadata(self.inbox(id))
+                        .map(|m| m.len())
+                        .unwrap_or(0);
+                    Inspected {
+                        state: if r.archived || !alive {
+                            Agent::Archived
+                        } else {
+                            Agent::Live
+                        },
+                        context_size: size,
+                        turn_healthy: alive,
+                        open_prompt_age_secs: None,
+                        labels: r.labels.clone(),
+                    }
                 }
-            }
+            })
         })
     }
 
     fn archive(&self, id: &str) -> Res<()> {
-        let mut reg = self.load()?;
-        let Some(rec) = reg.agents.get_mut(id) else {
-            return fail(DRIFT, format!("session {id} not found"));
-        };
-        if !rec.archived {
-            rec.archived = true;
-            let pid = rec.pid;
-            if let Some(mut c) = self.children.lock().unwrap().remove(id) {
-                let _ = c.kill();
-                let _ = c.wait();
-            } else if pid != 0 {
-                let _ = Command::new("kill")
-                    .arg(pid.to_string())
-                    .stderr(Stdio::null())
-                    .status();
+        self.with_lock(|| {
+            let mut reg = self.load()?;
+            let Some(rec) = reg.agents.get_mut(id) else {
+                return fail(DRIFT, format!("session {id} not found"));
+            };
+            if !rec.archived {
+                rec.archived = true;
+                let pid = rec.pid;
+                let expected_start = rec.started_at.clone();
+                if let Some(mut c) = self.children.lock().unwrap().remove(id) {
+                    let _ = c.kill();
+                    let _ = c.wait();
+                } else if pid != 0 {
+                    // Guard against PID reuse (F-73): only signal when process identity matches.
+                    let same_proc = expected_start
+                        .as_deref()
+                        .is_none_or(|exp| process_start_stamp(pid).as_deref() == Some(exp));
+                    if same_proc {
+                        let _ = Command::new("kill")
+                            .arg(pid.to_string())
+                            .stderr(Stdio::null())
+                            .status();
+                    }
+                }
+                self.save(&reg)?;
             }
-            self.save(&reg)?;
-        }
-        Ok(())
+            Ok(())
+        })
     }
 
     /// A session whose process is gone and that `rolekit` did not archive is `exit with no
     /// report`: one event, once. The adapter cannot see a report, so the lease layer drops the
     /// event when a report row exists.
     fn observe(&self, cursor: u64) -> Res<(Vec<Obs>, u64)> {
-        let mut reg = self.load()?;
-        let mut changed = false;
-        let gone: Vec<String> = reg
-            .agents
-            .iter()
-            .filter(|(id, r)| !r.archived && !r.reported && !self.alive(id, r))
-            .map(|(id, _)| id.clone())
-            .collect();
-        for id in gone {
-            reg.agents.get_mut(&id).expect("listed above").reported = true;
-            reg.events.push(EventRec {
-                kind: "exit_no_report".into(),
-                session: id,
-            });
-            changed = true;
-        }
-        if changed {
-            self.save(&reg)?;
-        }
-        let from = (cursor as usize).min(reg.events.len());
-        let out = reg.events[from..]
-            .iter()
-            .map(|e| Obs::ExitNoReport {
-                session: e.session.clone(),
-            })
-            .collect();
-        Ok((out, reg.events.len() as u64))
+        self.with_lock(|| {
+            let mut reg = self.load()?;
+            let mut changed = false;
+            let gone: Vec<String> = reg
+                .agents
+                .iter()
+                .filter(|(id, r)| !r.archived && !r.reported && !self.alive(id, r))
+                .map(|(id, _)| id.clone())
+                .collect();
+            for id in gone {
+                reg.agents.get_mut(&id).expect("listed above").reported = true;
+                reg.events.push(EventRec {
+                    kind: "exit_no_report".into(),
+                    session: id,
+                });
+                changed = true;
+            }
+            if changed {
+                self.save(&reg)?;
+            }
+            let from = (cursor as usize).min(reg.events.len());
+            let out = reg.events[from..]
+                .iter()
+                .map(|e| Obs::ExitNoReport {
+                    session: e.session.clone(),
+                })
+                .collect();
+            Ok((out, reg.events.len() as u64))
+        })
+    }
+
+    fn set_labels(&self, id: &str, labels: &[String]) -> Res<()> {
+        self.with_lock(|| {
+            let mut reg = self.load()?;
+            let Some(r) = reg.agents.get_mut(id) else {
+                return fail(DRIFT, format!("session {id} not found"));
+            };
+            if r.archived || !self.alive(id, r) {
+                return fail(DRIFT, format!("session {id} is not live"));
+            }
+            for l in labels {
+                let name = l.split('=').next().unwrap_or(l);
+                r.labels.retain(|x| x.split('=').next() != Some(name));
+                r.labels.push(l.clone());
+            }
+            self.save(&reg)
+        })
     }
 }
 
 impl Drop for CliAdapter {
     /// A child that nobody archived dies with the adapter in tests; a real run archives first.
     fn drop(&mut self) {
-        if std::env::var_os("ROLEKIT_CLI_KEEP").is_none() {
+        if !self.keep_children && std::env::var_os("ROLEKIT_CLI_KEEP").is_none() {
             for (_, mut c) in std::mem::take(&mut *self.children.lock().unwrap()) {
                 let _ = c.kill();
                 let _ = c.wait();
