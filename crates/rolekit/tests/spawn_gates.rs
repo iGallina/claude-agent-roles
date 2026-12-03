@@ -57,6 +57,7 @@ impl Sandbox {
 #[test]
 fn drill_spawn_gates_exits_zero() {
     let s = Sandbox::new();
+    assert_eq!(s.run(&["init", "--sandbox"]).code, 0);
     let r = s.run(&["drill", "spawn-gates"]);
     assert_eq!(r.code, 0, "stdout:\n{}\nstderr:\n{}", r.out, r.err);
     assert!(r.out.contains("step 1 OK"), "{}", r.out);
@@ -70,6 +71,7 @@ fn drill_spawn_gates_exits_zero() {
 #[test]
 fn drill_closed_pool_exits_zero() {
     let s = Sandbox::new();
+    assert_eq!(s.run(&["init", "--sandbox"]).code, 0);
     let r = s.run(&["drill", "closed-pool"]);
     assert_eq!(r.code, 0, "stdout:\n{}\nstderr:\n{}", r.out, r.err);
     assert!(
