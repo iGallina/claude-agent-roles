@@ -122,9 +122,11 @@ fn f19_build_roster_lists_the_roles_of_the_roster() {
     );
     assert_eq!(code, 0, "{err}");
     let p = std::fs::read_to_string(out.join("PROTOCOL.md")).unwrap();
-    let block: Vec<&str> = p
+    let from = p.find("| Order | Role |").unwrap();
+    let block: Vec<&str> = p[from..]
         .lines()
-        .filter(|l| l.starts_with("| ") && l.contains('`'))
+        .take_while(|l| l.starts_with('|'))
+        .filter(|l| l.contains('`'))
         .collect();
     assert_eq!(block.len(), 3, "{p}");
     assert!(stdout.contains("3 role"), "{stdout}");
