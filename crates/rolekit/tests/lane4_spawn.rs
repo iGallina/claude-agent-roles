@@ -312,3 +312,68 @@ fn f91_roster_with_a_desk_section_loads_everywhere() {
     let r = spawn(&b, "worker+x");
     assert_eq!(r.code, 0, "{}{}", r.out, r.err);
 }
+
+#[test]
+fn f63_runner_receives_provider_model_options_preset_and_brief_path() {
+    let b = Box_::sandbox();
+    pool(&b, "build", "prov", 5);
+    let mut ro = base_roster("m1", json!(["m1"]), "worker");
+    ro["provider_model_map"]["prov"]["options"] = json!(["effort"]);
+    ro["roles"]["worker"]["options"] = json!({"effort": "high"});
+    roster(&b, ro);
+    let r = spawn(&b, "worker+x");
+    assert_eq!(r.code, 0, "{}{}", r.out, r.err);
+    let w: Value =
+        serde_json::from_str(&std::fs::read_to_string(b.path().join("fake-runner.json")).unwrap())
+            .unwrap();
+    let spec = w["agents"].as_object().unwrap().values().next().unwrap()["spec"].clone();
+    assert_eq!(spec["provider"], "prov", "{spec}");
+    assert_eq!(spec["model"], "m1");
+    assert_eq!(spec["options"]["effort"], "high");
+    assert_eq!(spec["preset"], "worker");
+    assert!(
+        spec["prompt_path"]
+            .as_str()
+            .unwrap()
+            .ends_with("worker_x-gen1.md"),
+        "{spec}"
+    );
+}
+
+#[test]
+fn f04_pool_transitions_write_events_and_refusals_print_valid() {
+    let b = Box_::sandbox();
+    for args in [
+        vec![
+            "pool",
+            "upsert",
+            "p1",
+            "--provider",
+            "prov",
+            "--scope",
+            "default",
+            "--allowed-scopes",
+            "default",
+            "--wip-limit",
+            "2",
+        ],
+        vec!["pool", "close", "p1", "--until", "2026-01-31T15:00:00Z"],
+        vec!["pool", "reopen", "p1"],
+    ] {
+        let r = b.run(&args);
+        assert_eq!(r.code, 0, "{args:?}: {}{}", r.out, r.err);
+    }
+    let kinds = b.event_kinds();
+    for k in ["pool-upsert", "pool-closed", "pool-reopened"] {
+        assert!(kinds.iter().any(|x| x == k), "{k} in {kinds:?}");
+    }
+    roster(&b, base_roster("", json!([]), "ghost"));
+    pool(&b, "build", "prov", 5);
+    let r = spawn(&b, "worker+x");
+    assert_eq!(r.code, 2);
+    assert!(
+        r.out.contains("SPN-5") && r.out.contains(". Valid: rolekit "),
+        "{}",
+        r.out
+    );
+}

@@ -2,7 +2,7 @@
 use crate::clock;
 use crate::error::{ERR, Res, fail};
 use crate::pools::{Pool, append_event, bind_pool, get_pool, list_pools};
-use crate::runner::Runner;
+use crate::runner::{Runner, SpawnSpec};
 use crate::spawn::spec::{
     LeaseRow, Origin, SpawnRoster, get_active_lease_by_role, get_active_lease_by_session,
     insert_active_lease, latest_origin_for_role, next_generation, spawn_chain_depth,
@@ -39,7 +39,7 @@ pub struct SpawnRefusal {
 impl SpawnRefusal {
     pub fn format_line(&self) -> String {
         format!(
-            "refused {}: {}. valid command: {}",
+            "refused {}: {}. Valid: {}",
             self.requirement, self.reason, self.valid_command
         )
     }
@@ -564,8 +564,32 @@ fn admit_inner(
         format!("spawned_by_role={caller_role}"),
         format!("scope={scope}"),
     ];
-    let session_id = runner.spawn(&labels)?;
-    runner.send(&session_id, &brief_body)?;
+    let spec = SpawnSpec {
+        role: parsed_target.raw.clone(),
+        provider: pool.provider.clone(),
+        model: target_spec.model.clone(),
+        options: target_spec
+            .options
+            .iter()
+            .map(|(k, v)| {
+                let text = match v {
+                    serde_json::Value::String(t) => t.clone(),
+                    other => other.to_string(),
+                };
+                (k.clone(), text)
+            })
+            .collect(),
+        preset: preset.clone(),
+        labels: labels.clone(),
+        prompt_path: brief_path.display().to_string(),
+    };
+    let session_id = runner.spawn_spec(&spec)?;
+    // MSG-2: a delivery id makes a retry of this brief a no-op.
+    let delivery_id = format!("spawn-{}-gen{generation}", parsed_target.raw);
+    if let Err(e) = runner.send_with_id(&session_id, &brief_body, &delivery_id) {
+        let _ = runner.archive(&session_id);
+        return Err(e);
+    }
 
     insert_active_lease(
         conn,
