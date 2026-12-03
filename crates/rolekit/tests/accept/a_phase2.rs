@@ -956,6 +956,26 @@ fn door_8_no_answerer_routes_to_parent() {
 /// from `worker+a`, so that the WAIT row has a `reply_to_role`.
 fn door_row(effect: &str, door: &str) {
     let (s, pm, worker) = pm_and_worker();
+    // DOOR-3 (F-37): the spawn rows need an open pool in scope; the archive row needs a DONE report.
+    if matches!(effect, "spawn-researcher" | "spawn-worker") {
+        s.ok(&[
+            "pool",
+            "upsert",
+            "main",
+            "--provider",
+            "provider-a",
+            "--scope",
+            "default",
+            "--allowed-scopes",
+            "default",
+            "--wip-limit",
+            "5",
+        ]);
+    }
+    if effect == "archive-ephemeral" {
+        let p = s.file("done.md", "done");
+        s.ok_as(&worker, &["report", "--status", "DONE", "--payload", &p]);
+    }
     let w = if door == "two-way" { pm } else { worker };
     let wt = own_worktree(&s);
     let o = s.options(
