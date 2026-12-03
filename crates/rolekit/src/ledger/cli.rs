@@ -323,8 +323,14 @@ fn run(cmd: &str, rest: &[String], home: &Path, runner: &dyn Runner) -> Res<i32>
                 eprintln!("rolekit: {r}");
             }
             println!("delivered {}", d.delivered.len());
+            for r in &d.failed {
+                eprintln!("rolekit: {r}");
+            }
             if !d.refused.is_empty() {
                 return Ok(crate::error::NONE);
+            }
+            if !d.failed.is_empty() {
+                return Ok(ERR);
             }
         }
         "status" => {

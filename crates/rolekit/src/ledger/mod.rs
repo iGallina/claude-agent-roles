@@ -26,11 +26,34 @@ pub const MIGRATION: &str = include_str!("ledger.sql");
 /// File name of the store under `ROLEKIT_HOME` until `db.rs` of Phase 1 lands.
 pub const DB_FILE: &str = "rolekit.db";
 
-/// A refusal by a requirement: exit `2`, the message names the requirement ID.
+/// GEN-3: the valid command for a requirement ID. A refusal names one.
+fn valid_for(id: &str) -> &'static str {
+    match id.split('-').next().unwrap_or("") {
+        "VRB" if id == "VRB-3" => "rolekit send --to-role <ROLE_KEY> --payload <PATH>",
+        "VRB" if id == "VRB-4" => "rolekit report --status DONE --payload <PATH>",
+        "VRB" => "rolekit status",
+        "KEY" => "rolekit status",
+        "LSE" => "rolekit retire <ROLE_KEY>",
+        "MSG" => "rolekit deliver",
+        "SPN" => "rolekit escalate --payload <PATH>",
+        "DOOR" | "ORG" => "rolekit ask --options <JSON_PATH>",
+        "GEN" => "rolekit set <ROLE_KEY> <SESSION_ID> --name <N> --desc <D>",
+        _ => "rolekit status",
+    }
+}
+
+/// A refusal by a requirement: exit `2`, the message names the requirement ID and one valid
+/// command (GEN-3). A message that already names a command keeps it.
 pub fn refuse(id: &str, msg: impl AsRef<str>) -> Fail {
+    let msg = msg.as_ref();
+    let tail = if msg.contains("valid:") || msg.contains("Valid:") {
+        String::new()
+    } else {
+        format!(". Valid: {}", valid_for(id))
+    };
     Fail {
         code: NONE,
-        msg: format!("{id}: {}", msg.as_ref()),
+        msg: format!("{id}: {msg}{tail}"),
     }
 }
 

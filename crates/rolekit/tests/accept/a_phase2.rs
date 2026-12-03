@@ -280,11 +280,7 @@ fn vrb_3_session_id_target_refused() {
     let p = s.file("p.md", "text");
     let r = s.run(&["send", "--to-role", &mod_a::uuid_shaped(7), "--payload", &p]);
     assert_eq!(r.code, 2, "{}", r.all());
-    assert!(
-        r.err.contains("VRB-3") || r.err.contains("KEY-3"),
-        "{}",
-        r.all()
-    );
+    assert!(r.err.contains("VRB-3"), "{}", r.all());
     assert_eq!(s.count("messages", "1 = 1"), 0);
 }
 
@@ -1146,7 +1142,7 @@ fn msg_1_three_records() {
     assert_eq!(row(&s, id)["status"], "closed");
     let r = s.ok_as(&pm, &["pending"]);
     assert!(
-        !r.out.contains(&format!("{id}")) || r.out.trim().is_empty(),
+        !r.out.lines().any(|l| l.starts_with(&format!("{id} "))),
         "{}",
         r.all()
     );

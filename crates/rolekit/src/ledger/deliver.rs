@@ -12,8 +12,10 @@ pub struct Delivery {
     pub delivered: Vec<i64>,
     /// One line each, no payload text.
     pub alarms: Vec<String>,
-    /// Refusals (exit `2`) and adapter failures; the rows stay `queued`.
+    /// Refusals (exit `2`); the rows stay `queued`.
     pub refused: Vec<String>,
+    /// Adapter failures (exit `1`, GEN-3): the rows stay `queued` and the next `deliver` retries.
+    pub failed: Vec<String>,
 }
 
 /// Rows to deliver: every `queued` row, and each `delivered` row that nobody acked whose holder
@@ -135,8 +137,12 @@ pub fn deliver(l: &Ledger) -> Res<Delivery> {
             if !fresh {
                 return Ok(false);
             }
-            if let Err(e) = l.runner.send(session, &text(&m, lease.generation)) {
-                out.refused
+            if let Err(e) = l.runner.send_with_id(
+                session,
+                &text(&m, lease.generation),
+                &delivery_id(&m, lease.generation),
+            ) {
+                out.failed
                     .push(format!("row {}: adapter send failed: {}", m.id, e.msg));
                 return Ok(false);
             }

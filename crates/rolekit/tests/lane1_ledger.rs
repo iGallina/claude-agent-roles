@@ -21,6 +21,7 @@ struct Counting {
     sends: Mutex<Vec<(String, String)>>,
     delay_ms: u64,
     count: AtomicUsize,
+    fail_send: std::sync::atomic::AtomicBool,
 }
 
 impl Counting {
@@ -30,6 +31,7 @@ impl Counting {
             sends: Mutex::new(vec![]),
             delay_ms,
             count: AtomicUsize::new(0),
+            fail_send: std::sync::atomic::AtomicBool::new(false),
         }
     }
 }
@@ -40,6 +42,12 @@ impl Runner for Counting {
     }
     fn send(&self, id: &str, text: &str) -> Res<()> {
         self.count.fetch_add(1, Ordering::SeqCst);
+        if self.fail_send.load(Ordering::SeqCst) {
+            return Err(Fail {
+                code: 1,
+                msg: "adapter down".into(),
+            });
+        }
         self.sends.lock().unwrap().push((id.into(), text.into()));
         std::thread::sleep(std::time::Duration::from_millis(self.delay_ms));
         self.inner.send(id, text)
@@ -722,4 +730,36 @@ fn f04a_report_and_answer_write_one_events_row_each() {
     let n1 = n();
     verbs::answer(&w.l(), &Caller::Session(pm), ask.id, &p, None).unwrap();
     assert_eq!(n() - n1, 1, "answer");
+}
+
+// ---------------------------------------------------------------- F-03 (ledger part)
+
+#[test]
+fn f03_a_refusal_names_the_requirement_and_one_valid_command() {
+    let w = W::new();
+    let pm = w.bind("pm+x", None, None);
+    let p = w.payload("p.txt");
+    let e = verbs::answer(&w.l(), &Caller::Session(pm), 99, &p, None).unwrap_err();
+    assert_eq!(e.code, 2);
+    assert!(
+        e.msg.starts_with("VRB-1:") && e.msg.contains("Valid: rolekit "),
+        "{}",
+        e.msg
+    );
+}
+
+#[test]
+fn f03_an_adapter_error_is_a_failure_not_a_refusal() {
+    let w = W::new();
+    w.bind("pm+x", None, None);
+    queue(&w.l(), "delegate", "operator", "pm+x", None);
+    w.run.fail_send.store(true, Ordering::SeqCst);
+    let d = deliver::deliver(&w.l()).unwrap();
+    assert!(d.refused.is_empty(), "{d:?}");
+    assert_eq!(d.failed.len(), 1, "{d:?}");
+    assert_eq!(
+        w.n("SELECT COUNT(*) FROM messages WHERE status = 'queued'"),
+        1,
+        "the row stays queued"
+    );
 }
