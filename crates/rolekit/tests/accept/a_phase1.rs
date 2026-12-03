@@ -60,7 +60,6 @@ fn alarm_lines(runs: &[mod_a::Run]) -> Vec<String> {
 // ---- drill ----
 
 #[test]
-#[ignore = "pending: monitor"]
 fn drill_blind_reader_exits_0() {
     let s = Sandbox::new();
     let r = s.run(&["drill", "blind-reader"]);
@@ -108,7 +107,6 @@ fn gen_1_unset_home_exits_nonzero_and_writes_no_file() {
 
 /// GEN-2: a drill refuses a home that `init --sandbox` did not make, and any adapter but `fake`.
 #[test]
-#[ignore = "pending: monitor"]
 fn gen_2_drill_refuses_home_without_sandbox_mark() {
     let bare = Sandbox::bare();
     let r = bare.run(&["drill", "blind-reader"]);

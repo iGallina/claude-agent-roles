@@ -196,7 +196,6 @@ fn lost_reply_1_to_4(text: &str) -> (Sandbox, String, String, Vec<String>) {
 }
 
 #[test]
-#[ignore = "pending: ledger"]
 fn drill_lost_reply_exits_0() {
     let s = Sandbox::new();
     let r = s.run(&["drill", "lost-reply"]);

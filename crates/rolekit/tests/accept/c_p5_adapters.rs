@@ -53,7 +53,6 @@ fn adp_02_conformance_passes_on_fake_and_cli() {
 }
 
 #[test]
-#[ignore = "pending: adapters"]
 fn adp_03_paseo_replay_no_daemon_and_zero_sends_to_retired() {
     // SPEC ADP-3 / plans/phase-5-desk-adapter.md: drill adapter step 1.
     // Replay recorded paseo observations with no daemon: turn failure -> rotation,
@@ -80,7 +79,6 @@ fn adp_03_paseo_replay_no_daemon_and_zero_sends_to_retired() {
 }
 
 #[test]
-#[ignore = "pending: adapters"]
 fn adp_04_doctor_reports_capabilities_sha_ids_drift_and_desk() {
     // SPEC ADP-4 / plans/phase-5-desk-adapter.md: drill adapter step 3.
     // Prints capability levels, installed SHA vs repo head, literal session ids outside leases,
@@ -117,7 +115,6 @@ fn adp_04_doctor_reports_capabilities_sha_ids_drift_and_desk() {
 }
 
 #[test]
-#[ignore = "pending: adapters"]
 fn adp_05_no_full_enforcement_claim_when_not_all_enforced() {
     // SPEC ADP-5 / plans/phase-5-desk-adapter.md: doctor::no_full_enforcement_claim.
     // CLI output must not claim full enforcement while any verb is `detected` or `open`.
@@ -172,7 +169,6 @@ fn dsk_32_doctor_reports_wide_store_file_mode_as_blocker() {
 }
 
 #[test]
-#[ignore = "pending: adapters"]
 fn drill_p5_adapter_paseo() {
     // plans/phase-5-desk-adapter.md Drill 2: `rolekit drill adapter --fixture paseo`.
     let s = Sandbox::new();
