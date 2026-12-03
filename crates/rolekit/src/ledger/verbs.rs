@@ -361,6 +361,17 @@ pub fn delegate(
     payload_path: &str,
     key: Option<&str>,
 ) -> Res<Msg> {
+    delegate_re(l, who, role, payload_path, key, None)
+}
+
+pub fn delegate_re(
+    l: &Ledger,
+    who: &Caller,
+    role: &str,
+    payload_path: &str,
+    key: Option<&str>,
+    _re: Option<i64>,
+) -> Res<Msg> {
     let lease = who.lease("delegate")?;
     addr::parse(role)?;
     if !l.roster.has_type(addr::role_type(role)) {

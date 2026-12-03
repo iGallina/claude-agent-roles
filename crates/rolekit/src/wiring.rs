@@ -12,6 +12,10 @@ pub const SET_SCOPE: &str = "default";
 /// `set` has already refused a live holder. A seed key outside the SPEC grammar (`<role>/<task>`)
 /// keeps its key-store entry only: the ledger cannot address it (KEY-5).
 pub fn bind_on_set(home: &Path, role_key: &str, session_id: &str) -> Res<()> {
+    bind_on_set_scoped(home, role_key, session_id, SET_SCOPE)
+}
+
+pub fn bind_on_set_scoped(home: &Path, role_key: &str, session_id: &str, _scope: &str) -> Res<()> {
     if crate::ledger::addr::parse(role_key).is_err() {
         return Ok(());
     }
