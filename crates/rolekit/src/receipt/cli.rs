@@ -1,8 +1,10 @@
 //! Offline outward commands backed by the receipt table and a fake-mail channel.
 
-use super::{Probe, SendChannel, payload_hash};
+use super::{Probe, SendChannel, Status, allowed, payload_hash};
 use crate::clock;
 use crate::error::{ERR, NONE, OK, Res, USAGE, fail};
+use crate::ledger::caller::{self, Caller};
+use crate::ledger::refuse;
 use rusqlite::{Connection, OptionalExtension, params};
 use std::collections::BTreeMap;
 use std::fs::{self, OpenOptions};
@@ -92,7 +94,19 @@ fn payload(home: &Path, receipt: &ReceiptRow) -> Res<String> {
 }
 
 fn enqueue(conn: &Connection, home: &Path, flags: &BTreeMap<String, String>) -> Res<i32> {
-    let scope = need(flags, "--scope")?;
+    let scope = match who(conn)? {
+        Caller::Operator => need(flags, "--scope")?.to_owned(),
+        Caller::Session(l) => {
+            if flags.get("--scope").is_some_and(|s| *s != l.scope) {
+                return Err(refuse(
+                    "ORG-3",
+                    format!("a session enqueues only in its own scope ({})", l.scope),
+                ));
+            }
+            l.scope
+        }
+    };
+    let scope = scope.as_str();
     let channel = need(flags, "--channel")?;
     let revision = need(flags, "--source-rev")?;
     let source = Path::new(need(flags, "--payload")?);
@@ -160,12 +174,122 @@ fn enqueue(conn: &Connection, home: &Path, flags: &BTreeMap<String, String>) -> 
         params![relative.to_string_lossy(), id],
     )
     .map_err(db_error)?;
+    event(&tx, scope, "outward_enqueued", &format!("outward {id}"))?;
     tx.commit().map_err(db_error)?;
     println!("{id}");
     Ok(OK)
 }
 
-fn approve(conn: &Connection, flags: &BTreeMap<String, String>) -> Res<i32> {
+const FAKE_MAIL_LOG: &str = "fake-mail.log";
+/// Seconds a row may rest in `sending` before `tick` calls it `uncertain` (OUT-3).
+const SENDING_MAX_SECS: i64 = 300;
+
+fn who(conn: &Connection) -> Res<Caller> {
+    caller::from_env(conn)
+}
+
+/// DOOR-5: approving, sending, reading back and reconciling are operator acts. A session never
+/// does them, so a session cannot approve and send its own text.
+fn operator_only(conn: &Connection, verb: &str) -> Res<()> {
+    match who(conn)? {
+        Caller::Operator => Ok(()),
+        Caller::Session(l) => Err(refuse(
+            "DOOR-5",
+            format!(
+                "`outward {verb}` is an operator act: {} is a session. Run it without ROLEKIT_SESSION",
+                l.role_key
+            ),
+        )),
+    }
+}
+
+/// A session reaches only the rows of its own scope.
+fn scope_check(caller: &Caller, receipt: &ReceiptRow) -> Res<()> {
+    match caller {
+        Caller::Session(l) if l.scope != receipt.scope => Err(refuse(
+            "STO-2",
+            format!(
+                "receipt {} is outside the scope of {}",
+                receipt.id, l.role_key
+            ),
+        )),
+        _ => Ok(()),
+    }
+}
+
+fn event(conn: &Connection, scope: &str, kind: &str, subject: &str) -> Res<()> {
+    conn.execute(
+        "INSERT INTO events (scope,kind,subject,detail_json,created_at) VALUES (?1,?2,?3,'{}',?4)",
+        params![scope, kind, subject, clock::now()?],
+    )
+    .map_err(db_error)?;
+    Ok(())
+}
+
+/// The one door for a status change: the shared table decides, the update is compare-and-set on
+/// the old status, and each change writes one `events` row (STO-3).
+fn transition(
+    conn: &Connection,
+    receipt: &ReceiptRow,
+    to: Status,
+    set: &str,
+    args: &[&dyn rusqlite::ToSql],
+) -> Res<()> {
+    let from = Status::parse(&receipt.status).ok_or_else(|| crate::error::Fail {
+        code: ERR,
+        msg: format!(
+            "receipt {} has unknown status {}",
+            receipt.id, receipt.status
+        ),
+    })?;
+    if !allowed(from, to) {
+        return Err(refuse(
+            "OUT-1",
+            format!(
+                "receipt {} cannot go from {} to {}",
+                receipt.id,
+                from.as_str(),
+                to.as_str()
+            ),
+        ));
+    }
+    let sql = format!(
+        "UPDATE outward_receipts SET status=?1{}{set} WHERE id=?2 AND status=?3",
+        if set.is_empty() { "" } else { "," }
+    );
+    let to_text = to.as_str();
+    let mut all: Vec<&dyn rusqlite::ToSql> = vec![&to_text, &receipt.id, &receipt.status];
+    all.extend_from_slice(args);
+    let changed = conn.execute(&sql, all.as_slice()).map_err(db_error)?;
+    if changed != 1 {
+        return Err(refuse(
+            "OUT-1",
+            format!("receipt {} changed while this command ran", receipt.id),
+        ));
+    }
+    event(
+        conn,
+        &receipt.scope,
+        &format!("outward_{}", to.as_str()),
+        &format!("outward {}", receipt.id),
+    )
+}
+
+fn approval_origin(flags: &BTreeMap<String, String>, receipt: &ReceiptRow) -> Res<String> {
+    if let Some(path) = flags.get("--origin") {
+        return crate::origin::read_origin(path);
+    }
+    Ok(serde_json::json!({
+        "who": "operator",
+        "at": clock::now()?,
+        "verbatim": format!("outward approve --id {} --source-rev {}", receipt.id, receipt.source_revision),
+        "source": "cli",
+    })
+    .to_string())
+}
+
+fn approve(conn: &Connection, home: &Path, flags: &BTreeMap<String, String>) -> Res<i32> {
+    operator_only(conn, "approve")?;
     let receipt = row(conn, need(flags, "--id")?)?;
     let revision = need(flags, "--source-rev")?;
     if receipt.status != "pending_approval" || receipt.source_revision != revision {
@@ -177,139 +301,267 @@ fn approve(conn: &Connection, flags: &BTreeMap<String, String>) -> Res<i32> {
             ),
         );
     }
-    conn.execute(
-        "UPDATE outward_receipts SET status='approved' WHERE id=?1 AND status='pending_approval'",
-        [receipt.id],
-    )
-    .map_err(db_error)?;
+    payload(home, &receipt)?;
+    let origin = approval_origin(flags, &receipt)?;
+    transition(
+        conn,
+        &receipt,
+        Status::Approved,
+        "approval_origin=?4,approved_hash=?5",
+        &[&origin, &receipt.payload_hash],
+    )?;
     println!("approved {}", receipt.id);
     Ok(OK)
 }
 
 fn update_revision(conn: &Connection, flags: &BTreeMap<String, String>) -> Res<i32> {
+    let caller = who(conn)?;
     let receipt = row(conn, need(flags, "--id")?)?;
-    if matches!(receipt.status.as_str(), "sent" | "uncertain") {
-        return fail(
-            NONE,
+    scope_check(&caller, &receipt)?;
+    if !matches!(receipt.status.as_str(), "pending_approval" | "approved") {
+        return Err(refuse(
+            "OUT-1",
             format!(
-                "OUT-1 receipt {} cannot change revision from {}",
-                receipt.status, receipt.id
+                "receipt {} cannot change revision from {}",
+                receipt.id, receipt.status
             ),
-        );
+        ));
     }
     let revision = need(flags, "--source-rev")?;
-    conn.execute("UPDATE outward_receipts SET source_revision=?1,status='pending_approval',readback=NULL WHERE id=?2", params![revision, receipt.id]).map_err(db_error)?;
+    transition(
+        conn,
+        &receipt,
+        Status::PendingApproval,
+        "source_revision=?4,readback=NULL,approval_origin=NULL,approved_hash=NULL",
+        &[&revision],
+    )?;
     println!("pending_approval {}", receipt.id);
     Ok(OK)
 }
 
-#[derive(Default)]
-struct FakeMail;
+/// The offline channel: a send appends one line to `fake-mail.log` in the home; the read-back
+/// finds that line. A real channel replaces this file behind the same two traits.
+struct FakeMail {
+    log: PathBuf,
+    id: i64,
+}
 impl SendChannel for FakeMail {
     fn send(&mut self, _: &str) -> Result<(), String> {
-        Ok(())
+        let mut file = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&self.log)
+            .map_err(|e| e.to_string())?;
+        writeln!(file, "{}", self.id).map_err(|e| e.to_string())
     }
 }
 struct FakeMailProbe {
+    log: PathBuf,
+    id: i64,
     behavior: String,
 }
 impl Probe for FakeMailProbe {
     fn read_back(&mut self, _: &str) -> Result<Option<String>, String> {
         match self.behavior.as_str() {
             "timeout" => Err("probe timed out".into()),
-            _ => Ok(None),
-        }
-    }
-}
-
-fn send(conn: &Connection, home: &Path, flags: &BTreeMap<String, String>) -> Res<i32> {
-    let receipt = row(conn, need(flags, "--id")?)?;
-    if receipt.status != "approved" {
-        return fail(
-            NONE,
-            format!("OUT-1 receipt {} is not approved", receipt.id),
-        );
-    }
-    let text = payload(home, &receipt)?;
-    let behavior = flags
-        .get("--probe")
-        .map(String::as_str)
-        .unwrap_or("pending");
-    if !["pending", "timeout"].contains(&behavior) {
-        return fail(USAGE, "--probe must be pending or timeout");
-    }
-    let mut channel = FakeMail;
-    channel.send(&text).map_err(|e| crate::error::Fail {
-        code: ERR,
-        msg: format!("outward send: {e}"),
-    })?;
-    let mut probe = FakeMailProbe {
-        behavior: behavior.into(),
-    };
-    match probe.read_back(&text) {
-        Ok(Some(readback)) => {
-            conn.execute(
-                "UPDATE outward_receipts SET status='sent',readback=?1 WHERE id=?2",
-                params![readback, receipt.id],
-            )
-            .map_err(db_error)?;
-            println!("sent {}", receipt.id);
-        }
-        Ok(None) => {
-            conn.execute(
-                "UPDATE outward_receipts SET status='sending' WHERE id=?1",
-                [receipt.id],
-            )
-            .map_err(db_error)?;
-            println!("sending {}", receipt.id);
-        }
-        Err(_) => {
-            if !receipt.alarmed {
-                conn.execute(
-                    "UPDATE outward_receipts SET status='uncertain',alarmed=1 WHERE id=?1",
-                    [receipt.id],
-                )
-                .map_err(db_error)?;
-                conn.execute("INSERT INTO events (scope,kind,subject,detail_json,created_at) VALUES (?1,'alarm_raised',?2,'{}',?3)", params![receipt.scope, format!("outward-probe-timeout {}", receipt.id), clock::now()?]).map_err(db_error)?;
-                println!("ALARM OUT-3 outward receipt {} is uncertain", receipt.id);
-            } else {
-                conn.execute(
-                    "UPDATE outward_receipts SET status='uncertain' WHERE id=?1",
-                    [receipt.id],
-                )
-                .map_err(db_error)?;
+            "pending" => Ok(None),
+            _ => {
+                let text = fs::read_to_string(&self.log).unwrap_or_default();
+                let wanted = self.id.to_string();
+                Ok(text
+                    .lines()
+                    .any(|l| l == wanted)
+                    .then(|| format!("fake-mail:{}", self.id)))
             }
         }
     }
+}
+
+fn uncertain(conn: &Connection, receipt: &ReceiptRow, why: &str) -> Res<()> {
+    transition(conn, receipt, Status::Uncertain, "alarmed=1", &[])?;
+    if !receipt.alarmed {
+        event(
+            conn,
+            &receipt.scope,
+            "alarm_raised",
+            &format!("outward-uncertain {} {why}", receipt.id),
+        )?;
+        println!("ALARM OUT-3 outward receipt {} is uncertain", receipt.id);
+    }
+    Ok(())
+}
+
+fn read_back(
+    conn: &Connection,
+    home: &Path,
+    receipt: &ReceiptRow,
+    text: &str,
+    behavior: &str,
+) -> Res<()> {
+    let mut probe = FakeMailProbe {
+        log: home.join(FAKE_MAIL_LOG),
+        id: receipt.id,
+        behavior: behavior.into(),
+    };
+    match probe.read_back(text) {
+        Ok(Some(readback)) => {
+            transition(conn, receipt, Status::Sent, "readback=?4", &[&readback])?;
+            println!("sent {}", receipt.id);
+        }
+        Ok(None) => println!("sending {}", receipt.id),
+        Err(_) => uncertain(conn, receipt, "probe-timeout")?,
+    }
+    Ok(())
+}
+
+fn send(conn: &Connection, home: &Path, flags: &BTreeMap<String, String>) -> Res<i32> {
+    operator_only(conn, "send")?;
+    let receipt = row(conn, need(flags, "--id")?)?;
+    if receipt.status != "approved" {
+        return Err(refuse(
+            "OUT-1",
+            format!(
+                "receipt {} is {}, not approved; nothing is sent",
+                receipt.id, receipt.status
+            ),
+        ));
+    }
+    if receipt.channel != "fake-mail" {
+        return fail(NONE, "OUT-3 fake channel supports fake-mail only");
+    }
+    let text = payload(home, &receipt)?;
+    let behavior = flags.get("--probe").map(String::as_str).unwrap_or("read");
+    if !["read", "pending", "timeout"].contains(&behavior) {
+        return fail(USAGE, "--probe must be read, pending or timeout");
+    }
+    // Section 9 row 7: the row is `sending` and committed before the channel is called.
+    let started = clock::now()?;
+    transition(
+        conn,
+        &receipt,
+        Status::Sending,
+        "sending_at=?4",
+        &[&started],
+    )?;
+    let receipt = row(conn, &receipt.id.to_string())?;
+    let mut channel = FakeMail {
+        log: home.join(FAKE_MAIL_LOG),
+        id: receipt.id,
+    };
+    if let Err(e) = channel.send(&text) {
+        uncertain(conn, &receipt, "send-error")?;
+        return fail(ERR, format!("outward send: {e}"));
+    }
+    if std::env::var("ROLEKIT_OUTWARD_FAULT").as_deref() == Ok("after-send") {
+        return fail(ERR, "outward send: fault injected after the channel call");
+    }
+    read_back(conn, home, &receipt, &text, behavior)?;
     Ok(OK)
 }
 
-fn probe(conn: &Connection, flags: &BTreeMap<String, String>) -> Res<i32> {
-    let receipt = row(conn, need(flags, "--id")?)?;
-    if receipt.channel != "fake-mail" || receipt.status != "sending" {
-        return fail(
-            NONE,
+fn probe(conn: &Connection, home: &Path, rest: &[String]) -> Res<i32> {
+    if rest.iter().any(|a| a == "--receipt") {
+        return Err(refuse(
+            "OUT-2",
+            "`outward probe` takes no --receipt: code reads the channel. Run `rolekit outward probe --id <ID>`",
+        ));
+    }
+    let flags = parse(rest, &["--id"])?;
+    operator_only(conn, "probe")?;
+    let receipt = row(conn, need(&flags, "--id")?)?;
+    if receipt.status != "sending" {
+        return Err(refuse(
+            "OUT-2",
             format!(
-                "OUT-2 receipt {} is not awaiting a fake-mail read-back",
-                receipt.id
+                "receipt {} is {}, not awaiting a read-back",
+                receipt.id, receipt.status
             ),
-        );
+        ));
     }
-    let readback = need(flags, "--receipt")?;
-    if readback.trim().is_empty() {
-        return fail(USAGE, "--receipt cannot be empty");
-    }
-    conn.execute(
-        "UPDATE outward_receipts SET status='sent',readback=?1 WHERE id=?2",
-        params![readback, receipt.id],
-    )
-    .map_err(db_error)?;
-    println!("sent {}", receipt.id);
+    let text = payload(home, &receipt)?;
+    read_back(conn, home, &receipt, &text, "read")?;
     Ok(OK)
+}
+
+/// OUT-3: only the operator reconciles an `uncertain` row, and only with a stated result.
+fn reconcile(conn: &Connection, flags: &BTreeMap<String, String>) -> Res<i32> {
+    operator_only(conn, "reconcile")?;
+    let receipt = row(conn, need(flags, "--id")?)?;
+    if receipt.status != "uncertain" {
+        return Err(refuse(
+            "OUT-3",
+            format!(
+                "receipt {} is {}; only an uncertain row is reconciled",
+                receipt.id, receipt.status
+            ),
+        ));
+    }
+    match need(flags, "--result")? {
+        "sent" => {
+            let readback = need(flags, "--receipt")?;
+            if readback.trim().is_empty() {
+                return fail(USAGE, "--receipt cannot be empty");
+            }
+            transition(conn, &receipt, Status::Sent, "readback=?4", &[&readback])?;
+            println!("sent {}", receipt.id);
+        }
+        "not-sent" => {
+            transition(
+                conn,
+                &receipt,
+                Status::PendingApproval,
+                "readback=NULL,approval_origin=NULL,approved_hash=NULL",
+                &[],
+            )?;
+            println!("pending_approval {}", receipt.id);
+        }
+        _ => return fail(USAGE, "--result must be sent or not-sent"),
+    }
+    Ok(OK)
+}
+
+/// `rolekit tick`: a row that rests in `sending` past the limit becomes `uncertain`, with one
+/// alarm. Tick never sends and never retries (OUT-3).
+pub fn tick(home: &Path, now: i64) -> Res<Vec<String>> {
+    let conn = crate::db::open(home)?;
+    let mut lines = Vec::new();
+    let ids: Vec<i64> = {
+        let mut st = conn
+            .prepare("SELECT id FROM outward_receipts WHERE status='sending' ORDER BY id")
+            .map_err(db_error)?;
+        st.query_map([], |r| r.get(0))
+            .map_err(db_error)?
+            .collect::<Result<_, _>>()
+            .map_err(db_error)?
+    };
+    for id in ids {
+        let receipt = row(&conn, &id.to_string())?;
+        let since: Option<String> = conn
+            .query_row(
+                "SELECT sending_at FROM outward_receipts WHERE id=?1",
+                [id],
+                |r| r.get(0),
+            )
+            .map_err(db_error)?;
+        let old = since
+            .as_deref()
+            .and_then(clock::parse_rfc3339)
+            .is_none_or(|t| now - t >= SENDING_MAX_SECS);
+        if old {
+            let before = receipt.alarmed;
+            uncertain(&conn, &receipt, "sending-too-long")?;
+            if !before {
+                lines.push(format!("ALARM OUT-3 outward receipt {id} is uncertain"));
+            }
+        }
+    }
+    Ok(lines)
 }
 
 fn status(conn: &Connection, flags: &BTreeMap<String, String>) -> Res<i32> {
+    let caller = who(conn)?;
     let receipt = row(conn, need(flags, "--id")?)?;
+    scope_check(&caller, &receipt)?;
     println!("{}", receipt.status);
     Ok(OK)
 }
@@ -317,25 +569,30 @@ fn status(conn: &Connection, flags: &BTreeMap<String, String>) -> Res<i32> {
 fn run(sub: &str, args: &[String], home: &Path) -> Res<i32> {
     let allowed: &[&str] = match sub {
         "enqueue" => &["--scope", "--channel", "--source-rev", "--payload"],
-        "approve" | "update-revision" => &["--id", "--source-rev"],
+        "approve" => &["--id", "--source-rev", "--origin"],
+        "update-revision" => &["--id", "--source-rev"],
         "send" => &["--id", "--probe"],
-        "probe" => &["--id", "--receipt"],
+        "probe" => &[],
+        "reconcile" => &["--id", "--result", "--receipt"],
         "status" => &["--id"],
         _ => {
             return fail(
                 USAGE,
-                "usage: rolekit outward <enqueue|approve|update-revision|send|probe|status>",
+                "usage: rolekit outward <enqueue|approve|update-revision|send|probe|reconcile|status>",
             );
         }
     };
+    if sub == "probe" {
+        return probe(&crate::db::open(home)?, home, args);
+    }
     let flags = parse(args, allowed)?;
     let conn = crate::db::open(home)?;
     match sub {
         "enqueue" => enqueue(&conn, home, &flags),
-        "approve" => approve(&conn, &flags),
+        "approve" => approve(&conn, home, &flags),
         "update-revision" => update_revision(&conn, &flags),
         "send" => send(&conn, home, &flags),
-        "probe" => probe(&conn, &flags),
+        "reconcile" => reconcile(&conn, &flags),
         "status" => status(&conn, &flags),
         _ => unreachable!(),
     }

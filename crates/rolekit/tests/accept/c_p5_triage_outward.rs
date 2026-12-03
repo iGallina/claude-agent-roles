@@ -93,15 +93,8 @@ fn out_02_sent_needs_read_back() {
     );
 
     // Probe reads back permalink/message id -> transitions to `sent`.
-    s.run(&[
-        "outward",
-        "probe",
-        "--id",
-        &id,
-        "--receipt",
-        "msg-permalink-001",
-    ])
-    .assert_ok("OUT-2: probe read-back");
+    s.run(&["outward", "probe", "--id", &id])
+        .assert_ok("OUT-2: probe read-back");
     let after = s.run(&["outward", "status", "--id", &id]);
     after.assert_ok("OUT-2: status after read-back");
     assert!(

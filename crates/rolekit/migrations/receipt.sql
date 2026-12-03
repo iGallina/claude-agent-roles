@@ -9,5 +9,8 @@ CREATE TABLE IF NOT EXISTS outward_receipts (
     status           TEXT NOT NULL CHECK (status IN ('pending_approval','approved','sending','sent','uncertain')),
     readback         TEXT,
     alarmed           INTEGER NOT NULL DEFAULT 0 CHECK (alarmed IN (0,1)),
+    approval_origin  TEXT,
+    approved_hash    TEXT,
+    sending_at       TEXT,
     created_at       TEXT NOT NULL
 );

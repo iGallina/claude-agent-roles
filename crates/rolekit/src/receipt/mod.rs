@@ -13,6 +13,47 @@ pub enum Status {
     Uncertain,
 }
 
+impl Status {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Status::PendingApproval => "pending_approval",
+            Status::Approved => "approved",
+            Status::Sending => "sending",
+            Status::Sent => "sent",
+            Status::Uncertain => "uncertain",
+        }
+    }
+
+    pub fn parse(text: &str) -> Option<Status> {
+        [
+            Status::PendingApproval,
+            Status::Approved,
+            Status::Sending,
+            Status::Sent,
+            Status::Uncertain,
+        ]
+        .into_iter()
+        .find(|s| s.as_str() == text)
+    }
+}
+
+/// The one outward state machine (OUT-1 to OUT-3). The CLI and `Receipt` both read this table.
+/// `Sending` never goes back to `Approved`: a row that has met the channel is never sent again.
+pub fn allowed(from: Status, to: Status) -> bool {
+    use Status::*;
+    matches!(
+        (from, to),
+        (PendingApproval, Approved)
+            | (PendingApproval, PendingApproval)
+            | (Approved, PendingApproval)
+            | (Approved, Sending)
+            | (Sending, Sent)
+            | (Sending, Uncertain)
+            | (Uncertain, Sent)
+            | (Uncertain, PendingApproval)
+    )
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Receipt {
     pub id: String,
@@ -61,7 +102,7 @@ impl Receipt {
 
     /// Approve the exact payload hash and source revision. A revision change clears approval.
     pub fn approve(&mut self, payload: &str, revision: &str) -> bool {
-        if self.status == Status::Uncertain
+        if self.status != Status::PendingApproval
             || payload_hash(payload) != self.payload_hash
             || payload != self.payload
         {
@@ -77,7 +118,8 @@ impl Receipt {
         true
     }
 
-    /// Send once. An absent or failed read-back makes delivery uncertain and raises one alarm.
+    /// Send once. A failed send or read-back makes delivery uncertain and raises one alarm. An
+    /// empty read-back leaves the row `sending`.
     pub fn send_once<C: SendChannel, P: Probe, A: Alarm>(
         &mut self,
         channel: &mut C,
@@ -88,12 +130,17 @@ impl Receipt {
             return;
         }
         self.status = Status::Sending;
-        if channel.send(&self.payload).is_ok()
-            && let Ok(Some(readback)) = probe.read_back(&self.payload)
-        {
-            self.readback = Some(readback);
-            self.status = Status::Sent;
-            return;
+        if channel.send(&self.payload).is_ok() {
+            match probe.read_back(&self.payload) {
+                Ok(Some(readback)) => {
+                    self.readback = Some(readback);
+                    self.status = Status::Sent;
+                    return;
+                }
+                // No read-back yet: the row stays `sending` until a later channel read.
+                Ok(None) => return,
+                Err(_) => {}
+            }
         }
         self.status = Status::Uncertain;
         if !self.alarmed {
@@ -138,6 +185,12 @@ mod tests {
             Ok(self.0.take())
         }
     }
+    struct TimeoutProbe;
+    impl Probe for TimeoutProbe {
+        fn read_back(&mut self, _: &str) -> Result<Option<String>, String> {
+            Err("probe timed out".into())
+        }
+    }
     #[derive(Default)]
     struct FakeAlarm(usize);
     impl Alarm for FakeAlarm {
@@ -172,7 +225,7 @@ mod tests {
         let mut receipt = Receipt::new("r1", "chat", "hello", "rev-1");
         assert!(receipt.approve("hello", "rev-1"));
         let mut channel = FakeChannel::default();
-        let mut probe = FakeProbe(None);
+        let mut probe = TimeoutProbe;
         let mut alarm = FakeAlarm::default();
         receipt.send_once(&mut channel, &mut probe, &mut alarm);
         for _ in 0..3 {
@@ -181,5 +234,40 @@ mod tests {
         assert_eq!(receipt.status, Status::Uncertain);
         assert_eq!(channel.sends, 1);
         assert_eq!(alarm.0, 1);
+    }
+
+    #[test]
+    fn table_has_no_way_back_to_approved_after_the_channel() {
+        use Status::*;
+        for from in [Sending, Sent, Uncertain] {
+            assert!(!allowed(from, Approved));
+        }
+        assert!(!allowed(Sending, PendingApproval));
+        assert!(allowed(Uncertain, Sent));
+    }
+
+    #[test]
+    fn empty_read_back_leaves_the_row_sending() {
+        let mut receipt = Receipt::new("r1", "chat", "hello", "rev-1");
+        assert!(receipt.approve("hello", "rev-1"));
+        receipt.send_once(
+            &mut FakeChannel::default(),
+            &mut FakeProbe(None),
+            &mut FakeAlarm::default(),
+        );
+        assert_eq!(receipt.status, Status::Sending);
+    }
+
+    #[test]
+    fn a_sent_receipt_cannot_be_approved_again() {
+        let mut receipt = Receipt::new("r1", "chat", "hello", "rev-1");
+        assert!(receipt.approve("hello", "rev-1"));
+        receipt.send_once(
+            &mut FakeChannel::default(),
+            &mut FakeProbe(Some("m".into())),
+            &mut FakeAlarm::default(),
+        );
+        assert!(!receipt.approve("hello", "rev-1"));
+        assert_eq!(receipt.status, Status::Sent);
     }
 }

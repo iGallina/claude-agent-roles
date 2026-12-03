@@ -73,6 +73,9 @@ fn tick(home: &std::path::Path, rest: &[String]) -> Res<i32> {
     for line in crate::desk::cli::tick(home, now)? {
         println!("{line}");
     }
+    for line in crate::receipt::cli::tick(home, now)? {
+        println!("{line}");
+    }
     Ok(code)
 }
 
