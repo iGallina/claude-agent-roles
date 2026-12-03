@@ -71,23 +71,23 @@ mod tests {
 
     #[test]
     fn unset_is_refused() {
-        assert_eq!(run(None, Some("/home/u1")).unwrap_err().code, ISOLATION);
+        assert_eq!(run(None, Some("/srv/u1")).unwrap_err().code, ISOLATION);
     }
 
     #[test]
     fn empty_is_refused() {
-        assert_eq!(run(Some(""), Some("/home/u1")).unwrap_err().code, ISOLATION);
+        assert_eq!(run(Some(""), Some("/srv/u1")).unwrap_err().code, ISOLATION);
     }
 
     #[test]
     fn relative_is_refused() {
-        assert_eq!(run(Some("tmp/x"), Some("/home/u1")).unwrap_err().code, ISOLATION);
+        assert_eq!(run(Some("tmp/x"), Some("/srv/u1")).unwrap_err().code, ISOLATION);
     }
 
     #[test]
     fn default_homes_are_refused() {
-        for p in ["/home/u1/.paseo", "/home/u1/.rolekit", "/home/u1", "/home/u1/", "/home/u1/.paseo/", "/home/u1/./.paseo", "/home/u1/a/../.rolekit"] {
-            assert_eq!(run(Some(p), Some("/home/u1")).unwrap_err().code, ISOLATION, "{p}");
+        for p in ["/srv/u1/.paseo", "/srv/u1/.rolekit", "/srv/u1", "/srv/u1/", "/srv/u1/.paseo/", "/srv/u1/./.paseo", "/srv/u1/a/../.rolekit"] {
+            assert_eq!(run(Some(p), Some("/srv/u1")).unwrap_err().code, ISOLATION, "{p}");
         }
     }
 
@@ -105,12 +105,12 @@ mod tests {
     #[test]
     fn a_temp_dir_is_accepted() {
         let d = tempfile::tempdir().unwrap();
-        let got = run(Some(d.path().to_str().unwrap()), Some("/home/u1")).unwrap();
+        let got = run(Some(d.path().to_str().unwrap()), Some("/srv/u1")).unwrap();
         assert_eq!(got, d.path());
     }
 
     #[test]
     fn a_dir_below_the_real_home_is_accepted() {
-        assert!(run(Some("/home/u1/sandbox"), Some("/home/u1")).is_ok());
+        assert!(run(Some("/srv/u1/sandbox"), Some("/srv/u1")).is_ok());
     }
 }
