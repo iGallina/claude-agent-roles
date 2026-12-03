@@ -1,10 +1,10 @@
-use super::{migrate, sql, view};
+use super::{sql, view};
 use crate::error::{DRIFT, Fail, NONE, Res, fail};
 use crate::store::write_atomic;
 use rusqlite::Connection;
-use std::fs::{self, DirBuilder, OpenOptions};
+use std::fs::{self, DirBuilder};
 use std::io::ErrorKind;
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Eq, PartialEq)]
@@ -69,6 +69,7 @@ fn directory(path: &Path) -> Res<()> {
 }
 
 pub struct ScopedStore {
+    home: PathBuf,
     base: PathBuf,
     scope: Scope,
 }
@@ -79,28 +80,22 @@ impl ScopedStore {
         let base = root.join(scope.as_str());
         directory(&root)?;
         directory(&base)?;
-        Ok(Self { base, scope })
+        Ok(Self {
+            home: home.to_path_buf(),
+            base,
+            scope,
+        })
     }
 
     pub fn scope(&self) -> &str {
         self.scope.as_str()
     }
 
+    /// The one store `rolekit.db` (STO-1); every desk table keys its rows by `scope`. The scope
+    /// directory keeps only `desk.md` and the lock.
     pub fn connect(&self) -> Res<Connection> {
-        let path = self.base.join("desk.sqlite3");
-        match OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&path)
-        {
-            Ok(_) => {}
-            Err(error) if error.kind() == ErrorKind::AlreadyExists => {}
-            Err(error) => return Err(io(error)),
-        }
-        check_store_mode(&path)?;
-        let db = sql(Connection::open(path))?;
-        migrate(&db)?;
+        let db = crate::ledger::open(&self.home)?;
+        check_store_mode(&self.home.join(crate::db::DB_FILE))?;
         Ok(db)
     }
 

@@ -10,7 +10,6 @@ use crate::error::{DRIFT, Fail, NONE, Res, USAGE, fail};
 use crate::runner::{Fake, Runner};
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use std::collections::BTreeMap;
-use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 
 pub fn migrate(db: &Connection) -> Res<()> {
@@ -419,24 +418,20 @@ fn run_drill(home: &Path) -> Res<()> {
             "scoped Markdown",
         )?;
     }
-    let lease_file = root.path().join("rolekit.db");
-    std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(&lease_file)
-        .map_err(|e| Fail {
-            code: DRIFT,
-            msg: format!("desk drill lease file: {e}"),
-        })?;
-    let leases = sql(Connection::open(&lease_file))?;
-    sql(leases
-        .execute_batch("CREATE TABLE leases (holder_session_id TEXT, scope TEXT, state TEXT)"))?;
+    // The reader's lease lives in the one store (STO-1, `leases` of the ledger).
+    let leases = crate::ledger::open(root.path())?;
     let reader_id = Fake::in_memory().spawn(&["scope=client-b".into()])?;
-    sql(leases.execute(
-        "INSERT INTO leases VALUES (?1, 'client-b', 'active')",
-        [&reader_id],
-    ))?;
+    crate::leases::bind(
+        &leases,
+        &crate::leases::Bind {
+            role_key: "reader+b",
+            session_id: &reader_id,
+            spawned_by_role: None,
+            reply_to_role: None,
+            scope: "client-b",
+        },
+        &crate::clock::now()?,
+    )?;
     let reader_scope = boundary::reader_scope(root.path(), Some(&reader_id), None)?;
     let reader_store = boundary::ScopedStore::open(root.path(), reader_scope)?;
     assert(

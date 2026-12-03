@@ -215,3 +215,33 @@ fn set_refuses_a_key_whose_lease_holder_is_live() {
         .unwrap();
     assert_eq!(holder, y);
 }
+
+/// STO-1: the desk view writes to the one store; no second SQLite file appears.
+#[test]
+fn desk_view_uses_the_one_store() {
+    let b = Box_::sandbox();
+    let r = b.run_at(T0, &["desk", "view", "--scope", "client-a"], FAKE);
+    assert_eq!(r.code, 0, "{}", r.err);
+    let mut sqlite = vec![];
+    let mut dirs = vec![b.path().to_path_buf()];
+    while let Some(d) = dirs.pop() {
+        for e in std::fs::read_dir(&d).unwrap().flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                dirs.push(p);
+            } else if std::fs::read(&p).is_ok_and(|t| t.starts_with(b"SQLite format 3\0")) {
+                sqlite.push(p);
+            }
+        }
+    }
+    assert_eq!(sqlite, vec![b.path().join("rolekit.db")]);
+    let n: i64 = b
+        .db()
+        .query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE name = 'desk_view_row'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(n, 1);
+}
