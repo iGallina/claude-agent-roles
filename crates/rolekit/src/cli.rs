@@ -43,6 +43,24 @@ const DRILLS: &[(&str, DrillOwner)] = &[
     ("adapter", DrillOwner::Doctor),
 ];
 
+/// `rolekit tick [--now TIME]`: the monitor tick, then the ledger tick, at one clock.
+fn tick(home: &std::path::Path, rest: &[String]) -> Res<i32> {
+    let code = mon_cli::run(home, "tick", rest)?; // checks the line and prints monitor alarms
+    let now = match rest {
+        [flag, t] if flag == "--now" => clock::parse_rfc3339(t).expect("mon_cli checked --now"),
+        _ => clock::now_secs()?,
+    };
+    let runner = runner::from_env(home)?;
+    for line in crate::ledger::cli::tick(home, runner.as_ref(), now)? {
+        println!("{line}");
+    }
+    let at = clock::rfc3339(now);
+    for line in crate::wiring_lifecycle::tick(home, runner.as_ref(), &at)? {
+        println!("{line}");
+    }
+    Ok(code)
+}
+
 /// `rolekit status`: one block with the counters of the ledger, the desk and the doctor.
 fn status(home: &std::path::Path, rest: &[String]) -> Res<i32> {
     if !rest.is_empty() {
@@ -121,6 +139,9 @@ fn run(args: &[String]) -> Res<i32> {
     }
     if cmd == "status" {
         return status(&home, rest);
+    }
+    if cmd == "tick" {
+        return tick(&home, rest);
     }
     if mon_cli::COMMANDS.contains(&cmd.as_str()) {
         return mon_cli::run(&home, cmd, rest);

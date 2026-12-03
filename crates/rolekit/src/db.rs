@@ -16,6 +16,8 @@ pub const MIGRATIONS: &[(&str, &str)] = &[
     ("monitor", include_str!("../migrations/monitor.sql")),
     ("ledger", crate::ledger::MIGRATION),
     ("pools", crate::pools::SCHEMA_SQL),
+    // Lifecycle (Phase 3): the `done_when` command of an ephemeral brief (LIF-8).
+    ("lifecycle", "ALTER TABLE leases ADD COLUMN done_when TEXT;"),
 ];
 
 const MIGRATION_LOG: &str = "CREATE TABLE IF NOT EXISTS schema_migrations (area TEXT PRIMARY KEY, applied_at TEXT NOT NULL);";
@@ -97,6 +99,7 @@ pub fn open(home: &Path) -> Res<Connection> {
         );
     }
     let conn = Connection::open(&p).map_err(db_fail)?;
+    persist_wal(&conn);
     conn.busy_timeout(std::time::Duration::from_secs(5))
         .map_err(db_fail)?;
     Ok(conn)

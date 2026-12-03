@@ -15,6 +15,12 @@ fn main() {
     if let Some(head) = from_git(&["rev-parse", "--git-path", "HEAD"]) {
         println!("cargo:rerun-if-changed={head}");
     }
+    // A commit moves the branch ref, not HEAD: watch the ref file too (worktree-safe).
+    if let Some(r) = from_git(&["symbolic-ref", "-q", "HEAD"])
+        && let Some(path) = from_git(&["rev-parse", "--git-path", &r])
+    {
+        println!("cargo:rerun-if-changed={path}");
+    }
     let sha = std::env::var("ROLEKIT_GIT_SHA")
         .ok()
         .filter(|s| !s.is_empty())

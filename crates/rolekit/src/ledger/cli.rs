@@ -240,3 +240,21 @@ fn run(cmd: &str, rest: &[String], home: &Path, runner: &dyn Runner) -> Res<i32>
     }
     Ok(OK)
 }
+
+/// The ledger part of `rolekit tick` at `now` (seconds): `stopped-no-report` rows and overdue-ask
+/// alarms. Called by the one `tick` command in `cli.rs`.
+pub fn tick(home: &Path, runner: &dyn Runner, now: i64) -> Res<Vec<String>> {
+    let conn = open(home)?;
+    let roster = FileRoster::load(home)?;
+    let events = crate::wiring::DbEvents { conn: &conn };
+    let l = Ledger {
+        conn: &conn,
+        now,
+        roster: &roster,
+        door: &TestDoor,
+        admission: &AllowAll,
+        events: &events,
+        runner,
+    };
+    super::tick::tick(&l)
+}
