@@ -19,8 +19,10 @@ const USAGE_TEXT: &str = "usage: rolekit <command>
   whoami                               the caller's key (from ROLEKIT_SESSION)
   sweep                                drop archived or gone ephemeral entries
   report ask answer escalate delegate pending ack send deliver status drill   ledger verbs
-  drill <name>                         blind-reader lost-reply replace-holder spawn-gates closed-pool adapter
+  drill <name>                         blind-reader lost-reply replace-holder spawn-gates closed-pool adapter desk-flood
 key: <role> | <role>+<area> | <role>/<task name> (ephemeral roles)
+  desk <view|audit-sample> --scope S   owner desk view or weekly audit sample
+  drill desk-flood --steps 6-8          offline executor-lane drill
 env: ROLEKIT_HOME (required), ROLEKIT_NOW (RFC 3339 clock), ROLEKIT_RUNNER (fake)";
 
 /// Which module runs a drill.
@@ -31,6 +33,7 @@ enum DrillOwner {
     Lifecycle,
     Spawn,
     Doctor,
+    DeskExec,
 }
 
 /// One table for every `rolekit drill <name>`.
@@ -41,6 +44,7 @@ const DRILLS: &[(&str, DrillOwner)] = &[
     ("spawn-gates", DrillOwner::Spawn),
     ("closed-pool", DrillOwner::Spawn),
     ("adapter", DrillOwner::Doctor),
+    ("desk-flood", DrillOwner::DeskExec),
 ];
 
 /// `rolekit tick [--now TIME]`: the monitor tick, then the ledger tick, at one clock.
@@ -94,6 +98,14 @@ fn drill(home: &std::path::Path, rest: &[String]) -> Res<i32> {
         DrillOwner::Spawn => crate::spawn::cli_cmd::dispatch("drill", rest, home),
         DrillOwner::Doctor => {
             crate::doctor::dispatch("drill", rest, home).expect("doctor owns drill")
+        }
+        // The desk-exec drill has steps 6-8 only: `drill desk-flood` runs them.
+        DrillOwner::DeskExec => {
+            let all = ["desk-flood", "--steps", "6-8"].map(String::from);
+            let args = if rest.len() == 1 { &all[..] } else { rest };
+            crate::desk_executor::dispatch("drill", args, home)
+                .unwrap_or_else(|| fail(USAGE, "usage: rolekit drill desk-flood [--steps 6-8]"))
+                .map(|()| OK)
         }
     }
 }
@@ -153,6 +165,10 @@ fn run(args: &[String]) -> Res<i32> {
     }
     if crate::spawn::cli_cmd::handles(cmd) {
         return crate::spawn::cli_cmd::dispatch(cmd, rest, &home);
+    }
+    // The desk store check of `doctor` runs first: it returns only on a blocker.
+    if let Some(result) = crate::desk_executor::dispatch(cmd, rest, &home) {
+        return result.map(|()| OK);
     }
     if let Some(r) = crate::doctor::dispatch(cmd, rest, &home) {
         return r;

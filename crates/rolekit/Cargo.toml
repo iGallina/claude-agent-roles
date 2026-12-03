@@ -16,8 +16,7 @@ fs2 = "0.4.3"
 rusqlite = { version = "0.41.1", features = ["bundled"] }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
-
-[dev-dependencies]
+# The desk-flood drill makes its sandbox with tempfile at run time.
 tempfile = "3.27.0"
 
 # Acceptance tests of lane accept-a (phases 1 and 2): black box, under tests/accept/.

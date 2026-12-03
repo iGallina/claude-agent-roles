@@ -57,6 +57,7 @@ pub fn open(home: &Path) -> Res<Connection> {
         msg: format!("{}: {e}", home.display()),
     })?;
     let conn = Connection::open(home.join(DB_FILE)).map_err(db)?;
+    crate::db::private(&home.join(DB_FILE))?;
     apply_migration(&conn)?;
     Ok(conn)
 }

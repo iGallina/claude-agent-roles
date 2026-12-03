@@ -23,3 +23,6 @@ pub mod state;
 pub mod store;
 pub mod wiring;
 pub mod wiring_lifecycle;
+
+#[path = "desk/executor.rs"]
+pub mod desk_executor;
