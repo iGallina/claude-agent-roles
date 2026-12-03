@@ -27,7 +27,13 @@ pub fn t0_plus(secs: i64) -> String {
 
 /// A UUID-shaped string built at run time (the leak scan refuses UUID literals in the repo).
 pub fn uuid_shaped(n: u32) -> String {
-    format!("{n:08x}-{:04x}-4{:03x}-8{:03x}-{:012x}", n & 0xffff, n & 0xfff, n & 0xfff, n)
+    format!(
+        "{n:08x}-{:04x}-4{:03x}-8{:03x}-{:012x}",
+        n & 0xffff,
+        n & 0xfff,
+        n & 0xfff,
+        n
+    )
 }
 
 pub struct Run {
@@ -39,13 +45,20 @@ pub struct Run {
 impl Run {
     /// Stdout lines that start with `prefix`.
     pub fn lines(&self, prefix: &str) -> Vec<String> {
-        self.out.lines().filter(|l| l.starts_with(prefix)).map(str::to_string).collect()
+        self.out
+            .lines()
+            .filter(|l| l.starts_with(prefix))
+            .map(str::to_string)
+            .collect()
     }
     pub fn first_line(&self) -> &str {
         self.out.lines().next().unwrap_or("")
     }
     pub fn all(&self) -> String {
-        format!("exit {}\n--- stdout\n{}--- stderr\n{}", self.code, self.out, self.err)
+        format!(
+            "exit {}\n--- stdout\n{}--- stderr\n{}",
+            self.code, self.out, self.err
+        )
     }
 }
 
@@ -159,7 +172,10 @@ impl Sandbox {
                 let p = e.path();
                 if p.is_dir() {
                     dirs.push(p);
-                } else if std::fs::read(&p).map(|b| b.starts_with(b"SQLite format 3\0")).unwrap_or(false) {
+                } else if std::fs::read(&p)
+                    .map(|b| b.starts_with(b"SQLite format 3\0"))
+                    .unwrap_or(false)
+                {
                     out.push(p);
                 }
             }
@@ -170,16 +186,34 @@ impl Sandbox {
     /// The one store file.
     pub fn store(&self) -> PathBuf {
         let f = self.sqlite_files();
-        assert_eq!(f.len(), 1, "expected one SQLite file under ROLEKIT_HOME, found {f:?}");
+        assert_eq!(
+            f.len(),
+            1,
+            "expected one SQLite file under ROLEKIT_HOME, found {f:?}"
+        );
         f.into_iter().next().unwrap()
     }
 
     /// Rows of a read-only query on the store, as JSON objects.
     pub fn sql(&self, query: &str) -> Vec<Value> {
-        let o = Command::new("sqlite3").arg("-readonly").arg("-json").arg(self.store()).arg(query).output().unwrap();
-        assert!(o.status.success(), "sqlite3 {query}: {}", String::from_utf8_lossy(&o.stderr));
+        let o = Command::new("sqlite3")
+            .arg("-readonly")
+            .arg("-json")
+            .arg(self.store())
+            .arg(query)
+            .output()
+            .unwrap();
+        assert!(
+            o.status.success(),
+            "sqlite3 {query}: {}",
+            String::from_utf8_lossy(&o.stderr)
+        );
         let t = String::from_utf8_lossy(&o.stdout);
-        if t.trim().is_empty() { vec![] } else { serde_json::from_str(&t).unwrap() }
+        if t.trim().is_empty() {
+            vec![]
+        } else {
+            serde_json::from_str(&t).unwrap()
+        }
     }
 
     /// One scalar from the store.
@@ -198,7 +232,9 @@ impl Sandbox {
 
     /// Count of rows of `table` that match `where_`.
     pub fn count(&self, table: &str, where_: &str) -> i64 {
-        self.scalar(&format!("SELECT COUNT(*) AS n FROM {table} WHERE {where_}")).as_i64().unwrap()
+        self.scalar(&format!("SELECT COUNT(*) AS n FROM {table} WHERE {where_}"))
+            .as_i64()
+            .unwrap()
     }
 
     // ---- fake adapter ----
@@ -252,7 +288,11 @@ impl Sandbox {
                 "researcher": {"kind": "ephemeral", "parent": "pm", "may_spawn": []}
             }
         });
-        std::fs::write(self.home().join("roster.json"), serde_json::to_vec_pretty(&roster).unwrap()).unwrap();
+        std::fs::write(
+            self.home().join("roster.json"),
+            serde_json::to_vec_pretty(&roster).unwrap(),
+        )
+        .unwrap();
     }
 
     /// Starts a fake session for `key` and binds it (operator `set`). Returns the session id.
@@ -266,7 +306,10 @@ impl Sandbox {
     /// fake adapter started with label `role=<child>`.
     pub fn delegate(&self, parent_sid: &str, child: &str) -> String {
         let brief = self.file(&format!("brief-{child}.md"), "do the task");
-        self.ok_as(parent_sid, &["delegate", "--role", child, "--payload", &brief]);
+        self.ok_as(
+            parent_sid,
+            &["delegate", "--role", child, "--payload", &brief],
+        );
         let ids = self.sessions(&[&format!("role={child}")]);
         assert_eq!(ids.len(), 1, "one session for {child}: {ids:?}");
         ids[0].clone()
@@ -274,11 +317,18 @@ impl Sandbox {
 
     /// Rows of `messages` for `to_role`.
     pub fn messages_to(&self, to_role: &str) -> Vec<Value> {
-        self.sql(&format!("SELECT * FROM messages WHERE to_role = '{to_role}' ORDER BY id"))
+        self.sql(&format!(
+            "SELECT * FROM messages WHERE to_role = '{to_role}' ORDER BY id"
+        ))
     }
 
     /// Writes an `ask` options file. `options` is a list of `(label, effect, undo)`.
-    pub fn options(&self, name: &str, options: &[(&str, &str, Option<&str>)], recommended: usize) -> String {
+    pub fn options(
+        &self,
+        name: &str,
+        options: &[(&str, &str, Option<&str>)],
+        recommended: usize,
+    ) -> String {
         let opts: Vec<Value> = options
             .iter()
             .map(|(label, effect, undo)| serde_json::json!({"label": label, "effect": effect, "undo": undo}))
