@@ -69,11 +69,14 @@ fn drill(home: &std::path::Path, rest: &[String]) -> Res<i32> {
         DrillOwner::Monitor => mon_cli::run(home, "drill", rest),
         DrillOwner::Ledger => {
             let runner = runner::from_env(home)?;
-            crate::ledger::cli::dispatch("drill", rest, home, runner.as_ref()).expect("listed command")
+            crate::ledger::cli::dispatch("drill", rest, home, runner.as_ref())
+                .expect("listed command")
         }
         DrillOwner::Lifecycle => crate::lifecycle::drill::run(rest).map(|()| OK),
         DrillOwner::Spawn => crate::spawn::cli_cmd::dispatch("drill", rest, home),
-        DrillOwner::Doctor => crate::doctor::dispatch("drill", rest, home).expect("doctor owns drill"),
+        DrillOwner::Doctor => {
+            crate::doctor::dispatch("drill", rest, home).expect("doctor owns drill")
+        }
     }
 }
 
@@ -124,7 +127,8 @@ fn run(args: &[String]) -> Res<i32> {
     }
     if crate::ledger::cli::COMMANDS.contains(&cmd.as_str()) {
         let runner = runner::from_env(&home)?;
-        return crate::ledger::cli::dispatch(cmd, rest, &home, runner.as_ref()).expect("listed command");
+        return crate::ledger::cli::dispatch(cmd, rest, &home, runner.as_ref())
+            .expect("listed command");
     }
     if crate::spawn::cli_cmd::handles(cmd) {
         return crate::spawn::cli_cmd::dispatch(cmd, rest, &home);

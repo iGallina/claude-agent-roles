@@ -20,7 +20,13 @@ pub fn resolve(conn: &Connection, session: Option<&str>) -> Res<Caller> {
     };
     match leases::by_session(conn, id)? {
         Some(l) if l.state == "active" => Ok(Caller::Session(l)),
-        Some(l) => Err(refuse("LSE-3", format!("the lease of {} is {}; a retired session changes no state", l.role_key, l.state))),
+        Some(l) => Err(refuse(
+            "LSE-3",
+            format!(
+                "the lease of {} is {}; a retired session changes no state",
+                l.role_key, l.state
+            ),
+        )),
         None => Err(refuse("GEN-6", "ROLEKIT_SESSION names no lease")),
     }
 }
@@ -33,7 +39,10 @@ impl Caller {
     pub fn lease(&self, verb: &str) -> Res<&Lease> {
         match self {
             Caller::Session(l) => Ok(l),
-            Caller::Operator => Err(refuse("GEN-6", format!("`{verb}` is a session verb: set {SESSION_VAR}"))),
+            Caller::Operator => Err(refuse(
+                "GEN-6",
+                format!("`{verb}` is a session verb: set {SESSION_VAR}"),
+            )),
         }
     }
 }

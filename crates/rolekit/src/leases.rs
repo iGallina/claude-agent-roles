@@ -16,7 +16,8 @@ pub struct Lease {
     pub scope: String,
 }
 
-const COLS: &str = "id, role_key, generation, state, holder_session_id, spawned_by_role, reply_to_role, scope";
+const COLS: &str =
+    "id, role_key, generation, state, holder_session_id, spawned_by_role, reply_to_role, scope";
 
 fn row(r: &rusqlite::Row) -> rusqlite::Result<Lease> {
     Ok(Lease {
@@ -51,23 +52,41 @@ pub fn bind(conn: &Connection, b: &Bind, at: &str) -> Res<Lease> {
     }
     conn.execute_batch("BEGIN IMMEDIATE").map_err(db)?;
     let out = bind_inner(conn, b, at);
-    conn.execute_batch(if out.is_ok() { "COMMIT" } else { "ROLLBACK" }).map_err(db)?;
+    conn.execute_batch(if out.is_ok() { "COMMIT" } else { "ROLLBACK" })
+        .map_err(db)?;
     out
 }
 
 fn bind_inner(conn: &Connection, b: &Bind, at: &str) -> Res<Lease> {
     if active(conn, b.role_key)?.is_some() {
-        return Err(refuse("LSE-1", format!("{} already has an active lease; retire it first", b.role_key)));
+        return Err(refuse(
+            "LSE-1",
+            format!(
+                "{} already has an active lease; retire it first",
+                b.role_key
+            ),
+        ));
     }
     let taken: Option<String> = conn
-        .query_row("SELECT role_key FROM leases WHERE holder_session_id = ?1 AND state = 'active'", [b.session_id], |r| r.get(0))
+        .query_row(
+            "SELECT role_key FROM leases WHERE holder_session_id = ?1 AND state = 'active'",
+            [b.session_id],
+            |r| r.get(0),
+        )
         .optional()
         .map_err(db)?;
     if let Some(k) = taken {
-        return Err(refuse("LSE-1", format!("session already holds {k}; one session, one role key")));
+        return Err(refuse(
+            "LSE-1",
+            format!("session already holds {k}; one session, one role key"),
+        ));
     }
     let generation: i64 = conn
-        .query_row("SELECT COALESCE(MAX(generation), 0) + 1 FROM leases WHERE role_key = ?1", [b.role_key], |r| r.get(0))
+        .query_row(
+            "SELECT COALESCE(MAX(generation), 0) + 1 FROM leases WHERE role_key = ?1",
+            [b.role_key],
+            |r| r.get(0),
+        )
         .map_err(db)?;
     conn.execute(
         "INSERT INTO leases (role_key, generation, state, holder_session_id, spawned_by_role, reply_to_role, scope, updated_at)
@@ -89,14 +108,24 @@ fn bind_inner(conn: &Connection, b: &Bind, at: &str) -> Res<Lease> {
 
 /// The `active` lease of a role key.
 pub fn active(conn: &Connection, role_key: &str) -> Res<Option<Lease>> {
-    conn.query_row(&format!("SELECT {COLS} FROM leases WHERE role_key = ?1 AND state = 'active'"), [role_key], row).optional().map_err(db)
+    conn.query_row(
+        &format!("SELECT {COLS} FROM leases WHERE role_key = ?1 AND state = 'active'"),
+        [role_key],
+        row,
+    )
+    .optional()
+    .map_err(db)
 }
 
 /// The newest lease of a role key in any state (for the scope of an operator send).
 pub fn latest(conn: &Connection, role_key: &str) -> Res<Option<Lease>> {
-    conn.query_row(&format!("SELECT {COLS} FROM leases WHERE role_key = ?1 ORDER BY generation DESC LIMIT 1"), [role_key], row)
-        .optional()
-        .map_err(db)
+    conn.query_row(
+        &format!("SELECT {COLS} FROM leases WHERE role_key = ?1 ORDER BY generation DESC LIMIT 1"),
+        [role_key],
+        row,
+    )
+    .optional()
+    .map_err(db)
 }
 
 /// The newest lease that carries this session id, in any state. Callers read the id only here and
@@ -115,12 +144,18 @@ pub fn by_session(conn: &Connection, session_id: &str) -> Res<Option<Lease>> {
 pub fn active_children(conn: &Connection) -> Res<Vec<Lease>> {
     let mut st =
         conn.prepare(&format!("SELECT {COLS} FROM leases WHERE state = 'active' AND reply_to_role IS NOT NULL ORDER BY id")).map_err(db)?;
-    st.query_map([], row).map_err(db)?.collect::<Result<_, _>>().map_err(db)
+    st.query_map([], row)
+        .map_err(db)?
+        .collect::<Result<_, _>>()
+        .map_err(db)
 }
 
 fn set_state(conn: &Connection, role_key: &str, from: &str, to: &str, at: &str) -> Res<bool> {
     let n = conn
-        .execute("UPDATE leases SET state = ?3, updated_at = ?4 WHERE role_key = ?1 AND state = ?2", params![role_key, from, to, at])
+        .execute(
+            "UPDATE leases SET state = ?3, updated_at = ?4 WHERE role_key = ?1 AND state = ?2",
+            params![role_key, from, to, at],
+        )
         .map_err(db)?;
     Ok(n > 0)
 }

@@ -26,8 +26,7 @@ pub struct Msg {
     pub report_state: Option<String>,
 }
 
-pub const MSG_COLS: &str =
-    "id, kind, from_role, to_role, scope, generation, door, status, payload_path, due_at, parent_id, origin, decided, report_state";
+pub const MSG_COLS: &str = "id, kind, from_role, to_role, scope, generation, door, status, payload_path, due_at, parent_id, origin, decided, report_state";
 
 pub fn msg_row(r: &rusqlite::Row) -> rusqlite::Result<Msg> {
     Ok(Msg {
@@ -49,7 +48,14 @@ pub fn msg_row(r: &rusqlite::Row) -> rusqlite::Result<Msg> {
 }
 
 pub fn get(l: &Ledger, id: i64) -> Res<Option<Msg>> {
-    l.conn.query_row(&format!("SELECT {MSG_COLS} FROM messages WHERE id = ?1"), [id], msg_row).optional().map_err(db)
+    l.conn
+        .query_row(
+            &format!("SELECT {MSG_COLS} FROM messages WHERE id = ?1"),
+            [id],
+            msg_row,
+        )
+        .optional()
+        .map_err(db)
 }
 
 /// Input to `enqueue`: the fields code computed, never fields a session supplied.
@@ -78,14 +84,29 @@ pub fn enqueue(l: &Ledger, m: NewMsg) -> Res<Msg> {
     if m.scope.is_empty() {
         return Err(refuse("STO-2", "a row needs a non-empty scope"));
     }
-    for a in [Some(m.from_role), m.to_role, m.reply_to_role, m.spawned_by_role].into_iter().flatten() {
+    for a in [
+        Some(m.from_role),
+        m.to_role,
+        m.reply_to_role,
+        m.spawned_by_role,
+    ]
+    .into_iter()
+    .flatten()
+    {
         if !addr::is_role_key(a) {
             return Err(refuse("KEY-5", format!("address {a:?} is not a role key")));
         }
     }
     if let Some(k) = m.idempotency_key
-        && let Some(id) =
-            l.conn.query_row("SELECT id FROM messages WHERE idempotency_key = ?1", [k], |r| r.get::<_, i64>(0)).optional().map_err(db)?
+        && let Some(id) = l
+            .conn
+            .query_row(
+                "SELECT id FROM messages WHERE idempotency_key = ?1",
+                [k],
+                |r| r.get::<_, i64>(0),
+            )
+            .optional()
+            .map_err(db)?
     {
         return Ok(get(l, id)?.expect("row exists"));
     }
@@ -120,7 +141,10 @@ pub fn enqueue(l: &Ledger, m: NewMsg) -> Res<Msg> {
 
 fn payload(path: &str) -> Res<&str> {
     if path.is_empty() || !std::path::Path::new(path).is_file() {
-        return Err(crate::error::Fail { code: crate::error::ERR, msg: format!("payload file {path:?} does not exist") });
+        return Err(crate::error::Fail {
+            code: crate::error::ERR,
+            msg: format!("payload file {path:?} does not exist"),
+        });
     }
     Ok(path)
 }
@@ -151,13 +175,28 @@ fn base<'a>(lease: &'a Lease, kind: &'a str) -> NewMsg<'a> {
 }
 
 /// `report --status <STATE> [--payload <PATH>]`: to `reply_to_role` of the caller lease.
-pub fn report(l: &Ledger, who: &Caller, state: &str, payload_path: Option<&str>, key: Option<&str>) -> Res<Msg> {
+pub fn report(
+    l: &Ledger,
+    who: &Caller,
+    state: &str,
+    payload_path: Option<&str>,
+    key: Option<&str>,
+) -> Res<Msg> {
     let lease = who.lease("report")?;
     if !["DONE", "BLOCKED", "PARTIAL"].contains(&state) {
-        return Err(refuse("VRB-1", format!("report state {state:?} is not DONE, BLOCKED or PARTIAL")));
+        return Err(refuse(
+            "VRB-1",
+            format!("report state {state:?} is not DONE, BLOCKED or PARTIAL"),
+        ));
     }
     let Some(to) = lease.reply_to_role.as_deref() else {
-        return Err(refuse("VRB-1", format!("{} has no reply_to_role: nobody receives a report", lease.role_key)));
+        return Err(refuse(
+            "VRB-1",
+            format!(
+                "{} has no reply_to_role: nobody receives a report",
+                lease.role_key
+            ),
+        ));
     };
     let parent = current_parent(l, lease)?;
     let path = payload_path.map(payload).transpose()?;
@@ -177,7 +216,13 @@ pub fn report(l: &Ledger, who: &Caller, state: &str, payload_path: Option<&str>,
 
 /// `ask --options <JSON_PATH> [--due <DURATION>]`: `two-way` has no receiver and proceeds; `one-way`
 /// goes to `reply_to_role` and waits. Returns the row and the first stdout line.
-pub fn ask(l: &Ledger, who: &Caller, spec: &AskSpec, due: Option<&str>, key: Option<&str>) -> Res<(Msg, String)> {
+pub fn ask(
+    l: &Ledger,
+    who: &Caller,
+    spec: &AskSpec,
+    due: Option<&str>,
+    key: Option<&str>,
+) -> Res<(Msg, String)> {
     let lease = who.lease("ask")?;
     let verdict = l.door.classify(spec)?;
     let parent = current_parent(l, lease)?;
@@ -198,29 +243,59 @@ pub fn ask(l: &Ledger, who: &Caller, spec: &AskSpec, due: Option<&str>, key: Opt
                 ..base(lease, "ask")
             },
         )?;
-        l.events.record("decided", &m.scope, &format!("ASK-{} {}", m.id, verdict.rule));
+        l.events.record(
+            "decided",
+            &m.scope,
+            &format!("ASK-{} {}", m.id, verdict.rule),
+        );
         return Ok((m, "PROCEED".into()));
     }
     let Some(to) = lease.reply_to_role.as_deref() else {
-        return Err(refuse("VRB-1", format!("{} has no reply_to_role: a one-way ask has nobody to wait for", lease.role_key)));
+        return Err(refuse(
+            "VRB-1",
+            format!(
+                "{} has no reply_to_role: a one-way ask has nobody to wait for",
+                lease.role_key
+            ),
+        ));
     };
-    let due_at = due.map(parse_duration).transpose()?.map(|s| crate::clock::rfc3339(l.now + s));
+    let due_at = due
+        .map(parse_duration)
+        .transpose()?
+        .map(|s| crate::clock::rfc3339(l.now + s));
     let m = enqueue(
         l,
-        NewMsg { to_role: Some(to), door: Some("one-way"), due_at, parent_id, origin, idempotency_key: key, ..base(lease, "ask") },
+        NewMsg {
+            to_role: Some(to),
+            door: Some("one-way"),
+            due_at,
+            parent_id,
+            origin,
+            idempotency_key: key,
+            ..base(lease, "ask")
+        },
     )?;
     let line = format!("WAIT ASK-{}", m.id);
     Ok((m, line))
 }
 
 /// `answer --id <ID> --payload <PATH>`: to `from_role` of row `<ID>`. Closes the ask.
-pub fn answer(l: &Ledger, who: &Caller, id: i64, payload_path: &str, key: Option<&str>) -> Res<Msg> {
+pub fn answer(
+    l: &Ledger,
+    who: &Caller,
+    id: i64,
+    payload_path: &str,
+    key: Option<&str>,
+) -> Res<Msg> {
     let lease = who.lease("answer")?;
     let Some(ask) = get(l, id)? else {
         return Err(refuse("VRB-1", format!("no row {id}")));
     };
     if ask.kind != "ask" || ask.to_role.as_deref() != Some(lease.role_key.as_str()) {
-        return Err(refuse("VRB-1", format!("row {id} is not an ask addressed to {}", lease.role_key)));
+        return Err(refuse(
+            "VRB-1",
+            format!("row {id} is not an ask addressed to {}", lease.role_key),
+        ));
     }
     let m = enqueue(
         l,
@@ -245,7 +320,9 @@ pub fn close_outcome(l: &Ledger, id: i64, role: &str, generation: i64, scope: &s
             params![id, role, generation, scope, l.now_text()],
         )
         .map_err(db)?;
-    l.conn.execute("UPDATE messages SET status = 'closed' WHERE id = ?1", [id]).map_err(db)?;
+    l.conn
+        .execute("UPDATE messages SET status = 'closed' WHERE id = ?1", [id])
+        .map_err(db)?;
     Ok(())
 }
 
@@ -253,10 +330,16 @@ pub fn close_outcome(l: &Ledger, id: i64, role: &str, generation: i64, scope: &s
 pub fn escalate(l: &Ledger, who: &Caller, payload_path: &str, key: Option<&str>) -> Res<Msg> {
     let lease = who.lease("escalate")?;
     let Some(reply) = lease.reply_to_role.as_deref() else {
-        return Err(refuse("VRB-1", format!("{} has no reply_to_role to escalate past", lease.role_key)));
+        return Err(refuse(
+            "VRB-1",
+            format!("{} has no reply_to_role to escalate past", lease.role_key),
+        ));
     };
     let Some(to) = l.roster.parent(reply) else {
-        return Err(refuse("VRB-1", format!("{reply} has no parent in the roster")));
+        return Err(refuse(
+            "VRB-1",
+            format!("{reply} has no parent in the roster"),
+        ));
     };
     let parent = current_parent(l, lease)?;
     enqueue(
@@ -274,11 +357,20 @@ pub fn escalate(l: &Ledger, who: &Caller, payload_path: &str, key: Option<&str>)
 
 /// `delegate --role <ROLE_KEY> --payload <PATH>`: the only verb that names a receiver, and it names
 /// a role key after admission. The origin of the parent row travels with the row (ORG-2).
-pub fn delegate(l: &Ledger, who: &Caller, role: &str, payload_path: &str, key: Option<&str>) -> Res<Msg> {
+pub fn delegate(
+    l: &Ledger,
+    who: &Caller,
+    role: &str,
+    payload_path: &str,
+    key: Option<&str>,
+) -> Res<Msg> {
     let lease = who.lease("delegate")?;
     addr::parse(role)?;
     if !l.roster.has_type(addr::role_type(role)) {
-        return Err(refuse("KEY-4", format!("role type {:?} is not in the roster", addr::role_type(role))));
+        return Err(refuse(
+            "KEY-4",
+            format!("role type {:?} is not in the roster", addr::role_type(role)),
+        ));
     }
     l.admission.admit(&lease.role_key, role)?;
     let parent = current_parent(l, lease)?;
@@ -302,7 +394,10 @@ pub fn pending(l: &Ledger, who: &Caller) -> Res<Vec<Msg>> {
         .conn
         .prepare(&format!("SELECT {MSG_COLS} FROM messages WHERE to_role = ?1 AND status IN ('queued','delivered') ORDER BY id"))
         .map_err(db)?;
-    st.query_map([&lease.role_key], msg_row).map_err(db)?.collect::<Result<_, _>>().map_err(db)
+    st.query_map([&lease.role_key], msg_row)
+        .map_err(db)?
+        .collect::<Result<_, _>>()
+        .map_err(db)
 }
 
 /// `ack --id <ID>`: the receipt. Only the holder of the target role, at the current generation.
@@ -316,17 +411,29 @@ pub fn ack_at(l: &Ledger, lease: &Lease, id: i64) -> Res<Msg> {
     match leases::active(l.conn, &lease.role_key)? {
         Some(cur) if cur.generation == lease.generation => {}
         _ => {
-            return Err(refuse("LSE-3", format!("generation {} of {} is stale", lease.generation, lease.role_key)));
+            return Err(refuse(
+                "LSE-3",
+                format!(
+                    "generation {} of {} is stale",
+                    lease.generation, lease.role_key
+                ),
+            ));
         }
     }
     let Some(m) = get(l, id)? else {
         return Err(refuse("VRB-1", format!("no row {id}")));
     };
     if m.to_role.as_deref() != Some(lease.role_key.as_str()) {
-        return Err(refuse("VRB-1", format!("row {id} is not addressed to {}", lease.role_key)));
+        return Err(refuse(
+            "VRB-1",
+            format!("row {id} is not addressed to {}", lease.role_key),
+        ));
     }
     if m.status == "queued" {
-        return Err(refuse("MSG-1", format!("row {id} was not delivered yet; a receipt follows a delivery")));
+        return Err(refuse(
+            "MSG-1",
+            format!("row {id} was not delivered yet; a receipt follows a delivery"),
+        ));
     }
     if m.status == "delivered" {
         l.conn
@@ -335,7 +442,9 @@ pub fn ack_at(l: &Ledger, lease: &Lease, id: i64) -> Res<Msg> {
                 params![id, lease.role_key, lease.generation, lease.scope, l.now_text()],
             )
             .map_err(db)?;
-        l.conn.execute("UPDATE messages SET status = 'acked' WHERE id = ?1", [id]).map_err(db)?;
+        l.conn
+            .execute("UPDATE messages SET status = 'acked' WHERE id = ?1", [id])
+            .map_err(db)?;
         l.events.record("acked", &m.scope, &format!("{id}"));
         // An accepted report is its own outcome.
         if m.kind == "report" || m.kind == "stopped-no-report" || m.kind == "answer" {
@@ -347,19 +456,38 @@ pub fn ack_at(l: &Ledger, lease: &Lease, id: i64) -> Res<Msg> {
 
 /// Operator `send --to-role <ROLE_KEY> --payload <PATH>`. A session caller is refused (VRB-4); a
 /// session id as the target is refused and stores no row (VRB-3).
-pub fn send(l: &Ledger, who: &Caller, to_role: &str, payload_path: &str, scope: Option<&str>, key: Option<&str>) -> Res<Msg> {
+pub fn send(
+    l: &Ledger,
+    who: &Caller,
+    to_role: &str,
+    payload_path: &str,
+    scope: Option<&str>,
+    key: Option<&str>,
+) -> Res<Msg> {
     if matches!(who, Caller::Session(_)) {
-        return Err(refuse("VRB-4", "send --to-role is an operator verb; a session calls report, ask, answer, escalate or delegate"));
+        return Err(refuse(
+            "VRB-4",
+            "send --to-role is an operator verb; a session calls report, ask, answer, escalate or delegate",
+        ));
     }
     addr::parse(to_role)?;
     if !l.roster.has_type(addr::role_type(to_role)) {
-        return Err(refuse("KEY-4", format!("role type {:?} is not in the roster", addr::role_type(to_role))));
+        return Err(refuse(
+            "KEY-4",
+            format!(
+                "role type {:?} is not in the roster",
+                addr::role_type(to_role)
+            ),
+        ));
     }
     let scope = match (scope, leases::latest(l.conn, to_role)?) {
         (Some(s), _) if !s.is_empty() => s.to_string(),
         (_, Some(lease)) => lease.scope,
         _ => {
-            return Err(refuse("STO-2", format!("{to_role} has no lease: pass --scope")));
+            return Err(refuse(
+                "STO-2",
+                format!("{to_role} has no lease: pass --scope"),
+            ));
         }
     };
     enqueue(

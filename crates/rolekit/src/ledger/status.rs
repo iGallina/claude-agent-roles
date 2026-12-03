@@ -1,7 +1,7 @@
 //! `rolekit status` counters of the ledger (VRB-6).
 use super::{Ledger, db};
-use rusqlite::Connection;
 use crate::error::Res;
+use rusqlite::Connection;
 
 #[derive(Debug, PartialEq)]
 pub struct Counters {
@@ -35,10 +35,16 @@ pub fn counters_of(conn: &Connection) -> Res<Counters> {
     let two: i64 = conn
         .query_row("SELECT COUNT(*) FROM messages WHERE kind = 'ask' AND door = 'two-way' AND to_role IS NOT NULL", [], |r| r.get(0))
         .map_err(db)?;
-    Ok(Counters { hops_per_ask: hops.unwrap_or(0.0), two_way_reached_owner: two })
+    Ok(Counters {
+        hops_per_ask: hops.unwrap_or(0.0),
+        two_way_reached_owner: two,
+    })
 }
 
 pub fn lines(l: &Ledger) -> Res<Vec<String>> {
     let c = counters(l)?;
-    Ok(vec![format!("hops_per_ask {:.1}", c.hops_per_ask), format!("two_way_reached_owner {}", c.two_way_reached_owner)])
+    Ok(vec![
+        format!("hops_per_ask {:.1}", c.hops_per_ask),
+        format!("two_way_reached_owner {}", c.two_way_reached_owner),
+    ])
 }

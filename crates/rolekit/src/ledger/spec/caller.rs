@@ -9,7 +9,12 @@ fn resolved_from_session_env() {
     assert_eq!(resolve(&w.conn, Some("")).unwrap(), Caller::Operator);
     assert_eq!(resolve(&w.conn, Some(&id)).unwrap(), Caller::Session(lease));
     // An unknown session is refused, not treated as the operator.
-    assert_eq!(resolve(&w.conn, Some(&crate::runner::fake_id(99))).unwrap_err().code, 2);
+    assert_eq!(
+        resolve(&w.conn, Some(&crate::runner::fake_id(99)))
+            .unwrap_err()
+            .code,
+        2
+    );
     // A retired lease is refused (LSE-3).
     leases::retire(&w.conn, "worker+a", "t").unwrap();
     assert_eq!(resolve(&w.conn, Some(&id)).unwrap_err().code, 2);

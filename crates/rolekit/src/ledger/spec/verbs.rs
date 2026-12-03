@@ -13,7 +13,10 @@ fn stamps_ignore_arguments() {
         ("report", vec!["--status", "DONE", "--to-role", "cos"]),
         ("report", vec!["--status", "DONE", "--origin", "{}"]),
         ("ask", vec!["--options", "o.json", "--created-at", "x"]),
-        ("answer", vec!["--id", "1", "--payload", "p", "--to-role", "cos"]),
+        (
+            "answer",
+            vec!["--id", "1", "--payload", "p", "--to-role", "cos"],
+        ),
         ("escalate", vec!["--payload", "p", "--to-role", "cos"]),
     ] {
         let args: Vec<String> = extra.iter().map(|s| s.to_string()).collect();
@@ -25,7 +28,10 @@ fn stamps_ignore_arguments() {
     // The stamps come from the lease.
     let (_, kid) = w.bind("worker+a", Some("pm+x"), Some("pm+x"), SCOPE);
     let m = verbs::report(&w.l(), &Caller::Session(kid.clone()), "DONE", None, None).unwrap();
-    assert_eq!((m.from_role.as_str(), m.generation, m.scope.as_str()), ("worker+a", kid.generation, SCOPE));
+    assert_eq!(
+        (m.from_role.as_str(), m.generation, m.scope.as_str()),
+        ("worker+a", kid.generation, SCOPE)
+    );
     assert_eq!(m.to_role.as_deref(), Some("pm+x"));
 }
 
@@ -34,7 +40,12 @@ fn send_refused_for_session() {
     let w = World::new();
     let (_, kid) = w.bind("worker+a", Some("pm+x"), Some("pm+x"), SCOPE);
     let p = w.payload("x");
-    assert_eq!(verbs::send(&w.l(), &Caller::Session(kid), "pm+x", &p, Some("s"), None).unwrap_err().code, 2);
+    assert_eq!(
+        verbs::send(&w.l(), &Caller::Session(kid), "pm+x", &p, Some("s"), None)
+            .unwrap_err()
+            .code,
+        2
+    );
     assert_eq!(w.n("SELECT COUNT(*) FROM messages"), 0);
     assert!(verbs::send(&w.l(), &Caller::Operator, "pm+x", &p, Some("s"), None).is_ok());
 }
@@ -59,15 +70,26 @@ fn answer_goes_to_the_asker_and_closes_the_ask() {
     let w = World::new();
     let (_, pm) = w.bind("pm+x", None, None, SCOPE);
     let (_, kid) = w.bind("worker+a", Some("pm+x"), Some("pm+x"), SCOPE);
-    let spec = serde_json::from_str(r#"{"options":[{"label":"l","effect":"deploy","undo":null}],"recommended":0}"#).unwrap();
+    let spec = serde_json::from_str(
+        r#"{"options":[{"label":"l","effect":"deploy","undo":null}],"recommended":0}"#,
+    )
+    .unwrap();
     let (ask, _) = verbs::ask(&w.l(), &Caller::Session(kid), &spec, None, None).unwrap();
     crate::ledger::deliver::deliver(&w.l()).unwrap();
     let p = w.payload("yes");
     let a = verbs::answer(&w.l(), &Caller::Session(pm.clone()), ask.id, &p, None).unwrap();
     assert_eq!(a.to_role.as_deref(), Some("worker+a"));
-    assert_eq!(verbs::get(&w.l(), ask.id).unwrap().unwrap().status, "closed");
+    assert_eq!(
+        verbs::get(&w.l(), ask.id).unwrap().unwrap().status,
+        "closed"
+    );
     // Only the addressee may answer.
-    assert_eq!(verbs::answer(&w.l(), &Caller::Session(pm), 999, &p, None).unwrap_err().code, 2);
+    assert_eq!(
+        verbs::answer(&w.l(), &Caller::Session(pm), 999, &p, None)
+            .unwrap_err()
+            .code,
+        2
+    );
 }
 
 #[test]
@@ -86,7 +108,12 @@ fn delegate_carries_the_parent_origin() {
     let (_, kid) = w.bind("worker+a", Some("pm+x"), Some("pm+x"), SCOPE);
     let p = w.payload("x");
     let a = verbs::report(&w.l(), &Caller::Session(kid), "DONE", Some(&p), None).unwrap();
-    w.conn.execute("UPDATE messages SET origin = '{\"who\":\"o\"}', status = 'delivered' WHERE id = ?1", [a.id]).unwrap();
+    w.conn
+        .execute(
+            "UPDATE messages SET origin = '{\"who\":\"o\"}', status = 'delivered' WHERE id = ?1",
+            [a.id],
+        )
+        .unwrap();
     let d = verbs::delegate(&w.l(), &Caller::Session(pm), "worker+b", &p, None).unwrap();
     assert_eq!(d.origin.as_deref(), Some("{\"who\":\"o\"}"));
     assert_eq!(d.parent_id, Some(a.id));
@@ -98,9 +125,19 @@ fn pending_lists_rows_not_acked() {
     let (_, pm) = w.bind("pm+x", None, None, SCOPE);
     let (_, kid) = w.bind("worker+a", Some("pm+x"), Some("pm+x"), SCOPE);
     let p = w.payload("x");
-    let r1 = verbs::report(&w.l(), &Caller::Session(kid.clone()), "DONE", Some(&p), None).unwrap();
+    let r1 = verbs::report(
+        &w.l(),
+        &Caller::Session(kid.clone()),
+        "DONE",
+        Some(&p),
+        None,
+    )
+    .unwrap();
     verbs::report(&w.l(), &Caller::Session(kid), "PARTIAL", Some(&p), None).unwrap();
     crate::ledger::deliver::deliver(&w.l()).unwrap();
     verbs::ack(&w.l(), &Caller::Session(pm.clone()), r1.id).unwrap();
-    assert_eq!(verbs::pending(&w.l(), &Caller::Session(pm)).unwrap().len(), 1);
+    assert_eq!(
+        verbs::pending(&w.l(), &Caller::Session(pm)).unwrap().len(),
+        1
+    );
 }

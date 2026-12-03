@@ -19,12 +19,21 @@ pub fn tick(l: &Ledger) -> Res<Vec<String>> {
              AND due_at IS NOT NULL AND overdue_alarm_at IS NULL ORDER BY id",
         )
         .map_err(db)?;
-    let due: Vec<(i64, String, String)> =
-        st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).map_err(db)?.collect::<Result<_, _>>().map_err(db)?;
+    let due: Vec<(i64, String, String)> = st
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+        .map_err(db)?
+        .collect::<Result<_, _>>()
+        .map_err(db)?;
     for (id, scope, due_at) in due {
         if clock::parse_rfc3339(&due_at).is_some_and(|d| d < l.now) {
-            l.conn.execute("UPDATE messages SET overdue_alarm_at = ?2 WHERE id = ?1", params![id, l.now_text()]).map_err(db)?;
-            l.events.record("alarm_raised", &scope, &format!("ask-overdue ASK-{id}"));
+            l.conn
+                .execute(
+                    "UPDATE messages SET overdue_alarm_at = ?2 WHERE id = ?1",
+                    params![id, l.now_text()],
+                )
+                .map_err(db)?;
+            l.events
+                .record("alarm_raised", &scope, &format!("ask-overdue ASK-{id}"));
             lines.push(format!("ALARM ask-overdue ASK-{id}"));
         }
     }
@@ -35,7 +44,10 @@ pub fn tick(l: &Ledger) -> Res<Vec<String>> {
 /// row to its `reply_to_role`. The idempotency key makes a repeat tick insert nothing.
 fn stopped_no_report(l: &Ledger) -> Res<()> {
     for lease in leases::active_children(l.conn)? {
-        let session = lease.holder_session_id.as_deref().expect("an active lease has a holder");
+        let session = lease
+            .holder_session_id
+            .as_deref()
+            .expect("an active lease has a holder");
         if matches!(l.runner.inspect(session)?, Agent::Live) {
             continue;
         }

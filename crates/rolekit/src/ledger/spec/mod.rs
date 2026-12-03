@@ -49,18 +49,33 @@ impl World {
     pub fn l(&self) -> Ledger<'_> {
         self.at(T0)
     }
-    pub fn bind(&self, key: &str, spawned_by: Option<&str>, reply_to: Option<&str>, scope: &str) -> (String, Lease) {
+    pub fn bind(
+        &self,
+        key: &str,
+        spawned_by: Option<&str>,
+        reply_to: Option<&str>,
+        scope: &str,
+    ) -> (String, Lease) {
         let id = self.fake.spawn(&[]).unwrap();
         let lease = leases::bind(
             &self.conn,
-            &Bind { role_key: key, session_id: &id, spawned_by_role: spawned_by, reply_to_role: reply_to, scope },
+            &Bind {
+                role_key: key,
+                session_id: &id,
+                spawned_by_role: spawned_by,
+                reply_to_role: reply_to,
+                scope,
+            },
             "2026-01-31T12:00:00Z",
         )
         .unwrap();
         (id, lease)
     }
     pub fn payload(&self, text: &str) -> String {
-        let p = self.dir.path().join(format!("p{}.txt", std::fs::read_dir(self.dir.path()).unwrap().count()));
+        let p = self.dir.path().join(format!(
+            "p{}.txt",
+            std::fs::read_dir(self.dir.path()).unwrap().count()
+        ));
         std::fs::write(&p, text).unwrap();
         p.to_string_lossy().into()
     }

@@ -18,5 +18,8 @@ fn deliver_is_idempotent_across_restarts() {
     for _ in 0..3 {
         crate::ledger::deliver::deliver(&w.l()).unwrap();
     }
-    assert_eq!(w.n("SELECT COUNT(*) FROM message_records WHERE record = 'delivery'"), 1);
+    assert_eq!(
+        w.n("SELECT COUNT(*) FROM message_records WHERE record = 'delivery'"),
+        1
+    );
 }

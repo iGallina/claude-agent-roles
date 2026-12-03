@@ -8,9 +8,26 @@ fn busy_world() -> (World, String, String) {
     let (_, kid) = w.bind("worker+a", Some("pm+x"), Some("pm+x"), SCOPE);
     let secret = "SECRET-PAYLOAD-TEXT-9f3";
     let p = w.payload(secret);
-    verbs::report(&w.l(), &Caller::Session(kid.clone()), "DONE", Some(&p), None).unwrap();
-    let spec = serde_json::from_str(r#"{"options":[{"label":"SECRET-LABEL","effect":"deploy","undo":null}],"recommended":0}"#).unwrap();
-    verbs::ask(&w.l(), &Caller::Session(kid.clone()), &spec, Some("5m"), None).unwrap();
+    verbs::report(
+        &w.l(),
+        &Caller::Session(kid.clone()),
+        "DONE",
+        Some(&p),
+        None,
+    )
+    .unwrap();
+    let spec = serde_json::from_str(
+        r#"{"options":[{"label":"SECRET-LABEL","effect":"deploy","undo":null}],"recommended":0}"#,
+    )
+    .unwrap();
+    verbs::ask(
+        &w.l(),
+        &Caller::Session(kid.clone()),
+        &spec,
+        Some("5m"),
+        None,
+    )
+    .unwrap();
     verbs::escalate(&w.l(), &Caller::Session(kid), &p, None).unwrap();
     verbs::send(&w.l(), &Caller::Operator, "pm+x", &p, None, None).unwrap();
     deliver::deliver(&w.l()).unwrap();
@@ -37,7 +54,9 @@ fn dump(w: &World, skip_table: Option<&str>) -> String {
                 (0..n)
                     .map(|i| {
                         r.get_ref(i).map(|v| match v {
-                            rusqlite::types::ValueRef::Text(t) => String::from_utf8_lossy(t).into_owned(),
+                            rusqlite::types::ValueRef::Text(t) => {
+                                String::from_utf8_lossy(t).into_owned()
+                            }
                             other => format!("{other:?}"),
                         })
                     })
@@ -58,7 +77,10 @@ fn no_payload_text_in_rows() {
     assert!(!dump(&w, None).contains(&secret));
     assert!(!dump(&w, None).contains("SECRET-LABEL"));
     assert!(w.n("SELECT COUNT(*) FROM messages WHERE payload_path IS NOT NULL") > 0);
-    assert!(dump(&w, None).contains("worker+a"), "dump reads text columns");
+    assert!(
+        dump(&w, None).contains("worker+a"),
+        "dump reads text columns"
+    );
 }
 
 #[test]
@@ -67,8 +89,14 @@ fn session_id_only_in_leases() {
     assert!(dump(&w, Some("leases")).find(&pm_id).is_none());
     assert!(dump(&w, None).contains(&pm_id));
     // And no other table has a session-id column.
-    let cols: i64 =
-        w.conn.query_row("SELECT COUNT(*) FROM pragma_table_info('messages') WHERE name LIKE '%session%'", [], |r| r.get(0)).unwrap();
+    let cols: i64 = w
+        .conn
+        .query_row(
+            "SELECT COUNT(*) FROM pragma_table_info('messages') WHERE name LIKE '%session%'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
     assert_eq!(cols, 0);
 }
 
@@ -85,7 +113,12 @@ fn each_address_is_role_key() {
         ("leases", "spawned_by_role"),
         ("message_records", "role_key"),
     ] {
-        let mut st = w.conn.prepare(&format!("SELECT {col} FROM {table} WHERE {col} IS NOT NULL")).unwrap();
+        let mut st = w
+            .conn
+            .prepare(&format!(
+                "SELECT {col} FROM {table} WHERE {col} IS NOT NULL"
+            ))
+            .unwrap();
         for v in st.query_map([], |r| r.get::<_, String>(0)).unwrap() {
             let v = v.unwrap();
             assert!(addr::is_role_key(&v), "{table}.{col} = {v:?}");

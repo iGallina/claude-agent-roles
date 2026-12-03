@@ -7,8 +7,17 @@ fn one_active_for_each_key() {
     let w = World::new();
     w.bind("pm+x", None, None, SCOPE);
     let id = w.fake.spawn(&[]).unwrap();
-    let e =
-        leases::bind(&w.conn, &Bind { role_key: "pm+x", session_id: &id, spawned_by_role: None, reply_to_role: None, scope: SCOPE }, "t");
+    let e = leases::bind(
+        &w.conn,
+        &Bind {
+            role_key: "pm+x",
+            session_id: &id,
+            spawned_by_role: None,
+            reply_to_role: None,
+            scope: SCOPE,
+        },
+        "t",
+    );
     assert_eq!(e.unwrap_err().code, 2);
     // The index also holds against a raw insert.
     let raw =
@@ -25,7 +34,10 @@ fn bind_increments_generation() {
     leases::vacate(&w.conn, "pm+x", "t").unwrap();
     let (_, c) = w.bind("pm+x", None, None, SCOPE);
     assert_eq!((a.generation, b.generation, c.generation), (1, 2, 3));
-    assert_eq!(leases::active(&w.conn, "pm+x").unwrap().unwrap().generation, 3);
+    assert_eq!(
+        leases::active(&w.conn, "pm+x").unwrap().unwrap().generation,
+        3
+    );
 }
 
 #[test]

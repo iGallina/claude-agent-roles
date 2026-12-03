@@ -21,7 +21,10 @@ fn queued(l: &Ledger) -> Res<Vec<Msg>> {
         .conn
         .prepare(&format!("SELECT {MSG_COLS} FROM messages WHERE status = 'queued' AND to_role IS NOT NULL ORDER BY id"))
         .map_err(db)?;
-    st.query_map([], msg_row).map_err(db)?.collect::<Result<_, _>>().map_err(db)
+    st.query_map([], msg_row)
+        .map_err(db)?
+        .collect::<Result<_, _>>()
+        .map_err(db)
 }
 
 fn text(m: &Msg) -> String {
@@ -30,7 +33,10 @@ fn text(m: &Msg) -> String {
         t.push_str(&format!(" payload={p}"));
     }
     if m.kind == "ask" {
-        t.push_str(&format!(" reply: rolekit answer --id {} --payload <PATH>", m.id));
+        t.push_str(&format!(
+            " reply: rolekit answer --id {} --payload <PATH>",
+            m.id
+        ));
     }
     t.push_str(&format!(" then: rolekit ack --id {}", m.id));
     t
@@ -47,19 +53,30 @@ pub fn deliver(l: &Ledger) -> Res<Delivery> {
                 .map_err(db)?;
             if first > 0 {
                 out.alarms.push(format!("ALARM no-holder {to}"));
-                l.events.record("alarm_raised", &m.scope, &format!("no-holder {to}"));
+                l.events
+                    .record("alarm_raised", &m.scope, &format!("no-holder {to}"));
             }
             continue;
         };
         if lease.scope != m.scope {
-            let f = refuse("MSG-6", format!("row {} has scope {:?}, the lease of {to} has scope {:?}", m.id, m.scope, lease.scope));
+            let f = refuse(
+                "MSG-6",
+                format!(
+                    "row {} has scope {:?}, the lease of {to} has scope {:?}",
+                    m.id, m.scope, lease.scope
+                ),
+            );
             l.events.record("refused", &m.scope, &f.msg);
             out.refused.push(f.msg);
             continue;
         }
-        let session = lease.holder_session_id.as_deref().expect("an active lease has a holder");
+        let session = lease
+            .holder_session_id
+            .as_deref()
+            .expect("an active lease has a holder");
         if let Err(e) = l.runner.send(session, &text(&m)) {
-            out.refused.push(format!("row {}: adapter send failed: {}", m.id, e.msg));
+            out.refused
+                .push(format!("row {}: adapter send failed: {}", m.id, e.msg));
             continue;
         }
         l.conn

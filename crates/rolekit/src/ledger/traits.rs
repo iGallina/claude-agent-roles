@@ -67,11 +67,19 @@ pub struct TestRoster {
 
 impl TestRoster {
     pub fn standard() -> TestRoster {
-        let types = ["cos", "am", "pm", "worker", "researcher"].iter().map(|s| s.to_string()).collect();
-        let parents = [("worker", "pm"), ("researcher", "pm"), ("pm", "am"), ("am", "cos")]
+        let types = ["cos", "am", "pm", "worker", "researcher"]
             .iter()
-            .map(|(a, b)| (a.to_string(), b.to_string()))
+            .map(|s| s.to_string())
             .collect();
+        let parents = [
+            ("worker", "pm"),
+            ("researcher", "pm"),
+            ("pm", "am"),
+            ("am", "cos"),
+        ]
+        .iter()
+        .map(|(a, b)| (a.to_string(), b.to_string()))
+        .collect();
         TestRoster { types, parents }
     }
 }
@@ -125,12 +133,17 @@ impl DoorCheck for TestDoor {
             return Err(refuse("DOOR-2", "recommended index is outside the options"));
         };
         let two = !spec.raise && TWO_WAY.contains(&rec.effect.as_str());
-        let rule = if TWO_WAY.contains(&rec.effect.as_str()) || ONE_WAY.contains(&rec.effect.as_str()) {
-            rec.effect.clone()
-        } else {
-            "unknown".to_string()
-        };
-        Ok(Verdict { door: if two { "two-way" } else { "one-way" }.into(), rule, undo: rec.undo.clone() })
+        let rule =
+            if TWO_WAY.contains(&rec.effect.as_str()) || ONE_WAY.contains(&rec.effect.as_str()) {
+                rec.effect.clone()
+            } else {
+                "unknown".to_string()
+            };
+        Ok(Verdict {
+            door: if two { "two-way" } else { "one-way" }.into(),
+            rule,
+            undo: rec.undo.clone(),
+        })
     }
 }
 
@@ -145,6 +158,8 @@ impl Admission for AllowAll {
 pub struct MemEvents(pub RefCell<Vec<(String, String, String)>>);
 impl EventSink for MemEvents {
     fn record(&self, kind: &str, scope: &str, detail: &str) {
-        self.0.borrow_mut().push((kind.into(), scope.into(), detail.into()));
+        self.0
+            .borrow_mut()
+            .push((kind.into(), scope.into(), detail.into()));
     }
 }

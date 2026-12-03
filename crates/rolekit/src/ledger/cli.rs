@@ -10,10 +10,13 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 /// Commands this module owns.
-pub const COMMANDS: [&str; 11] =
-    ["report", "ask", "answer", "escalate", "delegate", "pending", "ack", "send", "deliver", "status", "drill"];
+pub const COMMANDS: [&str; 11] = [
+    "report", "ask", "answer", "escalate", "delegate", "pending", "ack", "send", "deliver",
+    "status", "drill",
+];
 
-pub const USAGE: &str = "  report --status <DONE|BLOCKED|PARTIAL> [--payload P]   to the reply_to_role of the caller
+pub const USAGE: &str =
+    "  report --status <DONE|BLOCKED|PARTIAL> [--payload P]   to the reply_to_role of the caller
   ask --options <JSON> [--due 10m] [--raise]              PROCEED, or WAIT ASK-<id>
   answer --id <ID> --payload <P>                          to the sender of row <ID>
   escalate --payload <P>                                  to the parent of reply_to_role
@@ -29,12 +32,28 @@ impl FileRoster {
     pub fn load(home: &Path) -> Res<FileRoster> {
         let text = match std::fs::read_to_string(home.join("roster.json")) {
             Ok(t) => t,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => include_str!("../../../../presets/solo.json").to_string(),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                include_str!("../../../../presets/solo.json").to_string()
+            }
             Err(e) => return fail(DRIFT, format!("roster.json unreadable: {e}")),
         };
-        let v: serde_json::Value = serde_json::from_str(&text).or_else(|e| fail(DRIFT, format!("roster invalid: {e}")))?;
-        let roles = v.get("roles").and_then(|r| r.as_object()).ok_or(Fail { code: DRIFT, msg: "roster has no roles".into() })?;
-        Ok(FileRoster(roles.iter().map(|(k, r)| (k.clone(), r.get("parent").and_then(|p| p.as_str()).map(String::from))).collect()))
+        let v: serde_json::Value =
+            serde_json::from_str(&text).or_else(|e| fail(DRIFT, format!("roster invalid: {e}")))?;
+        let roles = v.get("roles").and_then(|r| r.as_object()).ok_or(Fail {
+            code: DRIFT,
+            msg: "roster has no roles".into(),
+        })?;
+        Ok(FileRoster(
+            roles
+                .iter()
+                .map(|(k, r)| {
+                    (
+                        k.clone(),
+                        r.get("parent").and_then(|p| p.as_str()).map(String::from),
+                    )
+                })
+                .collect(),
+        ))
     }
 }
 
@@ -55,7 +74,10 @@ struct Parsed {
 }
 
 fn parse(cmd: &str, rest: &[String], allowed: &[&str], bools: &[&str]) -> Res<Parsed> {
-    let mut p = Parsed { flags: BTreeMap::new(), raise: false };
+    let mut p = Parsed {
+        flags: BTreeMap::new(),
+        raise: false,
+    };
     let mut it = rest.iter();
     while let Some(x) = it.next() {
         if bools.contains(&x.as_str()) {
@@ -66,23 +88,36 @@ fn parse(cmd: &str, rest: &[String], allowed: &[&str], bools: &[&str]) -> Res<Pa
             };
             p.flags.insert(x.clone(), v.clone());
         } else {
-            return Err(refuse("VRB-1", format!("`{cmd}` takes no {x:?}: code computes receiver, stamps and origin. usage:\n{USAGE}")));
+            return Err(refuse(
+                "VRB-1",
+                format!(
+                    "`{cmd}` takes no {x:?}: code computes receiver, stamps and origin. usage:\n{USAGE}"
+                ),
+            ));
         }
     }
     Ok(p)
 }
 
 fn need<'a>(p: &'a Parsed, flag: &str) -> Res<&'a str> {
-    p.flags.get(flag).map(String::as_str).ok_or(Fail { code: crate::error::USAGE, msg: format!("missing {flag}") })
+    p.flags.get(flag).map(String::as_str).ok_or(Fail {
+        code: crate::error::USAGE,
+        msg: format!("missing {flag}"),
+    })
 }
 
 fn id_arg(p: &Parsed) -> Res<i64> {
-    need(p, "--id")?.trim_start_matches("ASK-").parse().or_else(|_| fail(crate::error::USAGE, "--id is not a row id"))
+    need(p, "--id")?
+        .trim_start_matches("ASK-")
+        .parse()
+        .or_else(|_| fail(crate::error::USAGE, "--id is not a row id"))
 }
 
 /// Runs a ledger command. `None` when `cmd` is not one of `COMMANDS`.
 pub fn dispatch(cmd: &str, rest: &[String], home: &Path, runner: &dyn Runner) -> Option<Res<i32>> {
-    COMMANDS.contains(&cmd).then(|| run(cmd, rest, home, runner))
+    COMMANDS
+        .contains(&cmd)
+        .then(|| run(cmd, rest, home, runner))
 }
 
 fn run(cmd: &str, rest: &[String], home: &Path, runner: &dyn Runner) -> Res<i32> {
@@ -107,24 +142,58 @@ fn run(cmd: &str, rest: &[String], home: &Path, runner: &dyn Runner) -> Res<i32>
     let conn = open(home)?;
     let roster = FileRoster::load(home)?;
     let events = MemEvents::default();
-    let l =
-        Ledger { conn: &conn, now: clock::now_secs()?, roster: &roster, door: &TestDoor, admission: &AllowAll, events: &events, runner };
+    let l = Ledger {
+        conn: &conn,
+        now: clock::now_secs()?,
+        roster: &roster,
+        door: &TestDoor,
+        admission: &AllowAll,
+        events: &events,
+        runner,
+    };
     let who = caller::from_env(&conn)?;
     let key = p.flags.get(KEY).map(String::as_str);
     match cmd {
         "report" => {
-            println!("row {}", verbs::report(&l, &who, need(&p, "--status")?, p.flags.get("--payload").map(String::as_str), key)?.id)
+            println!(
+                "row {}",
+                verbs::report(
+                    &l,
+                    &who,
+                    need(&p, "--status")?,
+                    p.flags.get("--payload").map(String::as_str),
+                    key
+                )?
+                .id
+            )
         }
         "ask" => {
-            let text = std::fs::read_to_string(need(&p, "--options")?).or_else(|e| fail(ERR, format!("--options unreadable: {e}")))?;
-            let mut spec: AskSpec = serde_json::from_str(&text).or_else(|e| fail(ERR, format!("--options invalid: {e}")))?;
+            let text = std::fs::read_to_string(need(&p, "--options")?)
+                .or_else(|e| fail(ERR, format!("--options unreadable: {e}")))?;
+            let mut spec: AskSpec = serde_json::from_str(&text)
+                .or_else(|e| fail(ERR, format!("--options invalid: {e}")))?;
             spec.raise |= p.raise;
-            let (_, line) = verbs::ask(&l, &who, &spec, p.flags.get("--due").map(String::as_str), key)?;
+            let (_, line) = verbs::ask(
+                &l,
+                &who,
+                &spec,
+                p.flags.get("--due").map(String::as_str),
+                key,
+            )?;
             println!("{line}");
         }
-        "answer" => println!("row {}", verbs::answer(&l, &who, id_arg(&p)?, need(&p, "--payload")?, key)?.id),
-        "escalate" => println!("row {}", verbs::escalate(&l, &who, need(&p, "--payload")?, key)?.id),
-        "delegate" => println!("row {}", verbs::delegate(&l, &who, need(&p, "--role")?, need(&p, "--payload")?, key)?.id),
+        "answer" => println!(
+            "row {}",
+            verbs::answer(&l, &who, id_arg(&p)?, need(&p, "--payload")?, key)?.id
+        ),
+        "escalate" => println!(
+            "row {}",
+            verbs::escalate(&l, &who, need(&p, "--payload")?, key)?.id
+        ),
+        "delegate" => println!(
+            "row {}",
+            verbs::delegate(&l, &who, need(&p, "--role")?, need(&p, "--payload")?, key)?.id
+        ),
         "pending" => {
             for m in verbs::pending(&l, &who)? {
                 println!("{} {} {} {}", m.id, m.kind, m.from_role, m.status);
@@ -134,7 +203,14 @@ fn run(cmd: &str, rest: &[String], home: &Path, runner: &dyn Runner) -> Res<i32>
             verbs::ack(&l, &who, id_arg(&p)?)?;
         }
         "send" => {
-            let m = verbs::send(&l, &who, need(&p, "--to-role")?, need(&p, "--payload")?, p.flags.get("--scope").map(String::as_str), key)?;
+            let m = verbs::send(
+                &l,
+                &who,
+                need(&p, "--to-role")?,
+                need(&p, "--payload")?,
+                p.flags.get("--scope").map(String::as_str),
+                key,
+            )?;
             println!("row {}", m.id);
         }
         "deliver" => {
