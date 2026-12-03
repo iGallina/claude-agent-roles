@@ -66,7 +66,6 @@ fn rel_03_leak_scan_zero_hits_in_repo() {
 }
 
 #[test]
-#[ignore = "pending: door-origin (drill door-replay) and triage (drill bad-summarizer)"]
 fn rel_01_all_drills_and_doctor_pass_offline_from_clean_sandbox() {
     // SPEC REL-1 / plans/phase-6-release.md: second-adopter test steps 1, 3, 4.
     // Every drill passes offline with no account, no model, and no network; doctor prints SHA & capabilities.
@@ -232,7 +231,6 @@ fn rel_06_required_docs_exist_and_cover_limits() {
 }
 
 #[test]
-#[ignore = "pending: door-origin (drill door-replay) and triage (drill bad-summarizer)"]
 fn drill_p6_second_adopter_clean_machine() {
     // plans/phase-6-release.md "Test: second adopter on a clean machine" (steps 1-5).
     let root = repo_root();
