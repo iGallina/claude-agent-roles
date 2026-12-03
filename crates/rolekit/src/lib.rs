@@ -17,10 +17,12 @@ pub mod mon_cli;
 pub mod monitor;
 pub mod pools;
 pub mod presets;
+pub mod receipt;
 pub mod runner;
 pub mod spawn;
 pub mod state;
 pub mod store;
+pub mod triage;
 pub mod wiring;
 pub mod wiring_lifecycle;
 
