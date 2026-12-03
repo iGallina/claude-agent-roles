@@ -9,7 +9,6 @@ const VERBS: [&str; 6] = ["spawn", "send", "report", "rotate", "archive", "gate"
 const LEVELS: [&str; 3] = ["enforced", "detected", "open"];
 
 #[test]
-#[ignore = "pending: adapters"]
 fn adp_01_capability_levels_and_pinned_version() {
     // SPEC ADP-1 / plans/phase-5-desk-adapter.md: drill adapter step 3.
     // Each adapter declares one capability level per verb and pins its runner version.
@@ -38,7 +37,6 @@ fn adp_01_capability_levels_and_pinned_version() {
 }
 
 #[test]
-#[ignore = "pending: adapters"]
 fn adp_02_conformance_passes_on_fake_and_cli() {
     // SPEC ADP-2 / plans/phase-5-desk-adapter.md: drill adapter step 2.
     // Conformance suite of all six runner calls passes on `fake` and on `cli`.

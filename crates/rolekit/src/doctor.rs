@@ -87,7 +87,7 @@ fn age(secs: u64) -> String {
 pub fn render(i: &Input) -> String {
     let mut o = String::new();
     o.push_str(&format!(
-        "adapter: {} (runner {})\n",
+        "adapter: {} (pinned runner version {})\n",
         i.caps.adapter, i.caps.runner_version
     ));
     for v in VERBS {
@@ -286,7 +286,33 @@ fn drill(rest: &[String], home: &Path) -> Res<i32> {
             println!("step 3: ok   doctor printed zero session ids and one level for each verb");
             Ok(0)
         }
-        _ => fail(USAGE, "usage: rolekit drill adapter --fixture paseo"),
+        [name, flag, which] if name == "adapter" && flag == "--conformance" => {
+            let cli_dir = home.join("conformance-cli");
+            let cli;
+            let fake = crate::adapters::FakeAdapter::new();
+            let adapter: &dyn crate::adapters::Adapter = match which.as_str() {
+                "fake" => &fake,
+                "cli" => {
+                    cli = crate::adapters::cli::CliAdapter::new(
+                        &cli_dir,
+                        vec!["sleep".into(), "30".into()],
+                    )?;
+                    &cli
+                }
+                other => return fail(USAGE, format!("no adapter {other:?}: fake or cli")),
+            };
+            match crate::adapters::conformance(adapter) {
+                Ok(()) => {
+                    println!("conformance: ok on {which} (six calls)");
+                    Ok(0)
+                }
+                Err(e) => fail(ERR, format!("conformance on {which}: {e}")),
+            }
+        }
+        _ => fail(
+            USAGE,
+            "usage: rolekit drill adapter --fixture paseo | --conformance fake|cli",
+        ),
     }
 }
 

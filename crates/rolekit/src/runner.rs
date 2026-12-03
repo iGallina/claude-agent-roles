@@ -31,6 +31,11 @@ pub trait Runner {
     fn inspect(&self, id: &str) -> Res<Agent>;
     /// Add labels to a live session. A label with an existing `name=` prefix replaces it.
     fn labels(&self, id: &str, labels: &[String]) -> Res<()>;
+    /// Call 6 (SPEC Section 13): events after `cursor`, and the next cursor. An adapter with no
+    /// event source returns none and keeps the cursor.
+    fn observe(&self, cursor: u64) -> Res<(Vec<crate::adapters::Obs>, u64)> {
+        Ok((vec![], cursor))
+    }
 }
 
 #[derive(Debug, Default, Clone, Serialize, Deserialize)]
@@ -44,6 +49,13 @@ struct Rec {
     context_used: u64,
 }
 
+/// One recorded event of the fake, for `observe`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct FakeEvent {
+    kind: String,
+    session: String,
+}
+
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct World {
     next: u64,
@@ -51,6 +63,8 @@ struct World {
     #[serde(default)]
     wakes: u64,
     agents: BTreeMap<String, Rec>,
+    #[serde(default)]
+    events: Vec<FakeEvent>,
 }
 
 /// In-memory adapter. `Fake::in_memory()` for unit tests; `Fake::persisted(home)` for the CLI.
@@ -122,6 +136,16 @@ impl Fake {
             .map_or(0, |r| r.context_used)
     }
 
+    /// Record an event that `observe` will serve: `turn_failure`, `manual_archive` or `exit_no_report`.
+    pub fn push_event(&self, kind: &str, session: &str) -> Res<()> {
+        let mut w = self.world.lock().unwrap();
+        w.events.push(FakeEvent {
+            kind: kind.into(),
+            session: session.into(),
+        });
+        self.save(&w)
+    }
+
     fn save(&self, w: &World) -> Res<()> {
         let Some(dir) = &self.path else { return Ok(()) };
         std::fs::create_dir_all(dir).or_else(|e| fail(DRIFT, format!("{}: {e}", dir.display())))?;
@@ -190,6 +214,25 @@ impl Runner for Fake {
             Some(r) if r.archived => Agent::Archived,
             Some(_) => Agent::Live,
         })
+    }
+
+    fn observe(&self, cursor: u64) -> Res<(Vec<crate::adapters::Obs>, u64)> {
+        use crate::adapters::Obs;
+        let w = self.world.lock().unwrap();
+        let from = (cursor as usize).min(w.events.len());
+        let out = w.events[from..]
+            .iter()
+            .filter_map(|e| {
+                let session = e.session.clone();
+                Some(match e.kind.as_str() {
+                    "turn_failure" => Obs::TurnFailure { session },
+                    "manual_archive" => Obs::ManualArchive { session },
+                    "exit_no_report" => Obs::ExitNoReport { session },
+                    _ => return None,
+                })
+            })
+            .collect();
+        Ok((out, w.events.len() as u64))
     }
 
     fn labels(&self, id: &str, labels: &[String]) -> Res<()> {
