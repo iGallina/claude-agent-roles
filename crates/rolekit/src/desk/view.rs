@@ -204,23 +204,12 @@ pub(super) fn query(
     for row in &mut rows {
         load_text(row)?;
     }
-    let core = core_rows(db, scope)?;
+    let mut core = core_rows(db, scope)?;
+    for row in &mut core {
+        load_text(row)?;
+    }
     rows.retain(|row| !core.iter().any(|item| row.key == item.key));
     rows.extend(core);
-    let mut recovery =
-        sql(db.prepare("SELECT key FROM desk_recovery WHERE scope=?1 ORDER BY key"))?;
-    for key in sql(recovery.query_map([scope], |row| row.get::<_, String>(0)))? {
-        rows.push(Row {
-            key: format!("RECOVERY-{}", sql(key)?),
-            kind: Kind::Decision,
-            title: "Verify failed inverse".into(),
-            description: "Dependent Desk items are frozen.".into(),
-            latest_safe_answer_at: None,
-            created_at: 0,
-            est_minutes: None,
-            owner_visible: true,
-        });
-    }
     Ok(View::build(rows, slots))
 }
 

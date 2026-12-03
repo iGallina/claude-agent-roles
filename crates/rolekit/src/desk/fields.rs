@@ -217,12 +217,16 @@ impl fmt::Display for Refusal {
     }
 }
 
-/// `desk_items` key: the external key, else `DESK-<n>`.
+/// DSK-3: `scope` + `project` + decision kind + subject + epoch, as a JSON array so that no
+/// separator inside a part can make two keys equal (F-100).
 pub fn dedupe_key(r: &CreateRequest) -> String {
-    format!(
-        "{}|{}|{}|{}|{}",
-        r.scope, r.project, r.decision_kind, r.subject, r.epoch
-    )
+    serde_json::json!([r.scope, r.project, r.decision_kind, r.subject, r.epoch]).to_string()
+}
+
+/// A key of the `DESK-<n>` form, which only code may allocate (F-85).
+pub fn is_desk_key(key: &str) -> bool {
+    key.strip_prefix("DESK-")
+        .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
 }
 
 /// Payload keys that a caller may never supply: code computes each one (DSK-34).

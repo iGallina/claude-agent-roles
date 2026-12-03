@@ -24,26 +24,51 @@ pub struct Registry {
 }
 
 impl Default for Registry {
+    /// `one_way_rows` come from the door table (Section 7.2) without `unknown`: an unknown
+    /// effector is no evidence (F-99). `owner_topics` is the closed registry of `DOOR-10`.
     fn default() -> Registry {
         let set = |a: &[&str]| a.iter().map(|s| s.to_string()).collect();
         Registry {
             hands_steps: set(HANDS_STEPS),
-            one_way_rows: set(&[
-                "outward-send",
-                "protected-merge",
-                "deploy",
-                "destructive-delete",
-                "spend",
-                "credentials",
-                "client-write",
-                "scope-cross",
-                "strategy-change",
-                "owner-fact",
-                "unknown",
-            ]),
-            owner_topics: HashSet::new(),
+            one_way_rows: rolekit_door::DoorTable::default_table()
+                .rows()
+                .iter()
+                .filter(|r| r.door == rolekit_door::Door::OneWay && r.effector != "unknown")
+                .map(|r| r.effector.clone())
+                .collect(),
+            owner_topics: set(rolekit_door::OWNER_TOPICS),
             lookups: HashSet::new(),
         }
+    }
+}
+
+impl Registry {
+    /// The evidence kind that a registry record backs, or `None` for no record (DSK-11 to DSK-13).
+    pub fn evidence_of(&self, record: &str) -> Option<Evidence> {
+        if self.hands_steps.contains(record) {
+            Some(Evidence::Hands)
+        } else if self.one_way_rows.contains(record) || self.owner_topics.contains(record) {
+            Some(Evidence::OwnerOnly)
+        } else {
+            None
+        }
+    }
+}
+
+/// `door` of an ask (DOOR-1, DOOR-2, DOOR-6): the door-table row of the recommended option's
+/// effector; an effector that is not in the table is `unknown`, which is `one-way`.
+pub fn door_of(effect: &str) -> super::fields::Door {
+    match rolekit_door::DoorTable::default_table().get(effect) {
+        Some(r) if r.door == rolekit_door::Door::TwoWay => super::fields::Door::TwoWay,
+        _ => super::fields::Door::OneWay,
+    }
+}
+
+/// `unknown` for an effect that is not an effector id of the door table (DOOR-1).
+pub fn effector_id(effect: &str) -> String {
+    match rolekit_door::DoorTable::default_table().get(effect) {
+        Some(_) => effect.into(),
+        None => "unknown".into(),
     }
 }
 

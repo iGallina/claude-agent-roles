@@ -47,5 +47,14 @@
       "options": [],
       "models": []
     }
+  },
+  "desk": {
+    "owner_role": "owner-desk",
+    "creators": [],
+    "projects": [
+      "proj-a",
+      "proj-b",
+      "proj-c"
+    ]
   }
 }

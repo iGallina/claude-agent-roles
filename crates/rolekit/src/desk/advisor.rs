@@ -79,16 +79,29 @@ pub fn record_item(
     agrees: bool,
 ) -> Res<bool> {
     let tx = transaction(db)?;
-    let mut slice = load(&tx, scope, project, decision_class)?;
+    let promoted = record_on(&tx, scope, project, decision_class, item_key, agrees)?;
+    sql(tx.commit())?;
+    Ok(promoted)
+}
+
+/// `record_item` inside the caller's transaction.
+pub fn record_on(
+    tx: &Connection,
+    scope: &str,
+    project: &str,
+    decision_class: &str,
+    item_key: &str,
+    agrees: bool,
+) -> Res<bool> {
+    let mut slice = load(tx, scope, project, decision_class)?;
     if sql(tx.execute(
         "INSERT OR IGNORE INTO desk_advisor_observation VALUES (?1, ?2, ?3, ?4)",
         params![scope, project, decision_class, item_key],
     ))? == 1
     {
         slice.record(agrees);
-        save(&tx, scope, project, decision_class, &slice)?;
+        save(tx, scope, project, decision_class, &slice)?;
     }
-    sql(tx.commit())?;
     Ok(slice.promoted())
 }
 
