@@ -1,7 +1,51 @@
 {
   "roles": {
-    "owner-desk": {"kind": "perennial", "area_required": false},
-    "task-worker": {"kind": "ephemeral"},
-    "researcher": {"kind": "ephemeral"}
+    "owner-desk": {
+      "kind": "perennial",
+      "area_required": false,
+      "provider": "default",
+      "pool": "default",
+      "scope": "default",
+      "may_spawn": [
+        "task-worker",
+        "researcher"
+      ]
+    },
+    "task-worker": {
+      "kind": "ephemeral",
+      "provider": "default",
+      "pool": "default",
+      "scope": "default",
+      "may_spawn": [],
+      "parent": "owner-desk",
+      "unattended": true,
+      "permission_preset": "task-worker",
+      "allowed_two_way": [
+        "read",
+        "sandbox-test",
+        "report"
+      ]
+    },
+    "researcher": {
+      "kind": "ephemeral",
+      "provider": "default",
+      "pool": "default",
+      "scope": "default",
+      "may_spawn": [],
+      "parent": "owner-desk",
+      "unattended": true,
+      "permission_preset": "researcher",
+      "allowed_two_way": [
+        "read",
+        "sandbox-test",
+        "report"
+      ]
+    }
+  },
+  "provider_model_map": {
+    "default": {
+      "options": [],
+      "models": []
+    }
   }
 }

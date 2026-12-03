@@ -19,11 +19,42 @@ struct Run {
 }
 
 impl Sandbox {
+    /// A home whose `roster.json` is the roster these tests drive (the code has no built-in roster
+    /// for `spawn`: it reads the same file as `list`, F-62).
     fn new() -> Self {
-        Self {
+        let s = Self {
             home: tempfile::tempdir().unwrap(),
             user: tempfile::tempdir().unwrap(),
-        }
+        };
+        let role = |may: &[&str], unattended: bool, preset: &str, two_way: Option<&[&str]>| {
+            let mut r = serde_json::json!({
+                "kind": if unattended { "ephemeral" } else { "perennial" },
+                "provider": "provider-a", "model": "model-a1", "scope": "default",
+                "may_spawn": may, "unattended": unattended,
+                "permission_preset": preset, "max_depth": 4
+            });
+            if let Some(t) = two_way {
+                r["allowed_two_way"] = serde_json::json!(t);
+            }
+            r
+        };
+        let roster = serde_json::json!({
+            "roles": {
+                "cos": role(&["am", "pm", "worker", "researcher"], false, "cos", None),
+                "am": role(&["pm"], false, "am", None),
+                "pm": role(&["worker", "researcher"], true, "pm", None),
+                "worker": role(&[], true, "worker", Some(&["read", "report", "sandbox-test"])),
+                "researcher": role(&[], true, "researcher", Some(&["read", "sandbox-test", "report"])),
+            },
+            "provider_model_map": {
+                "provider-a": {"options": ["provider_a_flag"],
+                               "models": {"model-a1": ["thinking_budget", "max_tokens"]}},
+                "provider-b": {"options": ["provider_b_flag"],
+                               "models": {"model-b1": ["reasoning_effort", "max_tokens"]}}
+            }
+        });
+        std::fs::write(s.home().join("roster.json"), roster.to_string()).unwrap();
+        s
     }
 
     fn home(&self) -> &Path {

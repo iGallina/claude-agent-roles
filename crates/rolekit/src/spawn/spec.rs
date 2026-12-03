@@ -303,7 +303,7 @@ impl SpawnRoster {
                 (
                     name.clone(),
                     ProviderSpec {
-                        models: BTreeMap::new(),
+                        models: e.models.into_map(),
                         allowed_options: e.options.clone(),
                     },
                 )
@@ -336,7 +336,7 @@ impl SpawnRoster {
     }
 
     /// The roster of the store: `<home>/roster.json` (one file, SPEC names); with none, the built-in
-    /// spawn roster. An explicit file wins over both.
+    /// `solo` preset: the roster `list` and `tick` read (F-62). An explicit file wins over both.
     pub fn load(home: &Path, explicit: Option<&Path>) -> Res<Self> {
         if let Some(p) = explicit {
             let text = std::fs::read_to_string(p)
@@ -344,9 +344,6 @@ impl SpawnRoster {
             let r: crate::state::Roster = serde_json::from_str(&text)
                 .or_else(|e| fail(ERR, format!("invalid roster {}: {e}", p.display())))?;
             return Ok(Self::from_roster(&r));
-        }
-        if !home.join("roster.json").exists() {
-            return Ok(Self::default_roster());
         }
         Ok(Self::from_roster(&crate::state::Roster::load(home)?))
     }
