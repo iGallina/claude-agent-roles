@@ -4,6 +4,7 @@ use crate::clock;
 use crate::error::{DRIFT, Fail, MANY, NONE, OK, ROSTER, Res, USAGE, fail};
 use crate::guard;
 use crate::key::{self, Key};
+use crate::mon_cli;
 use crate::runner::{self, Agent, Runner};
 use crate::state::{Entry, Kind, Roster, State};
 use crate::store::Store;
@@ -20,6 +21,10 @@ const USAGE_TEXT: &str = "usage: rolekit <command>
 key: <role> | <role>+<area> | <role>/<task name> (ephemeral roles)
 env: ROLEKIT_HOME (required), ROLEKIT_NOW (RFC 3339 clock), ROLEKIT_RUNNER (fake)";
 
+fn usage() -> String {
+    USAGE_TEXT.replacen("\nkey:", &format!("\n{}\nkey:", mon_cli::USAGE_TEXT), 1)
+}
+
 pub fn main(args: Vec<String>) -> i32 {
     match run(&args) {
         Ok(code) => code,
@@ -33,21 +38,28 @@ pub fn main(args: Vec<String>) -> i32 {
 fn run(args: &[String]) -> Res<i32> {
     let Some((cmd, rest)) = args.split_first() else {
         // No command: the usage text, then the guard decides nothing: nothing was asked.
-        println!("{USAGE_TEXT}");
+        println!("{}", usage());
         return fail(USAGE, "no command");
     };
     match cmd.as_str() {
         "-h" | "--help" | "help" => {
-            println!("{USAGE_TEXT}");
+            println!("{}", usage());
             return Ok(OK);
         }
         "-V" | "--version" | "version" => {
-            println!("rolekit {}", env!("CARGO_PKG_VERSION"));
+            println!(
+                "rolekit {} {}",
+                env!("CARGO_PKG_VERSION"),
+                env!("ROLEKIT_GIT_SHA")
+            );
             return Ok(OK);
         }
         _ => {}
     }
     let home = guard::check()?;
+    if mon_cli::COMMANDS.contains(&cmd.as_str()) {
+        return mon_cli::run(&home, cmd, rest);
+    }
     // The whole command line is checked before the roster or the store is read.
     let a = parse_cmd(cmd, rest)?;
     let roster = Roster::load(&home)?;
@@ -80,14 +92,15 @@ fn parse_cmd(cmd: &str, rest: &[String]) -> Res<Args> {
         "set" => (&["--name", "--desc"], &[], 2),
         "list" => (&[], &["--all", "--json"], 0),
         "whoami" | "sweep" => (&[], &[], 0),
-        other => return fail(USAGE, format!("unknown command {other:?}\n{USAGE_TEXT}")),
+        other => return fail(USAGE, format!("unknown command {other:?}\n{}", usage())),
     };
     let a = parse_args(rest, value_flags, bool_flags)?;
     if a.pos.len() != npos {
         return fail(
             USAGE,
             format!(
-                "rolekit {cmd}: expected {npos} argument(s), got {}\n{USAGE_TEXT}",
+                "rolekit {cmd}: expected {npos} argument(s), got {}\n{}",
+                usage(),
                 a.pos.len()
             ),
         );

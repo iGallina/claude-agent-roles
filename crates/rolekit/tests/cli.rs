@@ -273,3 +273,62 @@ fn usage_errors_are_64() {
     assert_eq!(s.run(&["list", "--bogus"]).code, 64);
     assert_eq!(s.run(&["frobnicate"]).code, 64);
 }
+
+mod cli {
+    use super::*;
+
+    #[test]
+    fn version_prints_sha() {
+        // `version` needs no home. The SHA is hex, taken from git at build time.
+        let o = Command::new(env!("CARGO_BIN_EXE_rolekit"))
+            .arg("version")
+            .env_clear()
+            .output()
+            .unwrap();
+        assert_eq!(o.status.code(), Some(0));
+        let out = String::from_utf8_lossy(&o.stdout);
+        let words: Vec<&str> = out.split_whitespace().collect();
+        assert_eq!(words[0], "rolekit");
+        assert_eq!(words[1], env!("CARGO_PKG_VERSION"));
+        assert!(
+            words[2].len() >= 7 && words[2].bytes().all(|c| c.is_ascii_hexdigit()),
+            "{out}"
+        );
+    }
+
+    #[test]
+    fn exit_codes_0_2_1() {
+        let s = Sandbox::new();
+        assert_eq!(s.run(&["init", "--sandbox"]).code, 0);
+        let reg = [
+            "monitor",
+            "register",
+            "m",
+            "--scope",
+            "default",
+            "--interval",
+            "300",
+            "--late-after",
+            "3",
+        ];
+        assert_eq!(s.run(&reg).code, 0);
+        // A rule refuses: exit 2, the requirement ID and the valid command in the message.
+        let r = s.run(&["beat", "ghost", "--ok", "--count", "0", "--proof", "p"]);
+        assert_eq!(r.code, 2);
+        assert!(
+            r.err.contains("MON-10") && r.err.contains("rolekit monitor register"),
+            "{}",
+            r.err
+        );
+        // Any other error: exit 1.
+        assert_eq!(
+            s.run(&["beat", "m", "--ok", "--count", "x", "--proof", "p"])
+                .code,
+            1
+        );
+        assert_eq!(
+            s.run_env(&["tick"], &[("ROLEKIT_NOW", "not a time")]).code,
+            1
+        );
+    }
+}

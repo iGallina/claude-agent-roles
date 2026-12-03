@@ -1,0 +1,87 @@
+//! The SQLite store (STO-1 to STO-3): one file `rolekit.db` in WAL mode under `ROLEKIT_HOME`.
+//! Phase 1 holds `monitors` and `events`. The roster of the earlier phases stays in
+//! `assignments.json` (see `store`); Phase 2 moves leases into this file.
+use crate::error::{ERR, Fail, Res, fail};
+use rusqlite::Connection;
+use std::os::unix::fs::DirBuilderExt;
+use std::path::Path;
+
+pub const DB_FILE: &str = "rolekit.db";
+pub const SANDBOX_MARK: &str = ".sandbox";
+
+/// One migration fragment for each area, applied in this order, once. A lane adds one file under
+/// `migrations/` and one line here. A fragment is idempotent SQL (`IF NOT EXISTS`) and never
+/// edits another area's table.
+pub const MIGRATIONS: &[(&str, &str)] = &[("monitor", include_str!("../migrations/monitor.sql"))];
+
+const MIGRATION_LOG: &str = "CREATE TABLE IF NOT EXISTS schema_migrations (area TEXT PRIMARY KEY, applied_at TEXT NOT NULL);";
+
+/// Applies each fragment of `MIGRATIONS` that the file has not seen. Safe to call on every open.
+pub fn migrate(conn: &Connection) -> Res<()> {
+    conn.execute_batch(MIGRATION_LOG).map_err(db_fail)?;
+    for (area, sql) in MIGRATIONS {
+        let seen: bool = conn
+            .query_row(
+                "SELECT EXISTS (SELECT 1 FROM schema_migrations WHERE area = ?1)",
+                [area],
+                |r| r.get(0),
+            )
+            .map_err(db_fail)?;
+        if !seen {
+            conn.execute_batch(&format!("BEGIN IMMEDIATE;\n{sql}\nINSERT INTO schema_migrations (area, applied_at) VALUES ('{area}', datetime('now'));\nCOMMIT;"))
+                .map_err(db_fail)?;
+        }
+    }
+    Ok(())
+}
+
+/// A migrated in-memory store, for tests.
+pub fn open_memory() -> Res<Connection> {
+    let conn = Connection::open_in_memory().map_err(db_fail)?;
+    migrate(&conn)?;
+    Ok(conn)
+}
+
+fn db_fail(e: rusqlite::Error) -> Fail {
+    Fail {
+        code: ERR,
+        msg: format!("store: {e}"),
+    }
+}
+
+/// Makes `ROLEKIT_HOME` (mode 0700), the store in WAL mode, and with `sandbox` the mark file.
+pub fn init(home: &Path, sandbox: bool) -> Res<()> {
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(home)
+        .or_else(|e| fail(ERR, format!("{}: {e}", home.display())))?;
+    let conn = Connection::open(home.join(DB_FILE)).map_err(db_fail)?;
+    conn.pragma_update(None, "journal_mode", "WAL")
+        .map_err(db_fail)?;
+    migrate(&conn)?;
+    if sandbox {
+        std::fs::write(home.join(SANDBOX_MARK), "made by rolekit init --sandbox\n")
+            .or_else(|e| fail(ERR, format!("{}: {e}", home.display())))?;
+    }
+    Ok(())
+}
+
+/// Opens the store that `init` made. A missing store is an error, never a silent create.
+pub fn open(home: &Path) -> Res<Connection> {
+    let p = home.join(DB_FILE);
+    if !p.exists() {
+        return fail(
+            ERR,
+            format!("no store at {}: run rolekit init", p.display()),
+        );
+    }
+    let conn = Connection::open(&p).map_err(db_fail)?;
+    conn.busy_timeout(std::time::Duration::from_secs(5))
+        .map_err(db_fail)?;
+    Ok(conn)
+}
+
+pub fn is_sandbox(home: &Path) -> bool {
+    home.join(SANDBOX_MARK).is_file()
+}
