@@ -1,6 +1,6 @@
 {
   "roles": {
-    "owner-desk": {"kind": "perennial"},
+    "owner-desk": {"kind": "perennial", "area_required": false},
     "task-worker": {"kind": "ephemeral"},
     "researcher": {"kind": "ephemeral"}
   }

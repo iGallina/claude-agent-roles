@@ -8,7 +8,7 @@ CREATE TABLE IF NOT EXISTS leases (
     spawned_by_role   TEXT,
     reply_to_role     TEXT,
     scope             TEXT NOT NULL CHECK (scope <> ''),
-    updated_at        TEXT NOT NULL
+    updated_at        TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now'))
 );
 -- LSE-1: at most one active lease for each role key.
 CREATE UNIQUE INDEX IF NOT EXISTS leases_one_active ON leases(role_key) WHERE state = 'active';
@@ -27,7 +27,7 @@ CREATE TABLE IF NOT EXISTS messages (
     origin           TEXT,
     door             TEXT CHECK (door IS NULL OR door IN ('two-way','one-way')),
     decided          TEXT,
-    status           TEXT NOT NULL CHECK (status IN ('queued','delivered','acked','closed')),
+    status           TEXT NOT NULL CHECK (status IN ('queued','delivered','acked','closed','pending_approval','approved','sending','sent','uncertain')),
     payload_path     TEXT,
     due_at           TEXT,
     created_at       TEXT NOT NULL,

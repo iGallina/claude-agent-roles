@@ -243,13 +243,13 @@ fn checked_key(roster: &Roster, s: &str) -> Res<(Key, Kind)> {
     let Some(role) = roster.roles.get(&key.role) else {
         return fail(ROSTER, format!("role {:?} is not in the roster", key.role));
     };
-    if role.area_required && key.area.is_none() {
+    if role.area_required == Some(true) && key.area.is_none() {
         return fail(
             ROSTER,
             format!("{} needs an area: use {}+<area>", key.role, key.role),
         );
     }
-    if !role.area_required && key.area.is_some() {
+    if role.area_required == Some(false) && key.area.is_some() {
         return fail(
             ROSTER,
             format!("{} takes no area: use {}", key.role, key.role),
@@ -461,7 +461,7 @@ fn set(ctx: &Ctx, roster: &Roster, a: Args) -> Res<()> {
             .unwrap_or_default();
         return fail(e.code, format!("{}{extra}", e.msg));
     }
-    Ok(())
+    crate::wiring::bind_on_set(&ctx.home, &skey, id)
 }
 
 fn retire(ctx: &Ctx, roster: &Roster, a: Args) -> Res<()> {
@@ -503,7 +503,7 @@ fn retire(ctx: &Ctx, roster: &Roster, a: Args) -> Res<()> {
     if st.retire(&skey, &clock::now()?) {
         store.save(&st)?; // entry second
     }
-    Ok(())
+    crate::wiring::retire_lease(&ctx.home, &skey)
 }
 
 fn status_of(runner: &dyn Runner, id: &str, down: &mut bool) -> &'static str {
@@ -579,7 +579,13 @@ fn whoami(ctx: &Ctx) -> Res<()> {
             println!("key: {k}\nname: {}\ndesc: {}", e.name, e.desc);
             Ok(())
         }
-        None => fail(NONE, format!("no entry holds session {id}")),
+        None => match crate::wiring::lease_key_of(&ctx.home, &id)? {
+            Some(k) => {
+                println!("{k}");
+                Ok(())
+            }
+            None => fail(NONE, format!("no entry holds session {id}")),
+        },
     }
 }
 

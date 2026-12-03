@@ -47,7 +47,7 @@ pub fn apply_migration(conn: &Connection) -> Res<()> {
     conn.pragma_update(None, "foreign_keys", "ON").map_err(db)?;
     conn.busy_timeout(std::time::Duration::from_secs(10))
         .map_err(db)?;
-    conn.execute_batch(MIGRATION).map_err(db)
+    crate::db::migrate(conn)
 }
 
 /// Opens the store file under `home` and applies the fragment.

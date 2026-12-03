@@ -62,8 +62,7 @@ impl Pool {
 }
 
 pub fn migrate(conn: &Connection) -> Res<()> {
-    conn.execute_batch(SCHEMA_SQL)
-        .or_else(|e| fail(ERR, format!("sqlite migrate failed: {e}")))
+    crate::db::migrate(conn)
 }
 
 pub fn open_test_db() -> Res<Connection> {
@@ -257,8 +256,14 @@ pub fn append_event(
         return fail(ERR, "STO-2: event scope must be non-empty");
     }
     conn.execute(
-        "INSERT INTO events (scope, kind, actor, detail, created_at) VALUES (?1, ?2, ?3, ?4, ?5)",
-        params![scope, kind, actor, detail, created_at],
+        "INSERT INTO events (scope, kind, subject, detail_json, created_at) VALUES (?1, ?2, ?3, ?4, ?5)",
+        params![
+            scope,
+            kind,
+            actor,
+            serde_json::json!({ "detail": detail }).to_string(),
+            created_at
+        ],
     )
     .or_else(|e| fail(ERR, format!("append_event failed: {e}")))?;
     Ok(())

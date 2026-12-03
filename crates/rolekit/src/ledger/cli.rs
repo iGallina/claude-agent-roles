@@ -1,7 +1,7 @@
 //! Command line of the ledger verbs. A session verb takes no receiver, no stamp and no origin: any
 //! other flag exits `2` (VRB-1, VRB-2, ORG-1). Registered from `cli.rs` with `dispatch`.
 use super::caller::{self, Caller};
-use super::traits::{AllowAll, AskSpec, MemEvents, RosterView, TestDoor};
+use super::traits::{AllowAll, AskSpec, RosterView, TestDoor};
 use super::{Ledger, addr, deliver, drill, open, refuse, status, verbs};
 use crate::clock;
 use crate::error::{DRIFT, ERR, Fail, OK, Res, fail};
@@ -141,7 +141,7 @@ fn run(cmd: &str, rest: &[String], home: &Path, runner: &dyn Runner) -> Res<i32>
     }
     let conn = open(home)?;
     let roster = FileRoster::load(home)?;
-    let events = MemEvents::default();
+    let events = crate::wiring::DbEvents { conn: &conn };
     let l = Ledger {
         conn: &conn,
         now: clock::now_secs()?,
@@ -190,10 +190,12 @@ fn run(cmd: &str, rest: &[String], home: &Path, runner: &dyn Runner) -> Res<i32>
             "row {}",
             verbs::escalate(&l, &who, need(&p, "--payload")?, key)?.id
         ),
-        "delegate" => println!(
-            "row {}",
-            verbs::delegate(&l, &who, need(&p, "--role")?, need(&p, "--payload")?, key)?.id
-        ),
+        "delegate" => {
+            let role = need(&p, "--role")?;
+            let row = verbs::delegate(&l, &who, role, need(&p, "--payload")?, key)?;
+            crate::wiring::spawn_child(&conn, runner, who.lease("delegate")?, role)?;
+            println!("row {}", row.id)
+        }
         "pending" => {
             for m in verbs::pending(&l, &who)? {
                 println!("{} {} {} {}", m.id, m.kind, m.from_role, m.status);

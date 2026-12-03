@@ -65,8 +65,15 @@ impl State {
 pub struct Role {
     pub kind: Kind,
     /// Account managers and project managers carry an area: a key without one would match every area.
+    /// `true`: the key needs `+<area>`; `false`: the key refuses it; absent: either (SPEC key grammar).
     #[serde(default)]
-    pub area_required: bool,
+    pub area_required: Option<bool>,
+    /// The role type that receives escalations from this one (SPEC roster).
+    #[serde(default)]
+    pub parent: Option<String>,
+    /// The role types this one may spawn (SPEC `may_spawn` edges).
+    #[serde(default)]
+    pub may_spawn: Vec<String>,
 }
 
 #[derive(Debug, Deserialize)]

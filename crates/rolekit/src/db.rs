@@ -12,12 +12,17 @@ pub const SANDBOX_MARK: &str = ".sandbox";
 /// One migration fragment for each area, applied in this order, once. A lane adds one file under
 /// `migrations/` and one line here. A fragment is idempotent SQL (`IF NOT EXISTS`) and never
 /// edits another area's table.
-pub const MIGRATIONS: &[(&str, &str)] = &[("monitor", include_str!("../migrations/monitor.sql"))];
+pub const MIGRATIONS: &[(&str, &str)] = &[
+    ("monitor", include_str!("../migrations/monitor.sql")),
+    ("ledger", crate::ledger::MIGRATION),
+    ("pools", crate::pools::SCHEMA_SQL),
+];
 
 const MIGRATION_LOG: &str = "CREATE TABLE IF NOT EXISTS schema_migrations (area TEXT PRIMARY KEY, applied_at TEXT NOT NULL);";
 
 /// Applies each fragment of `MIGRATIONS` that the file has not seen. Safe to call on every open.
 pub fn migrate(conn: &Connection) -> Res<()> {
+    persist_wal(conn);
     conn.execute_batch(MIGRATION_LOG).map_err(db_fail)?;
     for (area, sql) in MIGRATIONS {
         let seen: bool = conn
@@ -33,6 +38,21 @@ pub fn migrate(conn: &Connection) -> Res<()> {
         }
     }
     Ok(())
+}
+
+/// Keeps the `-wal` and `-shm` files after the last close (SQLITE_FCNTL_PERSIST_WAL), so a
+/// read-only reader (`sqlite3 -readonly`, an audit) can open the WAL store without write access.
+fn persist_wal(conn: &Connection) {
+    let mut on: std::os::raw::c_int = 1;
+    // SAFETY: the handle is live for the borrow of `conn`; the op reads and writes one c_int.
+    unsafe {
+        rusqlite::ffi::sqlite3_file_control(
+            conn.handle(),
+            c"main".as_ptr(),
+            rusqlite::ffi::SQLITE_FCNTL_PERSIST_WAL,
+            (&mut on as *mut std::os::raw::c_int).cast(),
+        );
+    }
 }
 
 /// A migrated in-memory store, for tests.
