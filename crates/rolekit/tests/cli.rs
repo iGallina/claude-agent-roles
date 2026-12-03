@@ -92,10 +92,10 @@ fn set_then_resolve_then_retire() {
 }
 
 #[test]
-fn unknown_role_is_exit_5_and_writes_nothing() {
+fn unknown_role_is_exit_2_and_writes_nothing() {
     let s = Sandbox::new();
     let a = s.agent(&[]);
-    assert_eq!(s.run(&set_args("janitor", &a)).code, 5);
+    assert_eq!(s.run(&set_args("janitor", &a)).code, 2);
     assert!(!s.home().join("assignments.json").exists());
 }
 

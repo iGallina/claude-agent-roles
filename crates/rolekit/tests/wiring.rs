@@ -204,7 +204,7 @@ fn set_refuses_a_key_whose_lease_holder_is_live() {
         &["set", "pm+y", &other, "--name", "p", "--desc", "d"],
         FAKE,
     );
-    assert_eq!(r.code, 3, "LSE-1: {}", r.err);
+    assert_eq!(r.code, 2, "LSE-1: {}", r.err);
     let holder: String = b
         .db()
         .query_row(

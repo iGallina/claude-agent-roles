@@ -79,6 +79,12 @@ pub fn deliver(l: &Ledger) -> Res<Delivery> {
                 .push(format!("row {}: adapter send failed: {}", m.id, e.msg));
             continue;
         }
+        // Test-only fault (MSG-2): a crash after the adapter send, before the delivery commit.
+        // The restart sends the same text again; the adapter drops a text it already holds.
+        if std::env::var_os("ROLEKIT_FAULT_BEFORE_DELIVERY_COMMIT").is_some() {
+            eprintln!("rolekit: injected fault before the delivery commit");
+            std::process::exit(70);
+        }
         l.conn
             .execute_batch("BEGIN IMMEDIATE")
             .and_then(|_| {

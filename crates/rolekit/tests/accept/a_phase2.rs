@@ -233,7 +233,6 @@ fn vrb_1_lse_4_reports_reach_new_holder_only() {
 /// VRB-1: a session verb takes no receiver argument (except the child key of `delegate`); code
 /// computes `to_role` (report: `reply_to_role`; answer: `from_role` of the row; escalate: parent).
 #[test]
-#[ignore = "pending: ledger"]
 fn vrb_1_session_verbs_take_no_receiver() {
     let (s, pm, w) = pm_and_worker();
     let p = s.file("p.md", "text");
@@ -343,10 +342,26 @@ fn msg_2_vrb_5_idempotent_enqueue_and_delivery() {
 
 /// MSG-2: crash after enqueue, before the delivery commit; two restarts give one delivery.
 #[test]
-#[ignore = "pending: ledger"]
 fn msg_2_crash_after_enqueue_one_delivery() {
-    panic!(
-        "pending: ledger: SPEC names no fault-injection point to stop `deliver` before its commit; see the lane report"
+    let (s, pm, w) = pm_and_worker();
+    let p = s.file("p.md", "text");
+    s.ok_as(&w, &["report", "--status", "DONE", "--payload", &p]);
+    // The process stops after the adapter send, before the delivery commit.
+    let r = s.run_env(
+        &["deliver"],
+        &[("ROLEKIT_FAULT_BEFORE_DELIVERY_COMMIT", "1")],
+    );
+    assert_eq!(r.code, 70, "{}", r.all());
+    s.ok(&["deliver"]);
+    s.ok(&["deliver"]);
+    assert_eq!(
+        s.inbox(&pm).len(),
+        1,
+        "exactly one delivery after two restarts"
+    );
+    assert_eq!(
+        s.count("messages", "kind = 'report' AND status = 'delivered'"),
+        1
     );
 }
 
@@ -406,7 +421,6 @@ fn gen_6_caller_resolved_from_session_env() {
 
 /// KEY-4: the role type must be one that the loaded roster declares.
 #[test]
-#[ignore = "pending: ledger"]
 fn key_4_role_type_in_roster() {
     let (s, pm, _w) = pm_and_worker();
     let sid = s.fake_spawn(&["role=ghost+x", "scope=default"]);
@@ -476,7 +490,6 @@ fn all_cells(s: &Sandbox) -> Vec<(String, String, String)> {
 
 /// STO-4: message content stays in the payload file; no store row holds payload text.
 #[test]
-#[ignore = "pending: ledger"]
 fn sto_4_no_payload_text_in_rows() {
     let (s, pm, w) = pm_and_worker();
     let marker = "payload-marker-7731 the body of the report";
@@ -1070,7 +1083,6 @@ fn door_12_wait_prints_continue_line() {
 
 /// LSE-1: at most one active lease for each role key.
 #[test]
-#[ignore = "pending: ledger"]
 fn lse_1_one_active_for_each_key() {
     let s = Sandbox::new();
     s.ledger_roster();
@@ -1145,7 +1157,6 @@ fn msg_1_three_records() {
 /// MSG-3: `deliver` to a role with no holder keeps the row queued, prints one alarm with no
 /// payload, and forwards to no other role.
 #[test]
-#[ignore = "pending: ledger"]
 fn msg_3_no_holder_holds_and_alarms_once() {
     let s = Sandbox::new();
     s.ledger_roster();
