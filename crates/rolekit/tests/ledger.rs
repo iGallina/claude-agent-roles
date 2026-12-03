@@ -17,6 +17,10 @@ fn run(home: &std::path::Path, args: &[&str], session: Option<&str>) -> Output {
 #[test]
 fn drill_lost_reply_exits_zero() {
     let d = tempfile::tempdir().unwrap();
+    assert_eq!(
+        run(d.path(), &["init", "--sandbox"], None).status.code(),
+        Some(0)
+    );
     let o = run(d.path(), &["drill", "lost-reply"], None);
     assert_eq!(
         o.status.code(),
