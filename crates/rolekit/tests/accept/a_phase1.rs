@@ -5,8 +5,6 @@ mod mod_a;
 
 use mod_a::{Sandbox, T0, files_under, t0_plus};
 
-const PENDING_MONITOR: &str = "pending: monitor";
-
 /// Drill steps 2 and 3: `init --sandbox`, register `reader-a`, one ok beat with count 0 at `T0`.
 fn reader_a_ok() -> (Sandbox, mod_a::Run) {
     let s = Sandbox::new();
@@ -140,7 +138,6 @@ fn gen_2_drill_refuses_home_without_sandbox_mark() {
 
 /// GEN-3: `0` accepted, `2` refused by a requirement (with the ID and the valid command), `1` other.
 #[test]
-#[ignore = "pending: monitor"]
 fn gen_3_exit_codes_0_2_1() {
     let s = Sandbox::new();
     let r = s.run(&[
@@ -206,7 +203,6 @@ fn gen_4_version_prints_sha() {
 
 /// GEN-5, drill steps 4 and 5: the CLI clock stamps each time field, and `tick --now` replaces it.
 #[test]
-#[ignore = "pending: monitor"]
 fn gen_5_clock_stamps_and_tick_now_replaces_it() {
     let (s, _) = reader_a_ok();
     let m = s.monitor("reader-a");
@@ -253,7 +249,6 @@ fn key_parses(s: &Sandbox, key: &str) {
 
 /// KEY-1: a label starts and ends with alnum, has no `--`, and is 1 to 32 bytes.
 #[test]
-#[ignore = "pending: monitor"]
 fn key_1_label_rules() {
     let s = Sandbox::new();
     for good in [
@@ -285,7 +280,6 @@ fn key_1_label_rules() {
 
 /// KEY-2: a role key is at most 128 bytes.
 #[test]
-#[ignore = "pending: monitor"]
 fn key_2_length_limit() {
     let s = Sandbox::new();
     let label = "a".repeat(32);
@@ -300,7 +294,6 @@ fn key_2_length_limit() {
 
 /// KEY-3: refuse a UUID shape, an uppercase letter, whitespace, a colon, a slash and an underscore.
 #[test]
-#[ignore = "pending: monitor"]
 fn key_3_refuses_session_id_shapes() {
     let s = Sandbox::new();
     let uuid = mod_a::uuid_shaped(42);
@@ -588,14 +581,38 @@ fn mon_8_canary_required_until_canary_beat() {
     assert_eq!(m["state"], "ok");
 }
 
-/// MON-9: a non-critical alarm waits until the owner's quiet hours end. SPEC names no command or
-/// setting for quiet hours, so this test waits for that interface (see the lane report).
+/// MON-9: a non-critical alarm waits until the owner's quiet hours end. SPEC names no interface for
+/// quiet hours, so the monitor lane chose `ROLEKIT_QUIET_HOURS=<start>-<end>` (UTC hours). The
+/// alarm waits (the state still changes) and prints once at the first tick after the hours end.
 #[test]
-#[ignore = "pending: monitor"]
 fn mon_9_quiet_hours_hold_alarm() {
-    panic!(
-        "{PENDING_MONITOR}: SPEC names no quiet-hours command or setting; write the test when the interface exists"
-    );
+    let s = Sandbox::new();
+    s.ok(&[
+        "monitor",
+        "register",
+        "reader-a",
+        "--scope",
+        "default",
+        "--interval",
+        "300",
+        "--late-after",
+        "3",
+    ]);
+    s.set_now(T0);
+    s.ok(&[
+        "beat", "reader-a", "--ok", "--count", "0", "--proof", "cursor-0",
+    ]);
+    let quiet = [("ROLEKIT_QUIET_HOURS", "11-14")];
+    // T0 is 12:00 UTC: inside the quiet hours. The tick at +901s goes late and holds the alarm.
+    let r = s.run_env(&["tick", "--now", &t0_plus(901)], &quiet);
+    assert_eq!(r.code, 0, "{}", r.all());
+    assert!(r.lines("ALARM").is_empty(), "alarm held\n{}", r.all());
+    assert_eq!(s.monitor("reader-a")["state"], "late");
+    // 14:00 UTC ends the quiet hours: one alarm line, then none.
+    let r = s.run_env(&["tick", "--now", &t0_plus(7200)], &quiet);
+    assert_eq!(r.lines("ALARM"), vec!["ALARM reader-a late"], "{}", r.all());
+    let r = s.run_env(&["tick", "--now", &t0_plus(7500)], &quiet);
+    assert!(r.lines("ALARM").is_empty(), "{}", r.all());
 }
 
 // ---- fake adapter ----

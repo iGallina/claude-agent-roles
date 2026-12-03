@@ -21,7 +21,7 @@ const USAGE_TEXT: &str = "usage: rolekit <command>
   report ask answer escalate delegate pending ack send deliver status drill   ledger verbs
   drill <name>                         blind-reader lost-reply replace-holder spawn-gates closed-pool adapter desk-flood
   build [--check] [--root DIR]         generate role prompts and the PROTOCOL.md roster block
-key: <role> | <role>+<area> | <role>/<task name> (ephemeral roles)
+key: <role> | <role>+<area> (ephemeral roles: <role>+<task name>)
   desk <view|audit-sample> --scope S   owner desk view or weekly audit sample
   drill desk-flood --steps 6-8          offline executor-lane drill
 env: ROLEKIT_HOME (required), ROLEKIT_NOW (RFC 3339 clock), ROLEKIT_RUNNER (fake)";
@@ -279,11 +279,14 @@ fn parse_args(rest: &[String], value_flags: &[&str], bool_flags: &[&str]) -> Res
 }
 
 /// Parses the key and checks it against the roster: the role exists and the key shape fits its
-/// kind (ephemeral roles need `/<task name>`, perennial roles refuse it).
+/// kind (ephemeral roles need `+<task name>`).
 fn checked_key(roster: &Roster, s: &str) -> Res<(Key, Kind)> {
     let key = key::parse(s).or_else(|e| fail(ROSTER, e))?;
     let Some(role) = roster.roles.get(&key.role) else {
-        return fail(ROSTER, format!("role {:?} is not in the roster", key.role));
+        return fail(
+            ROSTER,
+            format!("refused KEY-4: role {:?} is not in the roster", key.role),
+        );
     };
     if role.area_required == Some(true) && key.area.is_none() {
         return fail(
@@ -297,17 +300,14 @@ fn checked_key(roster: &Roster, s: &str) -> Res<(Key, Kind)> {
             format!("{} takes no area: use {}", key.role, key.role),
         );
     }
-    match (role.kind, &key.task) {
-        (Kind::Ephemeral, None) => fail(
+    // An ephemeral role names its task as the area: `task-worker+fix-race`.
+    if role.kind == Kind::Ephemeral && key.area.is_none() {
+        return fail(
             ROSTER,
-            format!("{} is ephemeral: use {}/<task name>", key.role, key.role),
-        ),
-        (Kind::Perennial, Some(_)) => fail(
-            ROSTER,
-            format!("{} is perennial: no /<task name>", key.role),
-        ),
-        (kind, _) => Ok((key, kind)),
+            format!("{} is ephemeral: use {}+<task name>", key.role, key.role),
+        );
     }
+    Ok((key, role.kind))
 }
 
 /// Ephemeral entries whose session is archived or gone move to history. `strict` turns a runner

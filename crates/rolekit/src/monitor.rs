@@ -286,8 +286,8 @@ fn open_episode(
 fn repeat(tx: &Transaction, m: &Mon, at: i64) -> Res<()> {
     let n = m.repeat_count + 1;
     tx.execute(
-        "UPDATE monitors SET repeat_count = ?2 WHERE name = ?1",
-        params![m.name, n],
+        "UPDATE monitors SET repeat_count = ?2, updated_at = ?3 WHERE name = ?1",
+        params![m.name, n, rfc3339(at)],
     )
     .map_err(sql)?;
     event(

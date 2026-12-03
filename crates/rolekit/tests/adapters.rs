@@ -101,6 +101,6 @@ fn drill_with_another_fixture_is_a_usage_error() {
             &["drill", "adapter", "--fixture", "other"]
         )
         .0,
-        64
+        1
     );
 }
