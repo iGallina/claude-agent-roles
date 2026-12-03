@@ -1,1 +1,226 @@
-//! runner (filled in the import commit).
+//! The runner interface: six calls between `rolekit` and a harness. Only the `fake` adapter ships here.
+//! The fake keeps its agents in memory; with a path it also persists them, so separate CLI runs
+//! share one world.
+use crate::error::{DRIFT, Res, fail};
+use crate::store::write_atomic;
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+use std::sync::Mutex;
+
+pub const RUNNER_VAR: &str = "ROLEKIT_RUNNER";
+const FAKE_FILE: &str = "fake-runner.json";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Agent {
+    Live,
+    Archived,
+    NotFound,
+}
+
+pub trait Runner {
+    /// Start a session with these labels. Returns its id.
+    fn spawn(&self, labels: &[String]) -> Res<String>;
+    /// Deliver text to a live session.
+    fn send(&self, id: &str, text: &str) -> Res<()>;
+    /// Ids of the live sessions that carry every one of `labels`.
+    fn list(&self, labels: &[String]) -> Res<Vec<String>>;
+    /// Archive a session. Archiving an archived session is not an error.
+    fn archive(&self, id: &str) -> Res<()>;
+    /// State of one session.
+    fn inspect(&self, id: &str) -> Res<Agent>;
+    /// Add labels to a live session. A label with an existing `name=` prefix replaces it.
+    fn labels(&self, id: &str, labels: &[String]) -> Res<()>;
+}
+
+#[derive(Debug, Default, Clone, Serialize, Deserialize)]
+struct Rec {
+    labels: Vec<String>,
+    archived: bool,
+    #[serde(default)]
+    inbox: Vec<String>,
+}
+
+#[derive(Debug, Default, Serialize, Deserialize)]
+struct World {
+    next: u64,
+    agents: BTreeMap<String, Rec>,
+}
+
+/// In-memory adapter. `Fake::in_memory()` for unit tests; `Fake::persisted(home)` for the CLI.
+pub struct Fake {
+    world: Mutex<World>,
+    path: Option<PathBuf>,
+}
+
+/// An id in the 8-4-4-4-12 hex shape, built from a counter.
+pub fn fake_id(n: u64) -> String {
+    format!("{:08x}-0000-0000-0000-{:012x}", n, n)
+}
+
+impl Fake {
+    pub fn in_memory() -> Fake {
+        Fake { world: Mutex::new(World::default()), path: None }
+    }
+
+    pub fn persisted(home: &std::path::Path) -> Res<Fake> {
+        let path = home.join(FAKE_FILE);
+        let world = match std::fs::read_to_string(&path) {
+            Ok(t) => serde_json::from_str(&t).or_else(|e| fail(DRIFT, format!("{} is corrupt: {e}", path.display())))?,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => World::default(),
+            Err(e) => return fail(DRIFT, format!("{} unreadable: {e}", path.display())),
+        };
+        Ok(Fake { world: Mutex::new(world), path: Some(home.to_path_buf()) })
+    }
+
+    /// Messages that `send` delivered to `id`, oldest first.
+    pub fn inbox(&self, id: &str) -> Vec<String> {
+        self.world.lock().unwrap().agents.get(id).map(|r| r.inbox.clone()).unwrap_or_default()
+    }
+
+    fn save(&self, w: &World) -> Res<()> {
+        let Some(dir) = &self.path else { return Ok(()) };
+        std::fs::create_dir_all(dir).or_else(|e| fail(DRIFT, format!("{}: {e}", dir.display())))?;
+        write_atomic(dir, FAKE_FILE, &serde_json::to_vec_pretty(w).expect("world serializes"))
+    }
+
+    fn live<'a>(w: &'a mut World, id: &str) -> Res<&'a mut Rec> {
+        match w.agents.get_mut(id) {
+            Some(r) if !r.archived => Ok(r),
+            Some(_) => fail(DRIFT, format!("agent {id} is archived")),
+            None => fail(DRIFT, format!("agent {id} not found")),
+        }
+    }
+}
+
+impl Runner for Fake {
+    fn spawn(&self, labels: &[String]) -> Res<String> {
+        let mut w = self.world.lock().unwrap();
+        w.next += 1;
+        let id = fake_id(w.next);
+        w.agents.insert(id.clone(), Rec { labels: labels.to_vec(), ..Rec::default() });
+        self.save(&w)?;
+        Ok(id)
+    }
+
+    fn send(&self, id: &str, text: &str) -> Res<()> {
+        let mut w = self.world.lock().unwrap();
+        Fake::live(&mut w, id)?.inbox.push(text.to_string());
+        self.save(&w)
+    }
+
+    fn list(&self, labels: &[String]) -> Res<Vec<String>> {
+        let w = self.world.lock().unwrap();
+        Ok(w.agents
+            .iter()
+            .filter(|(_, r)| !r.archived && labels.iter().all(|l| r.labels.contains(l)))
+            .map(|(id, _)| id.clone())
+            .collect())
+    }
+
+    fn archive(&self, id: &str) -> Res<()> {
+        let mut w = self.world.lock().unwrap();
+        match w.agents.get_mut(id) {
+            Some(r) => r.archived = true,
+            None => return fail(DRIFT, format!("agent {id} not found")),
+        }
+        self.save(&w)
+    }
+
+    fn inspect(&self, id: &str) -> Res<Agent> {
+        let w = self.world.lock().unwrap();
+        Ok(match w.agents.get(id) {
+            None => Agent::NotFound,
+            Some(r) if r.archived => Agent::Archived,
+            Some(_) => Agent::Live,
+        })
+    }
+
+    fn labels(&self, id: &str, labels: &[String]) -> Res<()> {
+        let mut w = self.world.lock().unwrap();
+        let r = Fake::live(&mut w, id)?;
+        for l in labels {
+            let name = l.split('=').next().unwrap_or(l);
+            r.labels.retain(|x| x.split('=').next() != Some(name));
+            r.labels.push(l.clone());
+        }
+        self.save(&w)
+    }
+}
+
+/// The adapter named by `ROLEKIT_RUNNER` (default `fake`). Any other name is refused.
+pub fn from_env(home: &std::path::Path) -> Res<Box<dyn Runner>> {
+    match std::env::var(RUNNER_VAR).as_deref() {
+        Ok("fake") | Err(_) => Ok(Box::new(Fake::persisted(home)?)),
+        Ok(other) => fail(DRIFT, format!("{RUNNER_VAR}={other:?}: only the fake adapter exists in this build")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn l(s: &[&str]) -> Vec<String> {
+        s.iter().map(|x| x.to_string()).collect()
+    }
+
+    #[test]
+    fn spawn_returns_a_session_id_and_the_session_is_live() {
+        let f = Fake::in_memory();
+        let id = f.spawn(&l(&["role=task-worker"])).unwrap();
+        assert!(crate::key::is_agent_id(&id));
+        assert_eq!(f.inspect(&id).unwrap(), Agent::Live);
+        assert_eq!(f.inspect(&fake_id(99)).unwrap(), Agent::NotFound);
+    }
+
+    #[test]
+    fn ids_are_distinct() {
+        let f = Fake::in_memory();
+        assert_ne!(f.spawn(&[]).unwrap(), f.spawn(&[]).unwrap());
+    }
+
+    #[test]
+    fn list_filters_by_every_label_and_skips_archived() {
+        let f = Fake::in_memory();
+        let a = f.spawn(&l(&["role=pm", "area=x"])).unwrap();
+        let b = f.spawn(&l(&["role=pm", "area=y"])).unwrap();
+        assert_eq!(f.list(&l(&["role=pm"])).unwrap(), vec![a.clone(), b.clone()]);
+        assert_eq!(f.list(&l(&["role=pm", "area=y"])).unwrap(), vec![b.clone()]);
+        f.archive(&b).unwrap();
+        assert_eq!(f.list(&l(&["role=pm"])).unwrap(), vec![a]);
+        assert_eq!(f.inspect(&b).unwrap(), Agent::Archived);
+        f.archive(&b).unwrap();
+    }
+
+    #[test]
+    fn send_reaches_a_live_session_only() {
+        let f = Fake::in_memory();
+        let a = f.spawn(&[]).unwrap();
+        f.send(&a, "one").unwrap();
+        f.send(&a, "two").unwrap();
+        assert_eq!(f.inbox(&a), vec!["one", "two"]);
+        f.archive(&a).unwrap();
+        assert!(f.send(&a, "late").is_err());
+        assert!(f.send(&fake_id(99), "x").is_err());
+    }
+
+    #[test]
+    fn labels_add_and_replace_by_name() {
+        let f = Fake::in_memory();
+        let a = f.spawn(&l(&["role=pm"])).unwrap();
+        f.labels(&a, &l(&["role=pm-retired", "area=x"])).unwrap();
+        assert!(f.list(&l(&["role=pm"])).unwrap().is_empty());
+        assert_eq!(f.list(&l(&["role=pm-retired", "area=x"])).unwrap(), vec![a.clone()]);
+        f.archive(&a).unwrap();
+        assert!(f.labels(&a, &l(&["role=z"])).is_err());
+    }
+
+    #[test]
+    fn a_persisted_fake_survives_a_new_process() {
+        let d = tempfile::tempdir().unwrap();
+        let id = Fake::persisted(d.path()).unwrap().spawn(&l(&["role=a"])).unwrap();
+        let again = Fake::persisted(d.path()).unwrap();
+        assert_eq!(again.inspect(&id).unwrap(), Agent::Live);
+        assert_eq!(again.spawn(&[]).unwrap(), fake_id(2));
+    }
+}

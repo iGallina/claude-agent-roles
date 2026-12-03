@@ -1,1 +1,85 @@
-//! state (filled in the import commit).
+//! Assignment state (`assignments.json`) and the roster that says which keys are valid.
+use crate::error::{DRIFT, Res, fail};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::path::Path;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Kind {
+    Perennial,
+    Ephemeral,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Entry {
+    pub id: String,
+    pub name: String,
+    pub desc: String,
+    pub set_at: String,
+    pub kind: Kind,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Retired {
+    pub key: String,
+    #[serde(flatten)]
+    pub entry: Entry,
+    pub retired_at: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct State {
+    #[serde(default)]
+    pub entries: BTreeMap<String, Entry>,
+    #[serde(default)]
+    pub history: Vec<Retired>,
+}
+
+impl State {
+    /// Moves an entry to history. Returns whether the key existed.
+    pub fn retire(&mut self, key: &str, at: &str) -> bool {
+        match self.entries.remove(key) {
+            Some(entry) => {
+                self.history.push(Retired { key: key.into(), entry, retired_at: at.into() });
+                true
+            }
+            None => false,
+        }
+    }
+
+    pub fn key_of(&self, id: &str) -> Option<&str> {
+        self.entries.iter().find(|(_, e)| e.id == id).map(|(k, _)| k.as_str())
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Role {
+    pub kind: Kind,
+    /// Account managers and project managers carry an area: a key without one would match every area.
+    #[serde(default)]
+    pub area_required: bool,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Roster {
+    pub roles: BTreeMap<String, Role>,
+}
+
+/// The built-in preset: an owner-facing role, a worker and a researcher.
+const SOLO: &str = include_str!("../../../presets/solo.json");
+
+impl Roster {
+    /// `<home>/roster.json` when it exists, else the built-in `solo` preset.
+    pub fn load(home: &Path) -> Res<Roster> {
+        let p = home.join("roster.json");
+        let (text, from) = match std::fs::read_to_string(&p) {
+            Ok(t) => (t, p.display().to_string()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => (SOLO.to_string(), "presets/solo.json".into()),
+            Err(e) => return fail(DRIFT, format!("roster.json unreadable at {}: {e}", p.display())),
+        };
+        serde_json::from_str(&text).or_else(|e| fail(DRIFT, format!("roster invalid ({from}): {e}")))
+    }
+}
