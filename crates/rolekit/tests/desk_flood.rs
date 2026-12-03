@@ -80,7 +80,7 @@ fn desk_flood_steps_1_to_5() {
     let dups: Vec<_> = s
         .items
         .iter()
-        .filter(|i| i.dedupe_key.contains("|dup|"))
+        .filter(|i| i.dedupe_key.contains("\"dup\""))
         .collect();
     assert_eq!(dups.len(), 1);
     assert!(dups[0].waiters.len() > 1);

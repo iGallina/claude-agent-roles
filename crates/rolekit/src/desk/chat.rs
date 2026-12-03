@@ -38,6 +38,29 @@ pub fn add_waiter(db: &Connection, scope: &str, key: &str, role: &str) -> Res<()
     Ok(())
 }
 
+/// A close reaches each waiter of the item once (DSK-27, DSK-38). Nothing happens when the item
+/// already carries an answer, or when it has no waiter.
+pub fn notify_waiters(
+    db: &Connection,
+    scope: &str,
+    key: &str,
+    waiters: &[String],
+    body: &str,
+) -> Res<()> {
+    let answered: bool = sql(db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM desk_chat_answer WHERE scope=?1 AND key=?2)",
+        params![scope, key],
+        |row| row.get(0),
+    ))?;
+    if answered || waiters.is_empty() {
+        return Ok(());
+    }
+    for role in waiters {
+        add_waiter(db, scope, key, role)?;
+    }
+    queue_answer(db, scope, key, body, false)
+}
+
 pub fn answer_in_session(db: &mut Connection, scope: &str, key: &str, body: &str) -> Res<()> {
     let tx = transaction(db)?;
     queue_answer(&tx, scope, key, body, false)?;

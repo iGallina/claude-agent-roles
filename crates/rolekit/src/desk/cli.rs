@@ -123,7 +123,7 @@ fn save(conn: &Connection, s: &DeskStore) -> Res<()> {
         let data = serde_json::to_string(i).or_else(|e| fail(ERR, e.to_string()))?;
         conn.execute(
             "INSERT INTO desk_items (key, scope, dedupe_key, state, data) VALUES (?1,?2,?3,?4,?5)
-             ON CONFLICT(key) DO UPDATE SET state = ?4, data = ?5",
+             ON CONFLICT(key) DO UPDATE SET state = ?4, data = ?5 WHERE desk_items.scope = ?2",
             params![i.key, i.scope, i.dedupe_key, format!("{:?}", i.state), data],
         )
         .map_err(db_fail)?;
@@ -166,15 +166,64 @@ fn refusal(r: &Refusal) -> i32 {
     Refusal::EXIT
 }
 
-/// The role of the caller: `operator` with no session, else the role of the active lease.
+/// The caller: `None` for the operator (no `ROLEKIT_SESSION`), else the role key and scope of the
+/// active lease. A session with no active lease is refused (exit 2), never widened (F-88).
 fn caller(conn: &Connection) -> Res<Option<(String, String)>> {
-    let Some(id) = std::env::var("ROLEKIT_SESSION")
-        .ok()
-        .filter(|s| !s.is_empty())
-    else {
-        return Ok(Some(("operator".into(), String::new())));
+    use crate::ledger::caller::{Caller, from_env};
+    Ok(match from_env(conn)? {
+        Caller::Operator => None,
+        Caller::Session(l) => Some((l.role_key, l.scope)),
+    })
+}
+
+/// F-01 stance (Q1 open): a command for the operator only refuses any set `ROLEKIT_SESSION`.
+fn operator_only(verb: &str) -> Res<()> {
+    if std::env::var("ROLEKIT_SESSION").is_ok_and(|s| !s.is_empty()) {
+        return Err(crate::ledger::refuse(
+            "GEN-6",
+            format!(
+                "`rolekit desk {verb}` is an operator command; valid command: unset ROLEKIT_SESSION and ask the operator"
+            ),
+        ));
+    }
+    Ok(())
+}
+
+/// True when `proof` is the id of an `events` row that records an `owner-fact` lookup for
+/// `subject` in `scope` (DSK-13, F-89). `rolekit desk record-lookup` writes that row.
+fn lookup_recorded(conn: &Connection, scope: &str, subject: &str, proof: &str) -> Res<bool> {
+    let Ok(id) = proof.parse::<i64>() else {
+        return Ok(false);
     };
-    Ok(crate::spawn::spec::get_active_lease_by_session(conn, &id)?.map(|l| (l.role_key, l.scope)))
+    conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM events WHERE id=?1 AND scope=?2 AND kind='desk_lookup' AND subject=?3)",
+        params![id, scope, subject],
+        |r| r.get(0),
+    )
+    .map_err(db_fail)
+}
+
+/// DSK-2: a trigger is a recorded `ask` or `escalate` row of the ledger in the same scope; the
+/// waiter is live when its role key holds an active lease. The caller asserts neither (F-89).
+fn trigger_recorded(conn: &Connection, scope: &str, id: &str, waiter: &str) -> Res<(bool, bool)> {
+    let recorded = match id.parse::<i64>() {
+        Ok(n) => conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM messages WHERE id=?1 AND scope=?2 AND kind IN ('ask','escalate'))",
+                params![n, scope],
+                |r| r.get(0),
+            )
+            .map_err(db_fail)?,
+        Err(_) => false,
+    };
+    let live = conn
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM leases WHERE role_key=?1 AND state='active')",
+            [waiter],
+            |r| r.get(0),
+        )
+        .map_err(db_fail)?;
+    Ok((recorded, live))
 }
 
 fn text(v: &Value, k: &str) -> String {
@@ -225,29 +274,65 @@ fn parse_request(p: &Value, caller_role: &str) -> Res<CreateRequest> {
             .unwrap_or_default()
     };
     let opt = |k: &str| Some(text(p, k)).filter(|s| !s.is_empty());
-    let kind = match text(p, "kind").as_str() {
-        "hands" => Kind::Hands,
-        _ => Kind::Decision,
+    let options: Vec<AskOption> = options
+        .into_iter()
+        .map(|o| AskOption {
+            effect: super::filter::effector_id(&o.effect),
+            ..o
+        })
+        .collect();
+    let recommended = p.get("recommended").and_then(Value::as_u64).unwrap_or(0) as usize;
+    // DOOR-2: the door of the recommended option; no such option is `unknown`, so `one-way`.
+    let door = options
+        .get(recommended)
+        .map_or(Door::OneWay, |o| super::filter::door_of(&o.effect));
+    // F-89: code derives `filter_evidence` and `kind` from the registry record. A supplied value
+    // that disagrees is refused (DSK-34).
+    let evidence_ref = opt("evidence_ref");
+    let evidence = evidence_ref
+        .as_deref()
+        .and_then(|r| super::filter::Registry::default().evidence_of(r));
+    let kind = if evidence == Some(Evidence::Hands) {
+        Kind::Hands
+    } else {
+        Kind::Decision
     };
-    let evidence = match text(p, "filter_evidence").as_str() {
+    let mut supplied: Vec<String> = supplied;
+    let named = match evidence {
+        Some(Evidence::Hands) => "hands",
+        Some(Evidence::OwnerOnly) => "owner-only",
+        None => "",
+    };
+    let claimed = match text(p, "filter_evidence").as_str() {
         "hands" => Some(Evidence::Hands),
         "owner-only" => Some(Evidence::OwnerOnly),
         _ => None,
     };
-    let trigger = p.get("trigger").map(|t| Trigger {
-        id: text(t, "id"),
-        recorded: t.get("recorded").and_then(Value::as_bool).unwrap_or(false),
-        live_waiter: t
-            .get("live_waiter")
-            .and_then(Value::as_bool)
-            .unwrap_or(false),
-    });
-    let one_way = super::filter::Registry::default().one_way_rows;
-    let door = if options_one_way(&options, &one_way) {
-        Door::OneWay
+    // A record outside the registry keeps the claim, so the filter names the rule it breaks
+    // (DSK-12, DSK-13); a record that backs another kind is a code field the caller filled.
+    let evidence = evidence.or(claimed);
+    if p.get("filter_evidence").is_some()
+        && !named.is_empty()
+        && text(p, "filter_evidence") != named
+    {
+        supplied.push("filter_evidence".into());
+    }
+    let kind_name = if kind == Kind::Hands {
+        "hands"
     } else {
-        Door::TwoWay
+        "decision"
     };
+    if p.get("kind").is_some() && text(p, "kind") != kind_name {
+        supplied.push("kind".into());
+    }
+    let trigger = p.get("trigger").map(|t| Trigger {
+        id: match t.get("id") {
+            Some(Value::Number(n)) => n.to_string(),
+            _ => text(t, "id"),
+        },
+        recorded: false,
+        live_waiter: false,
+    });
     Ok(CreateRequest {
         caller_role: caller_role.into(),
         scope: text(p, "scope"),
@@ -265,7 +350,7 @@ fn parse_request(p: &Value, caller_role: &str) -> Res<CreateRequest> {
         title: text(p, "title"),
         description: text(p, "description"),
         options,
-        recommended: p.get("recommended").and_then(Value::as_u64).unwrap_or(0) as usize,
+        recommended,
         labels: strings("labels"),
         notes: text(p, "notes"),
         links: strings("links"),
@@ -276,16 +361,12 @@ fn parse_request(p: &Value, caller_role: &str) -> Res<CreateRequest> {
         door: Some(door),
         supplied_code_fields: supplied,
         evidence,
-        evidence_ref: opt("evidence_ref"),
-        lookup_ran: !text(p, "lookup_proof").is_empty(),
+        evidence_ref,
+        lookup_ran: false,
         expires_at: time(p, "expires_at")?,
         money: p.get("has_money").and_then(Value::as_bool).unwrap_or(false),
         waiter: opt("waiter"),
     })
-}
-
-fn options_one_way(o: &[AskOption], one_way: &std::collections::HashSet<String>) -> bool {
-    o.iter().any(|x| one_way.contains(&x.effect))
 }
 
 fn flag<'a>(rest: &'a [String], name: &str) -> Option<&'a str> {
@@ -308,10 +389,49 @@ fn create(home: &Path, rest: &[String]) -> Res<i32> {
     let now = clock::now_secs()?;
     with_desk(home, |s, conn| {
         let who = caller(conn)?;
-        let role = who.as_ref().map_or("unknown", |(r, _)| r.as_str());
+        let role = who.as_ref().map_or("operator", |(r, _)| r.as_str());
         let mut req = parse_request(&p, role)?;
-        if who.is_none() {
-            req.caller_role = "unknown".into();
+        // F-86: a session creates in the scope of its lease; the payload cannot move it.
+        if let Some((_, lease_scope)) = &who {
+            if !req.scope.is_empty() && &req.scope != lease_scope {
+                let r = Refusal::new(
+                    "DSK-33",
+                    format!(
+                        "payload scope `{}` is not the scope `{lease_scope}` of the lease; valid command: drop `scope` from the payload",
+                        req.scope
+                    ),
+                );
+                s.log("refused", lease_scope, &format!("{r} (caller {role})"), now);
+                return Ok(refusal(&r));
+            }
+            req.scope = lease_scope.clone();
+        }
+        // F-107: a refusal with no scope still writes its `events` row.
+        let log_scope = if req.scope.is_empty() {
+            "default".to_string()
+        } else {
+            req.scope.clone()
+        };
+        // F-100: the waiter is a role key; a session id is refused (VRB-3). The refusal keeps its
+        // `events` row, so it returns exit 2 inside the committed transaction.
+        if let Some(Err(e)) = req.waiter.as_deref().map(crate::ledger::addr::parse) {
+            s.log("refused", &log_scope, &e.msg, now);
+            eprintln!("refused {}", e.msg);
+            return Ok(e.code);
+        }
+        let waiter = req.waiter.clone().unwrap_or_else(|| role.to_string());
+        if let Some(t) = req.trigger.as_mut() {
+            (t.recorded, t.live_waiter) = trigger_recorded(conn, &req.scope, &t.id, &waiter)?;
+        }
+        req.lookup_ran =
+            lookup_recorded(conn, &req.scope, &req.subject, &text(&p, "lookup_proof"))?;
+        if req.scope.is_empty() {
+            let r = Refusal::new(
+                "STO-2",
+                "scope is empty; valid command: rolekit desk create --payload FILE with `scope`",
+            );
+            s.log("refused", &log_scope, &format!("{r} (caller {role})"), now);
+            return Ok(refusal(&r));
         }
         match s.create(&req, now) {
             Ok(c) => {
@@ -342,14 +462,8 @@ fn list(home: &Path, rest: &[String]) -> Res<i32> {
     let scope = flag(rest, "--scope");
     let all = has(rest, "--all");
     with_desk(home, |s, conn| {
-        // A session sees the desk of its own scope only (DSK-33).
-        let own = std::env::var("ROLEKIT_SESSION")
-            .ok()
-            .filter(|v| !v.is_empty());
-        let fixed = match own {
-            Some(_) => caller(conn)?.map(|(_, sc)| sc),
-            None => None,
-        };
+        // DSK-33: a session sees the desk of its own scope only; no lease is a refusal (F-88).
+        let fixed = caller(conn)?.map(|(_, sc)| sc);
         let items: Vec<&DeskItem> = s
             .items
             .iter()
@@ -377,17 +491,20 @@ fn close(home: &Path, rest: &[String]) -> Res<i32> {
             "usage: rolekit desk close --key KEY --outcome TEXT [--auto]",
         );
     };
-    let by_owner = !has(rest, "--auto") && std::env::var("ROLEKIT_SESSION").is_err();
+    operator_only("close")?;
+    let by_owner = !has(rest, "--auto");
     let now = clock::now_secs()?;
-    with_desk(home, |s, _| {
-        if s.close(key, by_owner, outcome, now) {
-            Ok(0)
-        } else {
-            Ok(refusal(&Refusal::new(
+    with_desk(home, |s, conn| {
+        let Some(item) = s.get(key).filter(|i| i.state.is_open()).cloned() else {
+            return Ok(refusal(&Refusal::new(
                 "DSK-11",
-                format!("no open desk item {key}"),
-            )))
-        }
+                format!("no open desk item {key}; valid command: rolekit desk list"),
+            )));
+        };
+        s.close(key, by_owner, outcome, now);
+        // F-87: the close reaches each waiter once, through the desk inbox (DSK-27, DSK-38).
+        crate::desk_executor::chat::notify_waiters(conn, &item.scope, key, &item.waiters, outcome)?;
+        Ok(0)
     })
 }
 
@@ -398,6 +515,7 @@ fn mark(home: &Path, kind: &str, rest: &[String]) -> Res<i32> {
             format!("usage: rolekit desk record-{kind} --scope S --reason R"),
         );
     };
+    operator_only(&format!("record-{kind}"))?;
     let now = clock::now_secs()?;
     with_desk(home, |s, conn| {
         conn.execute(
@@ -410,8 +528,45 @@ fn mark(home: &Path, kind: &str, rest: &[String]) -> Res<i32> {
     })
 }
 
+/// `rolekit desk record-lookup --subject S [--scope S]`: code records that the `owner-fact`
+/// lookup ran and prints the `events` id that a create names as `lookup_proof` (DSK-13).
+fn record_lookup(home: &Path, rest: &[String]) -> Res<i32> {
+    let Some(subject) = flag(rest, "--subject") else {
+        return fail(
+            USAGE,
+            "usage: rolekit desk record-lookup --subject S [--scope S]",
+        );
+    };
+    let now = clock::now_secs()?;
+    with_desk(home, |_, conn| {
+        let scope = match (caller(conn)?, flag(rest, "--scope")) {
+            (Some((_, own)), Some(x)) if x != own => {
+                return Err(crate::ledger::refuse(
+                    "DSK-33",
+                    format!(
+                        "scope `{x}` is not the scope of the lease; valid command: drop --scope"
+                    ),
+                ));
+            }
+            (Some((_, own)), _) => own,
+            (None, Some(x)) => x.to_string(),
+            (None, None) => return fail(USAGE, "the operator names --scope"),
+        };
+        conn.execute(
+            "INSERT INTO events (scope, kind, subject, detail_json, created_at) VALUES (?1,'desk_lookup',?2,'{}',?3)",
+            params![scope, subject, clock::rfc3339(now)],
+        )
+        .map_err(db_fail)?;
+        println!("{}", conn.last_insert_rowid());
+        Ok(0)
+    })
+}
+
 fn events(home: &Path, rest: &[String]) -> Res<i32> {
     let conn = crate::db::open(home)?;
+    crate::db::migrate(&conn)?;
+    // DSK-33: a session reads the rows of its own scope only (F-88).
+    let own = caller(&conn)?.map(|(_, sc)| sc);
     let kind = flag(rest, "--kind");
     let mut st = conn
         .prepare("SELECT id, scope, kind, subject, detail_json, created_at FROM events ORDER BY id")
@@ -426,6 +581,7 @@ fn events(home: &Path, rest: &[String]) -> Res<i32> {
         .map_err(db_fail)?
         .filter_map(Result::ok)
         .filter(|v| kind.is_none_or(|k| v["kind"] == k))
+        .filter(|v| own.as_deref().is_none_or(|sc| v["scope"] == sc))
         .collect();
     if has(rest, "--json") {
         println!("{}", Value::Array(rows));
@@ -448,6 +604,7 @@ pub fn dispatch(cmd: &str, rest: &[String], home: &Path) -> Option<Res<i32>> {
         ("desk", Some("close")) => Some(close(home, args)),
         ("desk", Some("record-defect")) => Some(mark(home, "defect", args)),
         ("desk", Some("record-miss")) => Some(mark(home, "miss", args)),
+        ("desk", Some("record-lookup")) => Some(record_lookup(home, args)),
         _ => None,
     }
 }

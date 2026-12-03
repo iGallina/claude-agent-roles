@@ -450,8 +450,22 @@ fn dsk_13_owner_only_registry_and_owner_fact_lookup_record() {
             "DSK-13: owner-fact without lookup record must exit 2",
         );
 
-    // owner-fact WITH lookup record -> accepted.
-    let with_lookup = r#"{"origin_order_id":"ord-13-ok","scope":"client-a","project":"proj-a","decision_kind":"fact","subject":"fact-2","epoch":"ep-1","title":"Need owner fact","description":"Checked docs and memory","options":[{"label":"Answer","effect":"owner-fact","undo":null}],"recommended":0,"filter_evidence":"owner-only","evidence_ref":"owner-fact","lookup_proof":"searched docs and store: 0 matches","source_rev":"rev-1"}"#;
+    // owner-fact WITH lookup record -> accepted. Code records the lookup; the payload names the
+    // `events` id of that record (F-89), never free text.
+    let rec = s.run(&[
+        "desk",
+        "record-lookup",
+        "--scope",
+        "client-a",
+        "--subject",
+        "fact-2",
+    ]);
+    rec.assert_ok("DSK-13: record-lookup");
+    let with_lookup = format!(
+        r#"{{"origin_order_id":"ord-13-ok","scope":"client-a","project":"proj-a","decision_kind":"fact","subject":"fact-2","epoch":"ep-1","title":"Need owner fact","description":"Checked docs and memory","options":[{{"label":"Answer","effect":"owner-fact","undo":null}}],"recommended":0,"filter_evidence":"owner-only","evidence_ref":"owner-fact","lookup_proof":"{}","source_rev":"rev-1"}}"#,
+        rec.out.trim()
+    );
+    let with_lookup = with_lookup.as_str();
     let p_ok = s.write_file("dsk13-ok.json", with_lookup);
     s.run(&["desk", "create", "--payload", p_ok.to_str().unwrap()])
         .assert_ok("DSK-13: owner-fact with lookup proof accepted");
