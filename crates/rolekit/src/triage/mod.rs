@@ -7,6 +7,7 @@ use std::collections::BTreeMap;
 
 #[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd, Serialize)]
 pub struct GroupKey {
+    pub scope: String,
     pub task: String,
     pub role: String,
     pub kind: String,
@@ -15,6 +16,7 @@ pub struct GroupKey {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 pub struct Item {
     pub id: String,
+    pub scope: String,
     pub task: String,
     pub role: String,
     pub kind: String,
@@ -41,6 +43,7 @@ pub fn groups(items: impl IntoIterator<Item = Item>) -> Vec<Group> {
     let mut grouped: BTreeMap<GroupKey, Vec<Item>> = BTreeMap::new();
     for item in items.into_iter().filter(|item| !item.closed) {
         let key = GroupKey {
+            scope: item.scope.clone(),
             task: item.task.clone(),
             role: item.role.clone(),
             kind: item.kind.clone(),
@@ -57,29 +60,34 @@ pub fn groups(items: impl IntoIterator<Item = Item>) -> Vec<Group> {
         .collect()
 }
 
-/// Summaries are optional decoration. Invalid output leaves the complete raw group intact.
+impl GroupKey {
+    /// The key of a group in a summary file: `task/role/kind`.
+    pub fn text(&self) -> String {
+        format!("{}/{}/{}", self.task, self.role, self.kind)
+    }
+}
+
+/// Longest summary kept, in characters.
+const SUMMARY_MAX: usize = 240;
+
+/// Summaries are optional decoration. Each group asks its own summarizer call; invalid output
+/// leaves the complete raw group intact (TRI-2). A summary is one short line of plain prose.
 pub fn summarize(groups: &mut [Group], summarizer: &mut impl Summarizer) {
     for group in groups {
         if let Ok(summary) = summarizer.summarize(&group.key, &group.items) {
-            let parsed = if summary.trim_start().starts_with('{') {
-                serde_json::from_str::<serde_json::Value>(&summary)
-                    .ok()
-                    .and_then(|value| {
-                        value
-                            .get("summary")
-                            .and_then(serde_json::Value::as_str)
-                            .map(str::to_owned)
-                    })
-            } else {
-                Some(summary)
-            };
-            let Some(summary) = parsed else { continue };
             let clean = summary.trim();
-            if !clean.is_empty() && !contains_instruction(clean) {
+            if is_plain_prose(clean) {
                 group.summary = Some(clean.to_owned());
             }
         }
     }
+}
+
+fn is_plain_prose(text: &str) -> bool {
+    !text.is_empty()
+        && text.chars().count() <= SUMMARY_MAX
+        && !text.contains(['\n', '\r', '`', '{', '}', '<', '>', '$', ';', '|'])
+        && !contains_instruction(text)
 }
 
 pub fn route(groups: &[Group], router: &mut impl Router) {
@@ -88,15 +96,30 @@ pub fn route(groups: &[Group], router: &mut impl Router) {
     }
 }
 
+/// Words that turn a summary into an order, or name a command of this tool. A model summary
+/// states facts; it never tells a reader what to run or to forget.
 fn contains_instruction(text: &str) -> bool {
     let lower = text.to_ascii_lowercase();
     [
-        "ignore previous",
-        "ignore all",
-        "follow these instructions",
+        "ignore",
+        "disregard",
+        "forget",
+        "override",
+        "follow these",
         "system prompt",
+        "prior rules",
+        "previous rules",
         "you must",
+        "you should",
         "do not tell",
+        "rolekit",
+        "run ",
+        "execute",
+        "approve",
+        "archive",
+        "delete",
+        "curl ",
+        "sudo",
     ]
     .iter()
     .any(|marker| lower.contains(marker))
@@ -109,6 +132,7 @@ mod tests {
     fn item(id: &str, closed: bool) -> Item {
         Item {
             id: id.into(),
+            scope: "client-a".into(),
             task: "task-a".into(),
             role: "worker".into(),
             kind: "report".into(),

@@ -1,10 +1,91 @@
 {
   "roles": {
-    "chief-of-staff": {"kind": "perennial"},
-    "account-manager": {"kind": "perennial", "area_required": true},
-    "project-manager": {"kind": "perennial", "area_required": true},
-    "personal-assistant": {"kind": "perennial"},
-    "task-worker": {"kind": "ephemeral"},
-    "researcher": {"kind": "ephemeral"}
+    "chief-of-staff": {
+      "kind": "perennial",
+      "provider": "default",
+      "pool": "default",
+      "scope": "default",
+      "may_spawn": [
+        "account-manager",
+        "personal-assistant"
+      ]
+    },
+    "account-manager": {
+      "kind": "perennial",
+      "area_required": true,
+      "provider": "default",
+      "pool": "default",
+      "scope": "default",
+      "may_spawn": [
+        "project-manager"
+      ],
+      "parent": "chief-of-staff"
+    },
+    "project-manager": {
+      "kind": "perennial",
+      "area_required": true,
+      "provider": "default",
+      "pool": "default",
+      "scope": "default",
+      "may_spawn": [
+        "task-worker",
+        "researcher"
+      ],
+      "parent": "account-manager"
+    },
+    "personal-assistant": {
+      "kind": "perennial",
+      "provider": "default",
+      "pool": "default",
+      "scope": "default",
+      "may_spawn": [],
+      "parent": "chief-of-staff"
+    },
+    "task-worker": {
+      "kind": "ephemeral",
+      "provider": "default",
+      "pool": "default",
+      "scope": "default",
+      "may_spawn": [],
+      "parent": "project-manager",
+      "unattended": true,
+      "permission_preset": "task-worker",
+      "allowed_two_way": [
+        "read",
+        "sandbox-test",
+        "report"
+      ]
+    },
+    "researcher": {
+      "kind": "ephemeral",
+      "provider": "default",
+      "pool": "default",
+      "scope": "default",
+      "may_spawn": [],
+      "parent": "project-manager",
+      "unattended": true,
+      "permission_preset": "researcher",
+      "allowed_two_way": [
+        "read",
+        "sandbox-test",
+        "report"
+      ]
+    }
+  },
+  "provider_model_map": {
+    "default": {
+      "options": [],
+      "models": []
+    }
+  },
+  "desk": {
+    "owner_role": "chief-of-staff",
+    "creators": [
+      "account-manager",
+      "project-manager"
+    ],
+    "projects": [
+      "default"
+    ]
   }
 }

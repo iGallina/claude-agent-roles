@@ -73,6 +73,9 @@ fn tick(home: &std::path::Path, rest: &[String]) -> Res<i32> {
     for line in crate::desk::cli::tick(home, now)? {
         println!("{line}");
     }
+    for line in crate::receipt::cli::tick(home, now)? {
+        println!("{line}");
+    }
     Ok(code)
 }
 
@@ -111,6 +114,8 @@ fn drill(home: &std::path::Path, rest: &[String]) -> Res<i32> {
         let names: Vec<&str> = DRILLS.iter().map(|(n, _)| *n).collect();
         return fail(USAGE, format!("usage: rolekit drill <{}>", names.join("|")));
     };
+    // GEN-2: no drill runs on a home without the sandbox mark, whichever module owns it.
+    crate::drill::require_sandbox(home)?;
     match owner {
         DrillOwner::Monitor => mon_cli::run(home, "drill", rest),
         DrillOwner::Ledger => {

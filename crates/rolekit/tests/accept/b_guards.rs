@@ -33,7 +33,7 @@ fn grd_2_runtime_guard_opens_one_wait_for_parent() {
     let worker = s.bind("worker+build", "pm+review");
     let result = s
         .command(&["guard", "deploy", "prod"])
-        .env("ROLEKIT_SESSION", worker)
+        .env("ROLEKIT_SESSION", &worker)
         .output()
         .unwrap();
     let refusal = denied(result);
@@ -44,6 +44,16 @@ fn grd_2_runtime_guard_opens_one_wait_for_parent() {
         "expected one WAIT row, got {id:?}"
     );
     assert!(refusal.contains(&format!("WAIT ASK-{id}")), "{refusal}");
+    // F-48: repeating the denied guard call reuses the same WAIT row.
+    let second = s
+        .command(&["guard", "deploy", "prod"])
+        .env("ROLEKIT_SESSION", &worker)
+        .output()
+        .unwrap();
+    let refusal2 = denied(second);
+    assert!(refusal2.contains(&format!("WAIT ASK-{id}")), "{refusal2}");
+    let count = s.sql("SELECT COUNT(*) FROM messages WHERE kind='ask' AND door='one-way'");
+    assert_eq!(count, "1", "expected 1 deduplicated WAIT row, got {count}");
 }
 
 #[test]
@@ -70,6 +80,19 @@ fn grd_3_hook_denies_bare_create_and_names_admitted_command() {
         )
         .status
         .success()
+    );
+    // F-43: comment bypass and `paseo run` are denied.
+    assert!(
+        denied(invoke(
+            r#"{"tool_name":"Bash","tool_input":{"command":"paseo agent create x # rolekit spawn"}}"#
+        ))
+        .contains("GRD-3")
+    );
+    assert!(
+        denied(invoke(
+            r#"{"tool_name":"Bash","tool_input":{"command":"paseo run --label role=cos hi"}}"#
+        ))
+        .contains("GRD-3")
     );
 }
 

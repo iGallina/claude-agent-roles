@@ -2,7 +2,7 @@
 //! `generation`, `scope` and `created_at` (VRB-1, VRB-2). Payload text is never read (STO-4, GEN-7).
 use super::caller::Caller;
 use super::traits::AskSpec;
-use super::{Ledger, addr, db, parse_duration, refuse};
+use super::{Ledger, addr, db, parent_of, parse_duration, refuse, session_key};
 use crate::error::Res;
 use crate::leases::{self, Lease};
 use rusqlite::{OptionalExtension, params};
@@ -110,7 +110,7 @@ pub fn enqueue(l: &Ledger, m: NewMsg) -> Res<Msg> {
     {
         return Ok(get(l, id)?.expect("row exists"));
     }
-    l.conn
+    let inserted = l.conn
         .execute(
             "INSERT INTO messages (idempotency_key, kind, from_role, to_role, reply_to_role, spawned_by_role, scope, generation,
                                    origin, door, decided, status, payload_path, due_at, created_at, parent_id, report_state)
@@ -134,9 +134,32 @@ pub fn enqueue(l: &Ledger, m: NewMsg) -> Res<Msg> {
                 m.parent_id,
                 m.report_state
             ],
-        )
-        .map_err(db)?;
-    Ok(get(l, l.conn.last_insert_rowid())?.expect("row exists"))
+        );
+    if let Err(e) = inserted {
+        // VRB-5: two calls with one key at one time: the loser returns the row of the winner.
+        if let Some(k) = m.idempotency_key
+            && let Some(id) = l
+                .conn
+                .query_row(
+                    "SELECT id FROM messages WHERE idempotency_key = ?1",
+                    [k],
+                    |r| r.get::<_, i64>(0),
+                )
+                .optional()
+                .map_err(db)?
+        {
+            return Ok(get(l, id)?.expect("row exists"));
+        }
+        return Err(db(e));
+    }
+    let row = get(l, l.conn.last_insert_rowid())?.expect("row exists");
+    // STO-3: each new row is one transition.
+    l.events.record(
+        "enqueued",
+        &row.scope,
+        &format!("{} row {}", row.kind, row.id),
+    );
+    Ok(row)
 }
 
 fn payload(path: &str) -> Res<&str> {
@@ -149,17 +172,37 @@ fn payload(path: &str) -> Res<&str> {
     Ok(path)
 }
 
-/// The newest open row addressed to the caller's role (a delegate row is the brief of a child that
-/// starts before `deliver` runs): the parent of what the caller sends next.
-fn current_parent(l: &Ledger, lease: &Lease) -> Res<Option<(i64, Option<String>)>> {
-    l.conn
-        .query_row(
-            "SELECT id, origin FROM messages WHERE to_role = ?1 AND status IN ('queued','delivered','acked') ORDER BY id DESC LIMIT 1",
-            [&lease.role_key],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )
-        .optional()
-        .map_err(db)
+/// The parent of what the caller sends next (ORG-2). With `re`, the row the caller names (it must be
+/// addressed to the caller and open). With none: the newest open row that carries an origin, else
+/// the newest open row: a newer originless row never drops the origin of an older order.
+fn current_parent(
+    l: &Ledger,
+    lease: &Lease,
+    re: Option<i64>,
+) -> Res<Option<(i64, Option<String>)>> {
+    let one = |sql: &str, p: &[&dyn rusqlite::ToSql]| {
+        l.conn
+            .query_row(sql, p, |r| Ok((r.get(0)?, r.get(1)?)))
+            .optional()
+            .map_err(db)
+    };
+    if let Some(id) = re {
+        let row = one(
+            "SELECT id, origin FROM messages WHERE id = ?1 AND to_role = ?2 AND status IN ('queued','delivered','acked')",
+            &[&id, &lease.role_key],
+        )?;
+        return match row {
+            Some(r) => Ok(Some(r)),
+            None => Err(refuse(
+                "VRB-1",
+                format!("--re {id}: no open row addressed to {}", lease.role_key),
+            )),
+        };
+    }
+    one(
+        "SELECT id, origin FROM messages WHERE to_role = ?1 AND status IN ('queued','delivered','acked') ORDER BY (origin IS NOT NULL) DESC, id DESC LIMIT 1",
+        &[&lease.role_key],
+    )
 }
 
 fn base<'a>(lease: &'a Lease, kind: &'a str) -> NewMsg<'a> {
@@ -184,6 +227,7 @@ pub fn report(
     key: Option<&str>,
 ) -> Res<Msg> {
     let lease = who.lease("report")?;
+    let skey = session_key(&lease.role_key, key);
     if !["DONE", "BLOCKED", "PARTIAL"].contains(&state) {
         return Err(refuse(
             "VRB-1",
@@ -199,7 +243,7 @@ pub fn report(
             ),
         ));
     };
-    let parent = current_parent(l, lease)?;
+    let parent = current_parent(l, lease, None)?;
     let path = payload_path.map(payload).transpose()?;
     enqueue(
         l,
@@ -209,7 +253,7 @@ pub fn report(
             report_state: Some(state),
             parent_id: parent.as_ref().map(|p| p.0),
             origin: parent.and_then(|p| p.1),
-            idempotency_key: key,
+            idempotency_key: skey.as_deref(),
             ..base(lease, "report")
         },
     )
@@ -225,8 +269,9 @@ pub fn ask(
     key: Option<&str>,
 ) -> Res<(Msg, String)> {
     let lease = who.lease("ask")?;
+    let skey = session_key(&lease.role_key, key);
     let verdict = l.door.classify(spec)?;
-    let parent = current_parent(l, lease)?;
+    let parent = current_parent(l, lease, None)?;
     let (parent_id, origin) = (parent.as_ref().map(|p| p.0), parent.and_then(|p| p.1));
     if verdict.door == "two-way" {
         let decided = json!({"rule": verdict.rule, "undo": verdict.undo,
@@ -240,7 +285,7 @@ pub fn ask(
                 status: "closed",
                 parent_id,
                 origin,
-                idempotency_key: key,
+                idempotency_key: skey.as_deref(),
                 ..base(lease, "ask")
             },
         )?;
@@ -272,7 +317,7 @@ pub fn ask(
             due_at,
             parent_id,
             origin,
-            idempotency_key: key,
+            idempotency_key: skey.as_deref(),
             ..base(lease, "ask")
         },
     )?;
@@ -289,6 +334,7 @@ pub fn answer(
     key: Option<&str>,
 ) -> Res<Msg> {
     let lease = who.lease("answer")?;
+    let skey = session_key(&lease.role_key, key);
     let Some(ask) = get(l, id)? else {
         return Err(refuse("VRB-1", format!("no row {id}")));
     };
@@ -298,6 +344,16 @@ pub fn answer(
             format!("row {id} is not addressed to {}", lease.role_key),
         ));
     }
+    // An answer closes an ask that the holder received and nobody answered yet (MSG-1, DOOR-8).
+    if ask.kind != "ask" || !["delivered", "acked"].contains(&ask.status.as_str()) {
+        return Err(refuse(
+            "VRB-1",
+            format!(
+                "row {id} is a {} row with status {}: only a delivered or acked ask takes an answer",
+                ask.kind, ask.status
+            ),
+        ));
+    }
     let m = enqueue(
         l,
         NewMsg {
@@ -305,7 +361,7 @@ pub fn answer(
             payload_path: Some(payload(payload_path)?),
             parent_id: Some(ask.id),
             origin: ask.origin.clone(),
-            idempotency_key: key,
+            idempotency_key: skey.as_deref(),
             ..base(lease, "answer")
         },
     )?;
@@ -330,15 +386,16 @@ pub fn close_outcome(l: &Ledger, id: i64, role: &str, generation: i64, scope: &s
 /// `escalate --payload <PATH>`: to the parent of `reply_to_role` in the roster.
 pub fn escalate(l: &Ledger, who: &Caller, payload_path: &str, key: Option<&str>) -> Res<Msg> {
     let lease = who.lease("escalate")?;
+    let skey = session_key(&lease.role_key, key);
     // A role with no reply_to_role (the head of its chain) escalates to its own parent.
     let reply = lease.reply_to_role.as_deref().unwrap_or(&lease.role_key);
-    let Some(to) = l.roster.parent(reply) else {
+    let Some(to) = parent_of(l, reply)? else {
         return Err(refuse(
             "VRB-1",
             format!("{reply} has no parent in the roster"),
         ));
     };
-    let parent = current_parent(l, lease)?;
+    let parent = current_parent(l, lease, None)?;
     enqueue(
         l,
         NewMsg {
@@ -346,10 +403,33 @@ pub fn escalate(l: &Ledger, who: &Caller, payload_path: &str, key: Option<&str>)
             payload_path: Some(payload(payload_path)?),
             parent_id: parent.as_ref().map(|p| p.0),
             origin: parent.and_then(|p| p.1),
-            idempotency_key: key,
+            idempotency_key: skey.as_deref(),
             ..base(lease, "escalate")
         },
     )
+}
+
+/// SPN-4, SPN-6: a new session needs a pool that is open, has room and allows the scope. A store
+/// with no pool has no gate (the roster alone admits, as `rolekit spawn` does with no pool file).
+fn pool_gate(l: &Ledger, scope: &str) -> Res<()> {
+    let pools = crate::pools::list_pools(l.conn)?;
+    if pools.is_empty() {
+        return Ok(());
+    }
+    let mut why = format!("no pool allows scope {scope:?}");
+    for p in pools.iter().filter(|p| p.allows_scope(scope)) {
+        match p.is_closed_at(l.now)? {
+            Some(until) => why = format!("pool {:?} is closed until {until}", p.name),
+            None if p.has_capacity() => return Ok(()),
+            None => {
+                why = format!(
+                    "pool {:?} reached its work-in-progress limit ({}/{})",
+                    p.name, p.active_wip, p.wip_limit
+                )
+            }
+        }
+    }
+    Err(refuse("SPN-4", format!("{why}. valid: rolekit pool list")))
 }
 
 /// `delegate --role <ROLE_KEY> --payload <PATH>`: the only verb that names a receiver, and it names
@@ -361,7 +441,19 @@ pub fn delegate(
     payload_path: &str,
     key: Option<&str>,
 ) -> Res<Msg> {
+    delegate_re(l, who, role, payload_path, key, None)
+}
+
+pub fn delegate_re(
+    l: &Ledger,
+    who: &Caller,
+    role: &str,
+    payload_path: &str,
+    key: Option<&str>,
+    re: Option<i64>,
+) -> Res<Msg> {
     let lease = who.lease("delegate")?;
+    let skey = session_key(&lease.role_key, key);
     addr::parse(role)?;
     if !l.roster.has_type(addr::role_type(role)) {
         return Err(refuse(
@@ -370,7 +462,27 @@ pub fn delegate(
         ));
     }
     l.admission.admit(&lease.role_key, role)?;
-    let parent = current_parent(l, lease)?;
+    // F-26: every gate runs before the row exists and before a session starts.
+    match leases::active(l.conn, role)? {
+        Some(held) => {
+            if held
+                .spawned_by_role
+                .as_deref()
+                .is_some_and(|p| p != lease.role_key)
+            {
+                return Err(refuse(
+                    "SPN-1",
+                    format!(
+                        "{role} belongs to {}, not to {}. valid: rolekit escalate --payload <PATH>",
+                        held.spawned_by_role.unwrap_or_default(),
+                        lease.role_key
+                    ),
+                ));
+            }
+        }
+        None => pool_gate(l, &lease.scope)?,
+    }
+    let parent = current_parent(l, lease, re)?;
     enqueue(
         l,
         NewMsg {
@@ -378,7 +490,7 @@ pub fn delegate(
             payload_path: Some(payload(payload_path)?),
             parent_id: parent.as_ref().map(|p| p.0),
             origin: parent.and_then(|p| p.1),
-            idempotency_key: key,
+            idempotency_key: skey.as_deref(),
             ..base(lease, "delegate")
         },
     )
@@ -477,6 +589,7 @@ pub fn send(
             ),
         ));
     }
+    let skey = key.map(|k| format!("operator:{k}"));
     let scope = match (scope, leases::latest(l.conn, to_role)?) {
         (Some(s), _) if !s.is_empty() => s.to_string(),
         (_, Some(lease)) => lease.scope,
@@ -493,7 +606,7 @@ pub fn send(
             generation: 0,
             status: "queued",
             payload_path: Some(payload(payload_path)?),
-            idempotency_key: key,
+            idempotency_key: skey.as_deref(),
             ..NewMsg::default()
         },
     )

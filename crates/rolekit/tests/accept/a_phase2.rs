@@ -248,9 +248,14 @@ fn vrb_1_session_verbs_take_no_receiver() {
         .sql("SELECT * FROM messages WHERE kind = 'report'")
         .remove(0);
     assert_eq!(rep["to_role"], "pm+x");
+    // F-28: the answer goes to a delivered ask, not to the report row.
+    let o = s.options("q.json", &[("deploy", "deploy", None)], 0);
+    s.ok_as(&w, &["ask", "--options", &o]);
+    s.ok(&["deliver"]);
+    let ask = s.sql("SELECT * FROM messages WHERE kind = 'ask'").remove(0);
     s.ok_as(
         &pm,
-        &["answer", "--id", &rep["id"].to_string(), "--payload", &p],
+        &["answer", "--id", &ask["id"].to_string(), "--payload", &p],
     );
     let ans = s
         .sql("SELECT * FROM messages WHERE kind = 'answer'")
@@ -275,11 +280,7 @@ fn vrb_3_session_id_target_refused() {
     let p = s.file("p.md", "text");
     let r = s.run(&["send", "--to-role", &mod_a::uuid_shaped(7), "--payload", &p]);
     assert_eq!(r.code, 2, "{}", r.all());
-    assert!(
-        r.err.contains("VRB-3") || r.err.contains("KEY-3"),
-        "{}",
-        r.all()
-    );
+    assert!(r.err.contains("VRB-3"), "{}", r.all());
     assert_eq!(s.count("messages", "1 = 1"), 0);
 }
 
@@ -332,7 +333,11 @@ fn msg_2_vrb_5_idempotent_enqueue_and_delivery() {
         first.out, again.out,
         "the second enqueue returns the first row"
     );
-    assert_eq!(s.count("messages", "idempotency_key = 'idem-1'"), 1);
+    // F-22: a session key lives in its own namespace: session:<role>:<key>.
+    assert_eq!(
+        s.count("messages", "idempotency_key = 'session:worker+a:idem-1'"),
+        1
+    );
     for _ in 0..3 {
         s.ok(&["deliver"]);
     }
@@ -496,7 +501,11 @@ fn sto_4_no_payload_text_in_rows() {
     s.ok_as(&w, &["report", "--status", "DONE", "--payload", &p]);
     s.ok(&["deliver"]);
     let a = s.file("a.md", marker);
-    let id = s.sql("SELECT id FROM messages WHERE kind = 'report'")[0]["id"].to_string();
+    // F-28: an answer closes a delivered ask, never a report row.
+    let o = s.options("q.json", &[("deploy", "deploy", None)], 0);
+    s.ok_as(&w, &["ask", "--options", &o]);
+    s.ok(&["deliver"]);
+    let id = s.sql("SELECT id FROM messages WHERE kind = 'ask'")[0]["id"].to_string();
     s.ok_as(&pm, &["answer", "--id", &id, "--payload", &a]);
     for (t, c, v) in all_cells(&s) {
         assert!(
@@ -947,6 +956,26 @@ fn door_8_no_answerer_routes_to_parent() {
 /// from `worker+a`, so that the WAIT row has a `reply_to_role`.
 fn door_row(effect: &str, door: &str) {
     let (s, pm, worker) = pm_and_worker();
+    // DOOR-3 (F-37): the spawn rows need an open pool in scope; the archive row needs a DONE report.
+    if matches!(effect, "spawn-researcher" | "spawn-worker") {
+        s.ok(&[
+            "pool",
+            "upsert",
+            "main",
+            "--provider",
+            "provider-a",
+            "--scope",
+            "default",
+            "--allowed-scopes",
+            "default",
+            "--wip-limit",
+            "5",
+        ]);
+    }
+    if effect == "archive-ephemeral" {
+        let p = s.file("done.md", "done");
+        s.ok_as(&worker, &["report", "--status", "DONE", "--payload", &p]);
+    }
     let w = if door == "two-way" { pm } else { worker };
     let wt = own_worktree(&s);
     let o = s.options(
@@ -1133,7 +1162,7 @@ fn msg_1_three_records() {
     assert_eq!(row(&s, id)["status"], "closed");
     let r = s.ok_as(&pm, &["pending"]);
     assert!(
-        !r.out.contains(&format!("{id}")) || r.out.trim().is_empty(),
+        !r.out.lines().any(|l| l.starts_with(&format!("{id} "))),
         "{}",
         r.all()
     );

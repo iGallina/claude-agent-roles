@@ -1,31 +1,85 @@
 //! Local, offline triage rendering and the bad-summarizer drill.
 
-use super::{Group, Item, Summarizer, groups, summarize};
+use super::{Group, Item, Router, Summarizer, groups, route, summarize};
 use crate::error::{ERR, OK, Res, USAGE, fail};
+use crate::ledger::caller::{self, Caller};
 use rusqlite::Connection;
+use std::collections::BTreeMap;
 use std::path::Path;
 
-struct FileSummary(Option<String>);
+/// A summary file is one JSON object: group key (`task/role/kind`) to one summary string. Any
+/// other text gives no summary for any group (TRI-2).
+struct FileSummary(BTreeMap<String, String>);
+impl FileSummary {
+    fn parse(text: Option<String>) -> Self {
+        let map = text
+            .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+            .and_then(|v| match v {
+                serde_json::Value::Object(o) => Some(o),
+                _ => None,
+            })
+            .map(|o| {
+                o.into_iter()
+                    .filter_map(|(k, v)| v.as_str().map(|s| (k, s.to_owned())))
+                    .collect()
+            })
+            .unwrap_or_default();
+        FileSummary(map)
+    }
+}
 impl Summarizer for FileSummary {
-    fn summarize(&mut self, _: &super::GroupKey, _: &[Item]) -> Result<String, String> {
-        self.0.take().ok_or_else(|| "no summary supplied".into())
+    fn summarize(&mut self, key: &super::GroupKey, _: &[Item]) -> Result<String, String> {
+        self.0
+            .get(&key.text())
+            .cloned()
+            .ok_or_else(|| "no summary supplied".into())
     }
 }
 
-fn read_groups(conn: &Connection) -> Res<Vec<Group>> {
+/// TRI-1 route: one `events` row for each group, so a reader finds what went to which owner.
+struct EventRouter<'a> {
+    conn: &'a Connection,
+    error: Option<crate::error::Fail>,
+}
+impl Router for EventRouter<'_> {
+    fn route(&mut self, key: &super::GroupKey, items: &[Item]) {
+        let result = crate::clock::now().and_then(|at| {
+            self.conn
+                .execute(
+                    "INSERT INTO events (scope,kind,subject,detail_json,created_at) VALUES (?1,'triage_routed',?2,?3,?4)",
+                    rusqlite::params![
+                        key.scope,
+                        key.text(),
+                        serde_json::json!({"items": items.len()}).to_string(),
+                        at
+                    ],
+                )
+                .map(|_| ())
+                .map_err(|e| crate::error::Fail { code: ERR, msg: format!("triage route: {e}") })
+        });
+        if let Err(e) = result {
+            self.error.get_or_insert(e);
+        }
+    }
+}
+
+/// A session reads the rows of its own scope only; the operator reads every scope (STO-2).
+fn read_groups(conn: &Connection, scope: Option<&str>) -> Res<Vec<Group>> {
     let mut statement = conn.prepare(
-        "SELECT id, COALESCE(CAST(parent_id AS TEXT), CAST(id AS TEXT)), from_role, kind, status, created_at FROM messages WHERE status <> 'closed' ORDER BY id",
+        "SELECT id, COALESCE(CAST(parent_id AS TEXT), CAST(id AS TEXT)), from_role, kind, status, created_at, scope FROM messages WHERE status <> 'closed' AND (?1 IS NULL OR scope = ?1) ORDER BY id",
     ).map_err(|e| crate::error::Fail { code: ERR, msg: format!("triage query: {e}") })?;
     let rows = statement
-        .query_map([], |row| {
+        .query_map([scope], |row| {
             let id: i64 = row.get(0)?;
             let task: String = row.get(1)?;
             let role: String = row.get(2)?;
             let kind: String = row.get(3)?;
             let status: String = row.get(4)?;
             let created_at: String = row.get(5)?;
+            let scope: String = row.get(6)?;
             Ok(Item {
                 id: id.to_string(),
+                scope,
                 task,
                 role,
                 kind,
@@ -60,12 +114,14 @@ fn render(groups: &[Group]) -> Res<()> {
 
 fn run(args: &[String], home: &Path) -> Res<i32> {
     let mut raw = false;
+    let mut routing = false;
     let mut summary_file = None;
     let mut args = args.iter();
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--raw" => raw = true,
             "--json" => {}
+            "--route" => routing = true,
             "--summary-file" => {
                 let Some(path) = args.next() else {
                     return fail(USAGE, "--summary-file needs a path");
@@ -76,7 +132,12 @@ fn run(args: &[String], home: &Path) -> Res<i32> {
         }
     }
     let conn = crate::db::open(home)?;
-    let mut groups = read_groups(&conn)?;
+    let who = caller::from_env(&conn)?;
+    let scope = match &who {
+        Caller::Operator => None,
+        Caller::Session(l) => Some(l.scope.as_str()),
+    };
+    let mut groups = read_groups(&conn, scope)?;
     if !raw && let Some(path) = summary_file {
         let candidate = Path::new(path);
         let allowed = candidate
@@ -86,7 +147,17 @@ fn run(args: &[String], home: &Path) -> Res<i32> {
             .is_some_and(|(candidate, home)| candidate.starts_with(home));
         if allowed {
             let text = std::fs::read_to_string(candidate).ok();
-            summarize(&mut groups, &mut FileSummary(text));
+            summarize(&mut groups, &mut FileSummary::parse(text));
+        }
+    }
+    if routing {
+        let mut router = EventRouter {
+            conn: &conn,
+            error: None,
+        };
+        route(&groups, &mut router);
+        if let Some(e) = router.error {
+            return Err(e);
         }
     }
     render(&groups)?;
@@ -106,6 +177,7 @@ pub fn drill_bad_summarizer() -> Res<()> {
     }
     let item = Item {
         id: "1".into(),
+        scope: "client-a".into(),
         task: "task".into(),
         role: "worker".into(),
         kind: "report".into(),
@@ -137,13 +209,14 @@ mod tests {
     fn file_summary_is_optional_on_read_error() {
         let mut view = groups([Item {
             id: "1".into(),
+            scope: "client-a".into(),
             task: "t".into(),
             role: "r".into(),
             kind: "report".into(),
             closed: false,
             raw: "raw".into(),
         }]);
-        summarize(&mut view, &mut FileSummary(None));
+        summarize(&mut view, &mut FileSummary::parse(None));
         assert_eq!(view[0].summary, None);
     }
 }

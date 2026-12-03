@@ -222,6 +222,7 @@ pub fn run_drill_spawn_gates(home: &Path) -> Res<Vec<String>> {
         &roster,
         &SpawnRequest {
             role_key: "worker+b".into(),
+            re: None,
             caller_session: Some(worker_a_sid),
             scope: Some("client-a".into()),
             pool: Some("pool-open".into()),
@@ -247,6 +248,7 @@ pub fn run_drill_spawn_gates(home: &Path) -> Res<Vec<String>> {
         &roster,
         &SpawnRequest {
             role_key: "worker+scope".into(),
+            re: None,
             caller_session: None,
             scope: Some("client-a".into()),
             pool: Some("pool-client-b".into()),
@@ -269,6 +271,7 @@ pub fn run_drill_spawn_gates(home: &Path) -> Res<Vec<String>> {
         &roster,
         &SpawnRequest {
             role_key: "worker+closed".into(),
+            re: None,
             caller_session: None,
             scope: Some("client-a".into()),
             pool: Some("pool-closed".into()),
@@ -300,6 +303,7 @@ pub fn run_drill_spawn_gates(home: &Path) -> Res<Vec<String>> {
         &roster,
         &SpawnRequest {
             role_key: "worker-bad-opt+1".into(),
+            re: None,
             caller_session: None,
             scope: Some("client-a".into()),
             pool: Some("pool-b".into()),
@@ -322,6 +326,7 @@ pub fn run_drill_spawn_gates(home: &Path) -> Res<Vec<String>> {
         &roster,
         &SpawnRequest {
             role_key: "worker-no-preset+1".into(),
+            re: None,
             caller_session: None,
             scope: Some("client-a".into()),
             pool: Some("pool-open".into()),
@@ -344,6 +349,7 @@ pub fn run_drill_spawn_gates(home: &Path) -> Res<Vec<String>> {
         &roster,
         &SpawnRequest {
             role_key: "worker+wip".into(),
+            re: None,
             caller_session: None,
             scope: Some("client-a".into()),
             pool: Some("pool-wip".into()),
@@ -370,6 +376,7 @@ pub fn run_drill_spawn_gates(home: &Path) -> Res<Vec<String>> {
         &roster,
         &SpawnRequest {
             role_key: "worker+ok".into(),
+            re: None,
             caller_session: Some(pm_sid),
             scope: Some("client-a".into()),
             pool: Some("pool-open".into()),
@@ -470,6 +477,7 @@ pub fn run_drill_closed_pool(home: &Path) -> Res<Vec<String>> {
         &roster,
         &SpawnRequest {
             role_key: "worker+blocked".into(),
+            re: None,
             caller_session: None,
             scope: Some("client-a".into()),
             pool: None, // automatic selection must NOT jump to disallowed provider-b

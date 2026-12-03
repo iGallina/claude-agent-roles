@@ -1,13 +1,16 @@
 //! Pure guard (`rolekit check`), runtime one-way guard (GRD-2), harness hook check (GRD-3),
 //! and push leak guard (GRD-4).
 //!
-//! Uses a `DoorClassifier` trait with a data-backed `TableDoorClassifier` (matching SPEC §7.2)
-//! so the door crate (PR #3) can be wired in without changing callers.
+//! Backed by the single JSON door table and single command classifier in `rolekit_door`
+//! (F-38, F-39, F-47, Q7).
+use crate::door::load_door_table;
 use crate::error::{ERR, Res, fail};
 use crate::pools::append_event;
-use rusqlite::{Connection, params};
+use rolekit_door::{Door as CrateDoor, DoorTable, Sandbox};
+use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
+use sha2::{Digest, Sha256};
 use std::fs;
 use std::io::Write;
 use std::path::Path;
@@ -30,6 +33,15 @@ impl Door {
     }
 }
 
+impl From<CrateDoor> for Door {
+    fn from(d: CrateDoor) -> Self {
+        match d {
+            CrateDoor::TwoWay => Door::TwoWay,
+            CrateDoor::OneWay => Door::OneWay,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DoorEntry {
     pub effector: String,
@@ -38,7 +50,7 @@ pub struct DoorEntry {
     pub sandbox: String,
 }
 
-/// Interface to the door classifier (owned by the door lane; fake table implementation below).
+/// Interface to the door classifier backed by `rolekit_door::DoorTable`.
 pub trait DoorClassifier {
     fn classify(&self, effector: &str, sandbox_present: bool) -> Door;
     fn entries(&self) -> &[DoorEntry];
@@ -47,165 +59,60 @@ pub trait DoorClassifier {
 #[derive(Debug, Clone)]
 pub struct TableDoorClassifier {
     entries: Vec<DoorEntry>,
+    table: Option<DoorTable>,
+}
+
+fn sandbox_label(sb: Option<Sandbox>) -> String {
+    match sb {
+        None => "Always waits".into(),
+        Some(Sandbox::Scope) => "scope".into(),
+        Some(Sandbox::Worktree) => "worktree".into(),
+        Some(Sandbox::Branch) => "branch".into(),
+        Some(Sandbox::Draft) => "draft".into(),
+        Some(Sandbox::Staging) => "staging".into(),
+        Some(Sandbox::SoftDelete) => "soft-delete".into(),
+        Some(Sandbox::PausedSchedule) => "paused-schedule".into(),
+    }
 }
 
 impl TableDoorClassifier {
-    /// Exact 23 rows from SPEC.md §7.2 (12 two-way + 11 one-way including `unknown`).
-    pub fn spec_default() -> Self {
-        let row = |effector: &str, door: Door, effect: &str, sandbox: &str| DoorEntry {
-            effector: effector.into(),
-            door,
-            effect: effect.into(),
-            sandbox: sandbox.into(),
-        };
+    /// Wrap the canonical `rolekit_door::DoorTable` (F-47: single JSON source of truth).
+    pub fn from_door_table(table: DoorTable) -> Self {
+        let entries = table
+            .rows()
+            .iter()
+            .map(|r| DoorEntry {
+                effector: r.kind.clone(),
+                door: Door::from(r.door),
+                effect: r.effector.clone(),
+                sandbox: sandbox_label(r.sandbox),
+            })
+            .collect();
         Self {
-            entries: vec![
-                // two-way (12)
-                row(
-                    "read",
-                    Door::TwoWay,
-                    "Read-only query or file inspection",
-                    "Inside the caller scope",
-                ),
-                row(
-                    "spawn-researcher",
-                    Door::TwoWay,
-                    "Spawn a Researcher",
-                    "Read-only preset, open pool in scope, valid may_spawn",
-                ),
-                row(
-                    "spawn-worker",
-                    Door::TwoWay,
-                    "Spawn a Task Worker inside an approved task",
-                    "Own worktree, valid may_spawn, below the work-in-progress limit",
-                ),
-                row(
-                    "worktree-write",
-                    Door::TwoWay,
-                    "Edit, commit or create a branch",
-                    "Own worktree, non-protected branch",
-                ),
-                row(
-                    "push-unprotected",
-                    Door::TwoWay,
-                    "Push a non-protected branch",
-                    "Non-protected branch",
-                ),
-                row(
-                    "draft-pr",
-                    Door::TwoWay,
-                    "Open a draft pull request",
-                    "Draft state",
-                ),
-                row(
-                    "sandbox-test",
-                    Door::TwoWay,
-                    "Run tests",
-                    "Sandbox ROLEKIT_HOME and fake adapter",
-                ),
-                row(
-                    "internal-choice",
-                    Door::TwoWay,
-                    "Select one of the internal designs inside the approved task",
-                    "Inside the task scope and the model map",
-                ),
-                row(
-                    "job-pause",
-                    Door::TwoWay,
-                    "Pause, retry or resume an own scheduled job",
-                    "No deletion",
-                ),
-                row(
-                    "archive-ephemeral",
-                    Door::TwoWay,
-                    "Archive a finished session that holds no standing role",
-                    "Report accepted (LIF-8)",
-                ),
-                row(
-                    "docs-write",
-                    Door::TwoWay,
-                    "Change docs, plans or state files in the own repository",
-                    "Own worktree, non-protected branch",
-                ),
-                row(
-                    "report",
-                    Door::TwoWay,
-                    "report to reply_to_role",
-                    "Active lease",
-                ),
-                // one-way (11)
-                row(
-                    "outward-send",
-                    Door::OneWay,
-                    "Send to a person or to a system that other persons read",
-                    "Owner approves the exact text",
-                ),
-                row(
-                    "protected-merge",
-                    Door::OneWay,
-                    "Merge or push to a protected branch",
-                    "Owner or a gate rule approves",
-                ),
-                row(
-                    "deploy",
-                    Door::OneWay,
-                    "Deploy, production data write, schema migration",
-                    "Always waits",
-                ),
-                row(
-                    "destructive-delete",
-                    Door::OneWay,
-                    "Delete with no backup: rm outside the worktree, force push, branch -D, drop",
-                    "Always waits",
-                ),
-                row(
-                    "spend",
-                    Door::OneWay,
-                    "Spend, more paid usage, new subscription",
-                    "Always waits",
-                ),
-                row(
-                    "credentials",
-                    Door::OneWay,
-                    "Credentials, keychain, hooks, allow-lists, system daemons, sudo",
-                    "Always waits",
-                ),
-                row(
-                    "client-write",
-                    Door::OneWay,
-                    "Write to a client host or a client system",
-                    "Always waits",
-                ),
-                row(
-                    "scope-cross",
-                    Door::OneWay,
-                    "Cross a scope or a pool boundary",
-                    "Refused at admission",
-                ),
-                row(
-                    "strategy-change",
-                    Door::OneWay,
-                    "Priorities, start or stop of a project, pricing, roster, authority table",
-                    "Always waits",
-                ),
-                row(
-                    "owner-fact",
-                    Door::OneWay,
-                    "A fact that only the owner has, or a taste judgment",
-                    "Always waits, with proof that a lookup ran",
-                ),
-                row(
-                    "unknown",
-                    Door::OneWay,
-                    "Each effector that this table does not list",
-                    "Counted (DOOR-6)",
-                ),
-            ],
+            entries,
+            table: Some(table),
         }
     }
 
+    /// Embedded default 23-row door table from `rolekit-door/data/door-table.json`.
+    pub fn spec_default() -> Self {
+        Self::from_door_table(DoorTable::default_table().clone())
+    }
+
+    /// Load the door table for `home` (`<home>/door-table.json`, roster override, or embedded default).
+    pub fn load_for_home(home: &Path) -> Res<Self> {
+        Ok(Self::from_door_table(load_door_table(Some(home))?))
+    }
+
     pub fn from_entries(entries: Vec<DoorEntry>) -> Self {
-        Self { entries }
+        Self {
+            entries,
+            table: None,
+        }
+    }
+
+    pub fn door_table(&self) -> Option<&DoorTable> {
+        self.table.as_ref()
     }
 }
 
@@ -309,98 +216,23 @@ pub struct PushGuardResult {
 }
 
 pub fn is_protected_branch(branch: &str) -> bool {
-    let b = branch.trim().trim_start_matches("refs/heads/");
-    matches!(b, "main" | "master" | "prod" | "production") || b.starts_with("release/")
+    rolekit_door::is_protected_branch(branch)
 }
 
 fn is_bare_create_verb(verb: &str, args: &[String]) -> bool {
-    let v = verb.trim().to_ascii_lowercase();
-    if matches!(
-        v.as_str(),
-        "create_agent"
-            | "create-agent"
-            | "session-create"
-            | "session_create"
-            | "mcp__paseo__create_agent"
-    ) || v.ends_with("__create_agent")
-        || v.ends_with("_create_agent")
-    {
-        return true;
-    }
-    if v == "paseo" {
-        let a0 = args.first().map(|s| s.as_str()).unwrap_or("");
-        let a1 = args.get(1).map(|s| s.as_str()).unwrap_or("");
-        return a0 == "create-agent" || (a0 == "agent" && a1 == "create");
-    }
-    false
+    let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+    rolekit_door::is_bare_create_command(verb, &refs)
 }
 
 /// Pure mapping from `(verb, args)` to a canonical SPEC §7.2 effector id.
+/// Delegates to `rolekit_door::map_command_to_effector` so both guards never diverge (F-38, F-39, F-47).
 pub fn map_command_to_effector(
-    classifier: &dyn DoorClassifier,
+    _classifier: &dyn DoorClassifier,
     verb: &str,
     args: &[String],
 ) -> String {
-    let v = verb.trim();
-    // Direct effector id match (when caller passes an effector id explicitly).
-    if classifier.entries().iter().any(|e| e.effector == v) {
-        return v.to_string();
-    }
-    let a0 = args.first().map(|s| s.as_str()).unwrap_or("");
-    let has_flag = |f: &str| args.iter().any(|a| a == f);
-
-    match v {
-        "read" | "cat" | "ls" | "rg" | "grep" | "head" | "tail" | "find" | "stat" => "read".into(),
-        "git" => match a0 {
-            "status" | "diff" | "log" | "show" | "rev-parse" | "ls-files" => "read".into(),
-            "add" | "commit" | "checkout" | "switch" => "worktree-write".into(),
-            "branch" => {
-                if has_flag("-D") {
-                    "destructive-delete".into()
-                } else {
-                    "worktree-write".into()
-                }
-            }
-            "push" => {
-                if has_flag("--force")
-                    || has_flag("-f")
-                    || has_flag("--force-with-lease") && args.iter().any(|a| is_protected_branch(a))
-                {
-                    "destructive-delete".into()
-                } else if args
-                    .iter()
-                    .skip(1)
-                    .any(|a| !a.starts_with('-') && is_protected_branch(a))
-                {
-                    "protected-merge".into()
-                } else {
-                    "push-unprotected".into()
-                }
-            }
-            "merge" => "protected-merge".into(),
-            "reset" if has_flag("--hard") => "destructive-delete".into(),
-            _ => "unknown".into(),
-        },
-        "gh" => match (a0, args.get(1).map(|s| s.as_str()).unwrap_or("")) {
-            ("pr", "create") if has_flag("--draft") => "draft-pr".into(),
-            ("pr", "merge") => "protected-merge".into(),
-            ("pr", "comment") | ("issue", "comment") => "outward-send".into(),
-            ("pr", "view") | ("pr", "list") | ("pr", "status") | ("issue", "view") => "read".into(),
-            _ => "unknown".into(),
-        },
-        "cargo" => match a0 {
-            "test" | "clippy" | "fmt" | "check" | "build" => "sandbox-test".into(),
-            "publish" => "deploy".into(),
-            _ => "unknown".into(),
-        },
-        "pytest" | "unittest" => "sandbox-test".into(),
-        "rm" => "destructive-delete".into(),
-        "sudo" | "security" | "launchctl" => "credentials".into(),
-        "kubectl" | "terraform" | "fly" => "deploy".into(),
-        "send-email" | "slack-post" | "whatsapp-send" => "outward-send".into(),
-        "report" => "report".into(),
-        _ => "unknown".into(),
-    }
+    let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+    rolekit_door::map_command_to_effector(verb, &refs).to_string()
 }
 
 /// Pure function (GRD-1): maps `(verb, args)` through the door table without side effects.
@@ -455,7 +287,14 @@ pub fn check_pure(
     }
 }
 
-/// Runtime command guard (GRD-2): denies one-way commands and opens one WAIT ask row.
+fn sha256_hex(bytes: &[u8]) -> String {
+    Sha256::digest(bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+/// Runtime command guard (GRD-2): denies one-way commands and opens ONE deduplicated WAIT ask row (F-48).
 #[allow(clippy::too_many_arguments)]
 pub fn enforce_command(
     conn: &Connection,
@@ -492,60 +331,127 @@ pub fn enforce_command(
                 return Ok(GuardOutcome::DeniedNoWait { decision });
             }
 
-            // GRD-2: one-way command denied -> open one WAIT ask row to reply_to_role.
-            fs::create_dir_all(payloads_dir).or_else(|e| {
-                fail(
-                    ERR,
-                    format!("cannot create payloads dir {}: {e}", payloads_dir.display()),
-                )
-            })?;
-            let payload_body = serde_json::to_string_pretty(&json!({
-                "verb": verb,
-                "args": args,
-                "effector": effector,
-                "door": door.as_str(),
-                "reason": reason,
-                "valid_command": valid_command,
-                "options": [
-                    { "label": format!("approve {verb}"), "effect": effector, "undo": serde_json::Value::Null }
-                ],
-                "recommended": 0
-            }))
-            .expect("payload json serializes");
+            // F-48: deterministic idempotency key so repeated denied guard calls reuse ONE WAIT row.
+            let cmd_canonical = serde_json::to_vec(&json!([verb, args])).expect("cmd json");
+            let cmd_digest = sha256_hex(&cmd_canonical);
+            let idem_key = format!(
+                "grd2:{}:{}:{}:{}",
+                ctx.from_role,
+                ctx.generation,
+                ctx.scope,
+                &cmd_digest[..16]
+            );
 
-            let next_seq: i64 = conn
-                .query_row("SELECT COALESCE(MAX(id), 0) + 1 FROM messages", [], |r| {
-                    r.get(0)
-                })
-                .or_else(|e| fail(ERR, format!("query next message id failed: {e}")))?;
-            let payload_path = payloads_dir.join(format!("guard-wait-{next_seq}.json"));
-            fs::write(&payload_path, payload_body).or_else(|e| {
-                fail(
-                    ERR,
-                    format!("write payload {} failed: {e}", payload_path.display()),
+            if let Some(existing_id) = conn
+                .query_row(
+                    "SELECT id FROM messages WHERE idempotency_key = ?1",
+                    params![idem_key],
+                    |r| r.get::<_, i64>(0),
                 )
-            })?;
-            let payload_path_str = payload_path.display().to_string();
+                .optional()
+                .or_else(|e| fail(ERR, format!("query existing WAIT row failed: {e}")))?
+            {
+                let ask_key = format!("ASK-{existing_id}");
+                let output_lines = vec![
+                    format!("WAIT {ask_key}"),
+                    "Record a state from which you can continue, and take other work.".to_string(),
+                ];
+                return Ok(GuardOutcome::DeniedWait {
+                    decision,
+                    wait: WaitRow {
+                        id: existing_id,
+                        ask_key,
+                        output_lines,
+                    },
+                });
+            }
 
-            conn.execute(
-                "INSERT INTO messages (
-                    idempotency_key, kind, from_role, to_role, reply_to_role, spawned_by_role,
-                    scope, generation, origin, door, decided, status, payload_path, due_at, created_at
-                 ) VALUES (NULL, 'ask', ?1, ?2, ?2, NULL, ?3, ?4, NULL, 'one-way', NULL, 'queued', ?5, NULL, ?6)",
-                params![ctx.from_role, ctx.reply_to_role, ctx.scope, ctx.generation, payload_path_str, now],
-            )
-            .or_else(|e| fail(ERR, format!("insert WAIT row failed: {e}")))?;
-            let id = conn.last_insert_rowid();
+            // ORG-2: inherit the newest open origin addressed to the caller in this scope, if any.
+            let origin: Option<String> = conn
+                .query_row(
+                    "SELECT origin FROM messages
+                     WHERE to_role = ?1 AND scope = ?2 AND origin IS NOT NULL AND status <> 'closed'
+                     ORDER BY id DESC LIMIT 1",
+                    params![ctx.from_role, ctx.scope],
+                    |r| r.get(0),
+                )
+                .optional()
+                .or_else(|e| fail(ERR, format!("query parent origin failed: {e}")))?;
+
+            let inserted = conn
+                .execute(
+                    "INSERT OR IGNORE INTO messages (
+                        idempotency_key, kind, from_role, to_role, reply_to_role, spawned_by_role,
+                        scope, generation, origin, door, decided, status, payload_path, due_at, created_at
+                     ) VALUES (?1, 'ask', ?2, ?3, ?3, NULL, ?4, ?5, ?6, 'one-way', NULL, 'queued', NULL, NULL, ?7)",
+                    params![
+                        idem_key,
+                        ctx.from_role,
+                        ctx.reply_to_role,
+                        ctx.scope,
+                        ctx.generation,
+                        origin,
+                        now
+                    ],
+                )
+                .or_else(|e| fail(ERR, format!("insert WAIT row failed: {e}")))?;
+
+            let id: i64 = conn
+                .query_row(
+                    "SELECT id FROM messages WHERE idempotency_key = ?1",
+                    params![idem_key],
+                    |r| r.get(0),
+                )
+                .or_else(|e| fail(ERR, format!("query WAIT row id failed: {e}")))?;
             let ask_key = format!("ASK-{id}");
 
-            append_event(
-                conn,
-                &ctx.scope,
-                "refused",
-                &ctx.from_role,
-                &format!("GRD-2: {effector} denied -> {ask_key}"),
-                now,
-            )?;
+            if inserted > 0 {
+                fs::create_dir_all(payloads_dir).or_else(|e| {
+                    fail(
+                        ERR,
+                        format!("cannot create payloads dir {}: {e}", payloads_dir.display()),
+                    )
+                })?;
+                let payload_body = serde_json::to_string_pretty(&json!({
+                    "verb": verb,
+                    "args": args,
+                    "effector": effector,
+                    "door": door.as_str(),
+                    "reason": reason,
+                    "valid_command": valid_command,
+                    "options": [
+                        { "label": format!("approve {verb}"), "effect": effector, "undo": serde_json::Value::Null }
+                    ],
+                    "recommended": 0
+                }))
+                .expect("payload json serializes");
+                let payload_path = payloads_dir.join(format!("guard-wait-{id}.json"));
+                fs::write(&payload_path, &payload_body).or_else(|e| {
+                    fail(
+                        ERR,
+                        format!("write payload {} failed: {e}", payload_path.display()),
+                    )
+                })?;
+                let payload_path_str = payload_path.display().to_string();
+                let payload_hash = sha256_hex(payload_body.as_bytes());
+                conn.execute(
+                    "UPDATE messages SET payload_path = ?2 WHERE id = ?1",
+                    params![id, payload_path_str],
+                )
+                .or_else(|e| fail(ERR, format!("update WAIT payload_path failed: {e}")))?;
+                let _ = conn.execute(
+                    "INSERT OR IGNORE INTO door_asks (ask_id, scope, rule, topic, payload_sha256) VALUES (?1, ?2, ?3, NULL, ?4)",
+                    params![id, ctx.scope, effector, payload_hash],
+                );
+                append_event(
+                    conn,
+                    &ctx.scope,
+                    "refused",
+                    &ctx.from_role,
+                    &format!("GRD-2: {effector} denied -> {ask_key}"),
+                    now,
+                )?;
+            }
 
             let output_lines = vec![
                 format!("WAIT {ask_key}"),
@@ -565,6 +471,10 @@ pub fn enforce_command(
 
 fn is_word_byte(b: u8) -> bool {
     b.is_ascii_alphanumeric() || b == b'_'
+}
+
+fn is_phone_boundary_block(b: u8) -> bool {
+    is_word_byte(b) || b == b'.' || b == b'-'
 }
 
 fn is_email_user_byte(b: u8) -> bool {
@@ -697,6 +607,82 @@ fn has_tilde_path(line: &str) -> bool {
     false
 }
 
+/// Mirrors `scripts/leak_scan.py` phone pattern (F-42):
+/// `(?<![\w.-])(?:\+\d[\d\s().-]{8,}\d|\(?\d{2,4}\)?[\s.-]\d{3,5}[\s.-]\d{3,5})(?![\w.-])`
+fn has_phone(line: &str) -> bool {
+    let b = line.as_bytes();
+    let n = b.len();
+    for i in 0..n {
+        if i > 0 && is_phone_boundary_block(b[i - 1]) {
+            continue;
+        }
+        // Branch 1: `+\d[\d\s().-]{8,}\d`
+        if b[i] == b'+' && i + 1 < n && b[i + 1].is_ascii_digit() {
+            let mut j = i + 2;
+            let mut last_digit_end: Option<usize> = None;
+            while j < n
+                && (b[j].is_ascii_digit()
+                    || matches!(b[j], b' ' | b'\t' | b'(' | b')' | b'.' | b'-'))
+            {
+                if b[j].is_ascii_digit() && j >= i + 10 {
+                    let end = j + 1;
+                    if end == n || !is_phone_boundary_block(b[end]) {
+                        last_digit_end = Some(end);
+                    }
+                }
+                j += 1;
+            }
+            if last_digit_end.is_some() {
+                return true;
+            }
+        }
+        // Branch 2: `\(?\d{2,4}\)?[\s.-]\d{3,5}[\s.-]\d{3,5}`
+        let mut j = i;
+        if j < n && b[j] == b'(' {
+            j += 1;
+        }
+        let d1_start = j;
+        while j < n && b[j].is_ascii_digit() {
+            j += 1;
+        }
+        let d1_len = j - d1_start;
+        if !(2..=4).contains(&d1_len) {
+            continue;
+        }
+        if j < n && b[j] == b')' {
+            j += 1;
+        }
+        if j >= n || !matches!(b[j], b' ' | b'\t' | b'.' | b'-') {
+            continue;
+        }
+        j += 1;
+        let d2_start = j;
+        while j < n && b[j].is_ascii_digit() {
+            j += 1;
+        }
+        let d2_len = j - d2_start;
+        if !(3..=5).contains(&d2_len) {
+            continue;
+        }
+        if j >= n || !matches!(b[j], b' ' | b'\t' | b'.' | b'-') {
+            continue;
+        }
+        j += 1;
+        let d3_start = j;
+        while j < n && b[j].is_ascii_digit() {
+            j += 1;
+        }
+        let d3_len = j - d3_start;
+        if !(3..=5).contains(&d3_len) {
+            continue;
+        }
+        if j == n || !is_phone_boundary_block(b[j]) {
+            return true;
+        }
+    }
+    false
+}
+
 fn has_slack_token(line: &str) -> bool {
     let prefix = format!("{}{}", "x", "ox");
     let bytes = line.as_bytes();
@@ -735,9 +721,34 @@ fn has_api_key(line: &str) -> bool {
         }
         start = idx + 1;
     }
+    // F-42: `\bgh[pousr]_[A-Za-z0-9]{20,}` (checked by bytes so leak_scan.py ignores this file).
+    let mut i = 0;
+    while i + 24 <= bytes.len() {
+        let boundary = i == 0 || !is_word_byte(bytes[i - 1]);
+        if boundary
+            && bytes[i] == b'g'
+            && bytes[i + 1] == b'h'
+            && matches!(bytes[i + 2], b'p' | b'o' | b'u' | b's' | b'r')
+            && bytes[i + 3] == b'_'
+        {
+            let run = bytes[i + 4..]
+                .iter()
+                .take_while(|&&c| c.is_ascii_alphanumeric())
+                .count();
+            if run >= 20 {
+                return true;
+            }
+        }
+        i += 1;
+    }
     let gh_pat = format!("{}{}", "github_", "pat_");
-    if line.contains(&gh_pat) {
-        return true;
+    let mut start = 0;
+    while let Some(rel) = line[start..].find(&gh_pat) {
+        let idx = start + rel;
+        if idx == 0 || !is_word_byte(bytes[idx - 1]) {
+            return true;
+        }
+        start = idx + 1;
     }
     let akia = format!("{}{}", "AK", "IA");
     let mut start = 0;
@@ -789,6 +800,9 @@ pub fn scan_text_for_leaks(text: &str) -> Vec<(usize, &'static str)> {
         if has_tilde_path(line) {
             hits.push((line_no, "tilde path"));
         }
+        if has_phone(line) {
+            hits.push((line_no, "phone"));
+        }
         if has_slack_token(line) {
             hits.push((line_no, "slack token"));
         }
@@ -831,48 +845,81 @@ fn walk_dir_leaks(root: &Path, dir: &Path, out: &mut Vec<LeakHit>) -> Res<()> {
     Ok(())
 }
 
-/// Run the leak scan on `repo_root`: invokes `scripts/leak_scan.py` when present, otherwise uses
-/// the built-in Rust scanner (same generic patterns, zero echoed secret values).
+fn git_repo_files(repo_root: &Path) -> Option<Vec<String>> {
+    let top = Command::new("git")
+        .args([
+            "-C",
+            &repo_root.to_string_lossy(),
+            "rev-parse",
+            "--show-toplevel",
+        ])
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .output()
+        .ok()?;
+    if !top.status.success() {
+        return None;
+    }
+    let top_canon = fs::canonicalize(String::from_utf8_lossy(&top.stdout).trim()).ok()?;
+    let root_canon = fs::canonicalize(repo_root).ok()?;
+    if top_canon != root_canon {
+        return None;
+    }
+    let out = Command::new("git")
+        .args([
+            "-C",
+            &repo_root.to_string_lossy(),
+            "ls-files",
+            "--cached",
+            "--others",
+            "--exclude-standard",
+            "-z",
+        ])
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let mut files: Vec<String> = out
+        .stdout
+        .split(|&b| b == 0)
+        .filter(|s| !s.is_empty())
+        .map(|s| String::from_utf8_lossy(s).into_owned())
+        .collect();
+    files.sort();
+    Some(files)
+}
+
+/// Run the built-in leak scan on `repo_root` (GRD-4, F-42).
+/// Never executes `scripts/leak_scan.py` from the untrusted repository being pushed.
 pub fn run_leak_scan(repo_root: &Path) -> Res<Vec<LeakHit>> {
-    let script = repo_root.join("scripts").join("leak_scan.py");
-    if script.exists() {
-        let out = Command::new("python3")
-            .arg(&script)
-            .current_dir(repo_root)
-            .output()
-            .or_else(|e| fail(ERR, format!("failed to run scripts/leak_scan.py: {e}")))?;
-        let stdout = String::from_utf8_lossy(&out.stdout);
-        let mut hits = Vec::new();
-        for line in stdout.lines() {
-            if line.starts_with("leak-scan:") || line.trim().is_empty() {
+    let mut hits = Vec::new();
+    if let Some(files) = git_repo_files(repo_root) {
+        for rel in files {
+            let full = repo_root.join(&rel);
+            if !full.is_file() {
                 continue;
             }
-            if let Some((file_line, kind)) = line.split_once(' ')
-                && let Some((file, line_str)) = file_line.rsplit_once(':')
-                && let Ok(line_no) = line_str.parse::<usize>()
-            {
+            let bytes = fs::read(&full)
+                .or_else(|e| fail(ERR, format!("read {} failed: {e}", full.display())))?;
+            let text = String::from_utf8_lossy(&bytes);
+            for (line, kind) in scan_text_for_leaks(&text) {
                 hits.push(LeakHit {
-                    file: file.into(),
-                    line: line_no,
+                    file: rel.clone(),
+                    line,
                     kind: kind.into(),
                 });
             }
         }
-        if !out.status.success() && hits.is_empty() {
-            hits.push(LeakHit {
-                file: "scripts/leak_scan.py".into(),
-                line: 0,
-                kind: "leak scan exited non-zero".into(),
-            });
-        }
         return Ok(hits);
     }
-    let mut hits = Vec::new();
     walk_dir_leaks(repo_root, repo_root, &mut hits)?;
     Ok(hits)
 }
 
-/// Push guard (GRD-4): checks force/protected-branch door rules and runs the leak scan.
+/// Push guard (GRD-4): checks force/protected-branch door rules and runs the built-in leak scan.
 pub fn push_guard(
     repo_root: &Path,
     branch: &str,
@@ -996,8 +1043,13 @@ mod guard {
         assert!(line.contains("deny"), "{line}");
         assert!(line.contains("rolekit ask"), "{line}");
 
-        // DOOR-3: two-way without sandbox becomes one-way and is denied.
-        let no_sandbox = check_pure(&table, "worktree-write", &["src/a.rs".to_string()], false);
+        // DOOR-3: two-way command without sandbox becomes one-way and is denied.
+        let no_sandbox = check_pure(
+            &table,
+            "git",
+            &["commit".into(), "-m".into(), "x".into()],
+            false,
+        );
         assert!(!no_sandbox.is_allowed());
         assert!(no_sandbox.format_line().contains("DOOR-3"));
 

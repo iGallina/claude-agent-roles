@@ -1,8 +1,9 @@
 //! `tick`: apply the roster thresholds (`LIF-7`, `LIF-8`). Code decides time and executor.
 use super::archive::archive_role;
+use super::archive::closer;
 use super::model::*;
 use super::observe::Policy;
-use super::rotate::{Deps, rotate_cold};
+use super::rotate::{Deps, recover, rotate_cold};
 use crate::error::Res;
 use crate::runner::Agent;
 use crate::state::Kind;
@@ -16,7 +17,17 @@ pub struct TickReport {
 
 pub fn tick(d: &Deps, policy: &Policy) -> Res<TickReport> {
     let mut r = TickReport::default();
-    for lease in d.leases.active() {
+    // LIF-4: a rotation that a crash left half done is finished or undone before anything else.
+    for old in d.leases.stale_rotating() {
+        match recover(d, &old) {
+            Ok(l) => r.lines.push(l),
+            Err(e) => r.errors.push(format!("{}: {e}", old.role_key)),
+        }
+    }
+    let active = d.leases.active();
+    // An empty list that a store error caused is an error, not a quiet tick.
+    d.leases.take_error()?;
+    for lease in active {
         let (key, sid) = (lease.role_key.as_str(), lease.holder_session_id.as_str());
         // LIF-7: a holder that is gone, or archived outside rolekit, makes the lease vacant once.
         if d.runner.inspect(sid)? != Agent::Live {
@@ -29,7 +40,9 @@ pub fn tick(d: &Deps, policy: &Policy) -> Res<TickReport> {
         // LIF-8: an ephemeral role is archived only after its report and its `done_when` exit 0.
         if lease.kind == Kind::Ephemeral {
             let accepted = match &lease.done_when {
-                Some(cmd) if d.msgs.has_report_from(key) => d.done.exit_code(cmd)? == 0,
+                Some(cmd) if d.msgs.has_report_from(key, lease.generation) => {
+                    d.done.exit_code(cmd)? == 0
+                }
                 _ => false,
             };
             if accepted {
@@ -57,6 +70,22 @@ pub fn tick(d: &Deps, policy: &Policy) -> Res<TickReport> {
                 Err(e) => r.errors.push(format!("{key}: {e}")),
             }
         }
+    }
+    // LIF-5: a live session that no lease holds any more is closed. The closer spares an active holder.
+    let strays: Vec<String> = d
+        .leases
+        .all()
+        .into_iter()
+        .filter(|l| l.state == LeaseState::Retired && !l.holder_session_id.is_empty())
+        .map(|l| l.holder_session_id)
+        .filter(|s| d.runner.inspect(s).ok() == Some(Agent::Live))
+        .collect();
+    d.leases.take_error()?;
+    match closer(d, &strays) {
+        Ok(done) => r
+            .lines
+            .extend(done.into_iter().map(|s| format!("CLOSED {s}"))),
+        Err(e) => r.errors.push(format!("closer: {e}")),
     }
     Ok(r)
 }

@@ -12,6 +12,11 @@ pub const SET_SCOPE: &str = "default";
 /// `set` has already refused a live holder. A seed key outside the SPEC grammar (`<role>/<task>`)
 /// keeps its key-store entry only: the ledger cannot address it (KEY-5).
 pub fn bind_on_set(home: &Path, role_key: &str, session_id: &str) -> Res<()> {
+    bind_on_set_scoped(home, role_key, session_id, SET_SCOPE)
+}
+
+/// `set` with a scope (MSG-6): the lease takes `scope`, not the default.
+pub fn bind_on_set_scoped(home: &Path, role_key: &str, session_id: &str, scope: &str) -> Res<()> {
     if crate::ledger::addr::parse(role_key).is_err() {
         return Ok(());
     }
@@ -25,10 +30,12 @@ pub fn bind_on_set(home: &Path, role_key: &str, session_id: &str) -> Res<()> {
             session_id,
             spawned_by_role: None,
             reply_to_role: None,
-            scope: SET_SCOPE,
+            scope,
         },
         &at,
     )?;
+    use crate::ledger::traits::EventSink;
+    DbEvents { conn: &conn }.record("lease_bound", scope, &format!("{role_key} by set"));
     Ok(())
 }
 
@@ -38,7 +45,10 @@ pub fn retire_lease(home: &Path, role_key: &str) -> Res<()> {
         return Ok(());
     }
     let conn = crate::ledger::open(home)?;
-    leases::retire(&conn, role_key, &clock::now()?)?;
+    if leases::retire(&conn, role_key, &clock::now()?)? {
+        use crate::ledger::traits::EventSink;
+        DbEvents { conn: &conn }.record("lease_retired", "default", role_key);
+    }
     Ok(())
 }
 
@@ -71,6 +81,12 @@ pub fn spawn_child(
         },
         &clock::now()?,
     )?;
+    use crate::ledger::traits::EventSink;
+    DbEvents { conn }.record(
+        "lease_bound",
+        &parent.scope,
+        &format!("{child} by delegate"),
+    );
     Ok(Some(sid))
 }
 

@@ -58,11 +58,19 @@ pub fn bind(conn: &Connection, b: &Bind, at: &str) -> Res<Lease> {
 }
 
 fn bind_inner(conn: &Connection, b: &Bind, at: &str) -> Res<Lease> {
-    if active(conn, b.role_key)?.is_some() {
+    // LSE-1: a rotating lease still holds the key until the rotation ends.
+    let held: bool = conn
+        .query_row(
+            "SELECT EXISTS (SELECT 1 FROM leases WHERE role_key = ?1 AND state IN ('active','rotating'))",
+            [b.role_key],
+            |r| r.get(0),
+        )
+        .map_err(db)?;
+    if held {
         return Err(refuse(
             "LSE-1",
             format!(
-                "{} already has an active lease; retire it first",
+                "{} already has an active or rotating lease; retire it first",
                 b.role_key
             ),
         ));

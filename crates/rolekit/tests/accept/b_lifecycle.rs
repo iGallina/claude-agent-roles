@@ -152,15 +152,15 @@ fn lif_8_context_budget_and_ephemeral_done_when() {
         serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
     world["agents"][&role]["context_used"] = 100.into();
     std::fs::write(&path, world.to_string()).unwrap();
-    sandbox.sql("INSERT INTO messages(kind,from_role,to_role,scope,generation,status,payload_path,created_at)
-                VALUES('report','worker+build','pm+review','sandbox',1,'queued','build.md','2026-01-31T12:00:00Z')");
+    sandbox.sql("INSERT INTO messages(kind,from_role,to_role,scope,generation,status,payload_path,report_state,created_at)
+                VALUES('report','worker+build','pm+review','sandbox',1,'queued','build.md','DONE','2026-01-31T12:00:00Z')");
     sandbox.success(&["tick"]);
     let active = "SELECT role_key,generation FROM leases WHERE state='active' ORDER BY role_key";
     assert_eq!(sandbox.sql(active), "pm+review|1\nworker+build|1");
     world = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
     world["agents"][&role]["context_used"] = 101.into();
     std::fs::write(path, world.to_string()).unwrap();
-    std::fs::write(home.parent().unwrap().join("accepted"), "").unwrap();
+    std::fs::write(home.join("accepted"), "").unwrap();
     sandbox.success(&["tick"]);
     assert_eq!(sandbox.sql(active), "pm+review|2");
     assert_eq!(

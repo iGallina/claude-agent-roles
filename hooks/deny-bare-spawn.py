@@ -5,10 +5,10 @@ Repo-only file (NOT installed by rolekit). Wire as a PreToolUse hook when an ada
 `spawn` as `enforced`.
 
 Protocol:
-  - Reads tool-call JSON on stdin (or first CLI argument).
-  - Exit 0: allowed (non-create tool, `rolekit spawn`, or `ROLEKIT_SPAWN_ADMITTED=1`).
-  - Exit 2: denied bare session-create call; prints requirement ID `GRD-3` and the valid command
-    `rolekit spawn --role <ROLE_KEY>`.
+  - Reads tool-call JSON object on stdin (or first CLI argument).
+  - Exit 0: allowed (non-create tool, legitimate `rolekit spawn`, or `ROLEKIT_SPAWN_ADMITTED=1`).
+  - Exit 2: denied bare session-create call, or empty/invalid/non-object hook payload;
+    prints requirement ID `GRD-3` and the valid command `rolekit spawn --role <ROLE_KEY>`.
 """
 import json
 import os
@@ -25,7 +25,7 @@ BARE_TOOL_NAMES = {
 }
 
 BARE_CMD_PATTERNS = [
-    re.compile(r"\bpaseo\s+(?:create-agent|agent\s+create)\b"),
+    re.compile(r"\bpaseo\b(?:\s+-\S+)*\s+(?:run|create-agent|agent\s+create)\b"),
     re.compile(r"\bcreate_agent\b"),
     re.compile(r"\bsession-create\b"),
 ]
@@ -54,8 +54,8 @@ def _is_bare_shell_create(command: str) -> bool:
     cmd = command.strip()
     if not cmd:
         return False
-    if re.search(r"\brolekit\s+spawn\b", cmd):
-        return False
+    # F-43: never bypass bare-create detection because `rolekit spawn` appears in a comment or
+    # compound command (`paseo agent create x # rolekit spawn`).
     return any(p.search(cmd) for p in BARE_CMD_PATTERNS)
 
 
@@ -83,27 +83,30 @@ def check_payload(payload: dict) -> tuple[bool, str]:
     return True, ""
 
 
+def _deny(msg: str) -> int:
+    print(msg)
+    print(msg, file=sys.stderr)
+    return 2
+
+
 def main() -> int:
     raw = sys.argv[1] if len(sys.argv) > 1 else sys.stdin.read()
     raw = raw.strip()
     if not raw:
-        return 0
+        return _deny(f"deny GRD-3: empty hook payload. valid command: {VALID_CMD}")
     try:
         payload = json.loads(raw)
     except json.JSONDecodeError as exc:
-        msg = f"deny GRD-3: invalid hook payload ({exc}). valid command: {VALID_CMD}"
-        print(msg)
-        print(msg, file=sys.stderr)
-        return 2
+        return _deny(f"deny GRD-3: invalid hook payload ({exc}). valid command: {VALID_CMD}")
 
     if not isinstance(payload, dict):
-        return 0
+        return _deny(
+            f"deny GRD-3: hook payload must be a JSON object. valid command: {VALID_CMD}"
+        )
 
     allowed, msg = check_payload(payload)
     if not allowed:
-        print(msg)
-        print(msg, file=sys.stderr)
-        return 2
+        return _deny(msg)
     return 0
 
 

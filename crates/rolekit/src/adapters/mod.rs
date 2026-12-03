@@ -7,9 +7,10 @@
 pub mod cli;
 pub mod paseo;
 
-use crate::error::{DRIFT, NONE, Res, fail};
+use crate::error::{DRIFT, Res, fail, refuse_why};
 use crate::key;
 use crate::runner::Agent;
+use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::sync::Mutex;
 
@@ -98,7 +99,8 @@ impl Capabilities {
 }
 
 /// Input of `spawn`: role spec, provider, model, options, permission preset, labels, prompt path.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct SpawnSpec {
     pub role: String,
     pub provider: String,
@@ -155,6 +157,12 @@ pub trait Adapter {
     /// Start a session. The adapter sets `ROLEKIT_SESSION` to the new id in its environment.
     fn spawn(&self, spec: &SpawnSpec) -> Res<String>;
     fn send(&self, id: &str, text: &str) -> Res<()>;
+    /// Idempotent delivery keyed by `delivery_id` (`MSG-2`). A repeat with the same
+    /// `(id, delivery_id)` succeeds without delivering twice.
+    fn send_with_id(&self, id: &str, text: &str, delivery_id: &str) -> Res<()> {
+        let _ = delivery_id;
+        self.send(id, text)
+    }
     /// Live sessions with their labels.
     fn list(&self) -> Res<Vec<Listed>>;
     fn inspect(&self, id: &str) -> Res<Inspected>;
@@ -162,6 +170,10 @@ pub trait Adapter {
     fn archive(&self, id: &str) -> Res<()>;
     /// Events after `cursor`, and the next cursor. Observing from the next cursor repeats nothing.
     fn observe(&self, cursor: u64) -> Res<(Vec<Obs>, u64)>;
+    /// Add or replace labels on a live session. Adapters without mutable labels may ignore.
+    fn set_labels(&self, _id: &str, _labels: &[String]) -> Res<()> {
+        Ok(())
+    }
 }
 
 /// The labels that every spawn carries (`RUN-2`).
@@ -175,7 +187,11 @@ pub fn check_labels(spec: &SpawnSpec) -> Res<()> {
                 .is_some_and(|(k, v)| k == need && !v.is_empty())
         });
         if !ok {
-            return fail(NONE, format!("RUN-2: spawn needs the label {need}=<value>"));
+            return refuse_why(
+                "RUN-2",
+                format!("spawn needs the label {need}=<value>"),
+                "rolekit spawn --role <role-key>",
+            );
         }
     }
     Ok(())
@@ -199,6 +215,7 @@ struct FakeRec {
     labels: Vec<String>,
     archived: bool,
     inbox: Vec<String>,
+    delivered_ids: Vec<String>,
 }
 
 impl FakeAdapter {
@@ -240,20 +257,43 @@ impl Adapter for FakeAdapter {
         let mut w = self.world.lock().unwrap();
         w.next += 1;
         let id = crate::runner::fake_id(w.next);
+        if let Some(probe) = spec.options.get("conformance_probe") {
+            let _ = std::fs::write(probe, &id);
+        }
+        let exit_now = spec
+            .options
+            .get("conformance_trigger")
+            .is_some_and(|v| v == "exit_no_report");
         w.agents.insert(
             id.clone(),
             FakeRec {
                 labels: spec.labels.clone(),
+                archived: exit_now,
                 ..FakeRec::default()
             },
         );
+        if exit_now {
+            w.events.push(Obs::ExitNoReport {
+                session: id.clone(),
+            });
+        }
         Ok(id)
     }
 
     fn send(&self, id: &str, text: &str) -> Res<()> {
+        self.send_with_id(id, text, "")
+    }
+
+    fn send_with_id(&self, id: &str, text: &str, delivery_id: &str) -> Res<()> {
         let mut w = self.world.lock().unwrap();
         match w.agents.get_mut(id) {
             Some(r) if !r.archived => {
+                if !delivery_id.is_empty() && r.delivered_ids.iter().any(|d| d == delivery_id) {
+                    return Ok(());
+                }
+                if !delivery_id.is_empty() {
+                    r.delivered_ids.push(delivery_id.to_string());
+                }
                 r.inbox.push(text.to_string());
                 Ok(())
             }
@@ -313,6 +353,22 @@ impl Adapter for FakeAdapter {
         let w = self.world.lock().unwrap();
         let from = (cursor as usize).min(w.events.len());
         Ok((w.events[from..].to_vec(), w.events.len() as u64))
+    }
+
+    fn set_labels(&self, id: &str, labels: &[String]) -> Res<()> {
+        let mut w = self.world.lock().unwrap();
+        match w.agents.get_mut(id) {
+            Some(r) if !r.archived => {
+                for l in labels {
+                    let name = l.split('=').next().unwrap_or(l);
+                    r.labels.retain(|x| x.split('=').next() != Some(name));
+                    r.labels.push(l.clone());
+                }
+                Ok(())
+            }
+            Some(_) => fail(DRIFT, format!("session {id} is archived")),
+            None => fail(DRIFT, format!("session {id} not found")),
+        }
     }
 }
 
@@ -382,12 +438,64 @@ pub fn conformance(a: &dyn Adapter) -> Result<(), String> {
     if a.send(&id, "late").is_ok() {
         return Err("send to an archived session was accepted".into());
     }
+
+    // F-75: verify ROLEKIT_SESSION reaches the spawned child and observe emits an event.
+    let probe_dir = tempfile::tempdir().map_err(|e| format!("conformance tempdir: {e}"))?;
+    let probe_file = probe_dir.path().join("rolekit-session.txt");
+    let mut probe_opts = BTreeMap::new();
+    probe_opts.insert("conformance_trigger".into(), "exit_no_report".into());
+    probe_opts.insert("conformance_probe".into(), probe_file.display().to_string());
+    let probe_spec = SpawnSpec {
+        options: probe_opts,
+        ..spec
+    };
+    let probe_id = a
+        .spawn(&probe_spec)
+        .map_err(|e| format!("conformance probe spawn: {e}"))?;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    while std::time::Instant::now() < deadline {
+        let done_exit = a
+            .inspect(&probe_id)
+            .map(|x| x.state != Agent::Live)
+            .unwrap_or(false);
+        let done_file = std::fs::metadata(&probe_file)
+            .map(|m| m.len() > 0)
+            .unwrap_or(false);
+        if done_exit && done_file {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(30));
+    }
+    let seen = std::fs::read_to_string(&probe_file).unwrap_or_default();
+    if seen.trim() != probe_id {
+        return Err(format!(
+            "RUN-2: child did not observe ROLEKIT_SESSION={probe_id} (saw {seen:?})"
+        ));
+    }
+    let (obs, c3) = a
+        .observe(c2)
+        .map_err(|e| format!("observe after exit: {e}"))?;
+    if !obs
+        .iter()
+        .any(|o| matches!(o, Obs::ExitNoReport { session } if session == &probe_id))
+    {
+        return Err(format!(
+            "ADP-2: observe emitted no exit_no_report event for {probe_id} (got {obs:?})"
+        ));
+    }
+    let (repeat, c4) = a
+        .observe(c3)
+        .map_err(|e| format!("observe repeat check: {e}"))?;
+    if !repeat.is_empty() || c4 < c3 {
+        return Err("observe repeated events after cursor advance".into());
+    }
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::error::NONE;
 
     #[test]
     fn fake_passes_conformance() {
