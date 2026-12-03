@@ -97,6 +97,10 @@ fn cmd_spawn(rest: &[String], home: &Path) -> Res<i32> {
     let roster = SpawnRoster::load(home, roster_path.as_deref())?;
     let runner_box = runner::from_env(home)?;
 
+    if let Some(line) = crate::desk::cli::spawn_gate(home, scope.as_deref(), now_secs)? {
+        println!("{line}");
+        return Ok(REFUSED);
+    }
     let req = SpawnRequest {
         role_key,
         caller_session,

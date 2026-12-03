@@ -24,20 +24,17 @@ pub struct Event {
     pub at: i64,
 }
 
-#[derive(Clone, Debug)]
-pub struct Slot {
-    pub role: String,
-    pub at: i64,
-}
-
 #[derive(Debug)]
 pub struct DeskStore {
     pub roster: DeskRoster,
     pub caps: Caps,
     pub items: Vec<DeskItem>,
     pub events: Vec<Event>,
-    pub(crate) slots: Vec<Slot>,
-    next_n: u32,
+    /// Next number for a `DESK-<n>` key.
+    pub next_n: u32,
+    pub reg: super::filter::Registry,
+    /// Check `filter_evidence` at create (the CLI sets this; DSK-11 to DSK-13).
+    pub strict_filter: bool,
 }
 
 /// Days a closed `dedupe_key` stays closed (DSK-5).
@@ -59,8 +56,9 @@ impl DeskStore {
             caps,
             items: Vec::new(),
             events: Vec::new(),
-            slots: Vec::new(),
             next_n: 1,
+            reg: super::filter::Registry::default(),
+            strict_filter: false,
         }
     }
 
@@ -114,8 +112,8 @@ impl DeskStore {
                 now,
             ));
         }
-        let allowed = r.caller_role == self.roster.owner_role
-            || self.roster.desk_creators.contains(&r.caller_role);
+        let base = r.caller_role.split(['+', '/']).next().unwrap_or("");
+        let allowed = base == self.roster.owner_role || self.roster.desk_creators.contains(base);
         if !allowed {
             return Err(self.refuse(
                 r,
@@ -151,21 +149,32 @@ impl DeskStore {
                 now,
             ));
         }
+        if self.strict_filter {
+            let record = super::filter::Claim {
+                evidence: r.evidence,
+                record: r.evidence_ref.as_deref(),
+                lookup_ran: r.lookup_ran,
+            };
+            if let Err(e) = super::filter::check_claim(&record, "the create", &self.reg) {
+                return Err(self.refuse(r, e.req, e.msg, now));
+            }
+        }
+        let waiter = r.waiter.clone().unwrap_or_else(|| r.caller_role.clone());
         let dk = dedupe_key(r);
         if let Some(open) = self
             .items
             .iter_mut()
             .find(|i| i.dedupe_key == dk && i.state.is_open())
         {
-            if !open.waiters.contains(&r.caller_role) {
-                open.waiters.push(r.caller_role.clone());
+            if !open.waiters.contains(&waiter) {
+                open.waiters.push(waiter.clone());
             }
             open.updated_at = now;
             let (key, queued) = (open.key.clone(), open.queued);
             self.log(
                 "desk_attached",
                 &r.scope,
-                &format!("{} joined {key}", r.caller_role),
+                &format!("{waiter} joined {key}"),
                 now,
             );
             return Ok(Created {
@@ -218,11 +227,11 @@ impl DeskStore {
             links: r.links.clone(),
             dedupe_key: dk,
             origin_order_id: r.origin_order_id.clone(),
-            filter_evidence: None,
-            filter_ref: None,
+            filter_evidence: r.evidence,
+            filter_ref: r.evidence_ref.clone(),
             created_at: now,
             updated_at: now,
-            waiters: vec![r.caller_role.clone()],
+            waiters: vec![waiter],
             queued,
             source_revision: r.source_revision.clone(),
             reached_owner_at: None,
@@ -230,22 +239,22 @@ impl DeskStore {
             closed_by_owner: false,
             outcome: None,
             owner_override: false,
+            expires_at: r.expires_at,
+            money: r.money,
+            lookup_ran: r.lookup_ran,
         };
         self.items.push(item);
-        match hit {
-            Some(h) => self.log(
-                "cap_hit",
+        if let Some(h) = hit {
+            self.log(
+                "refused",
                 &r.scope,
                 &format!(
-                    "{key} queued above cap `{}`; next check {}",
-                    h.cap, h.next_check
+                    "DSK-6: {key} queued above cap `{}`; next check {}",
+                    h.cap,
+                    crate::clock::rfc3339(h.next_check)
                 ),
                 now,
-            ),
-            None => self.slots.push(Slot {
-                role: r.caller_role.clone(),
-                at: now,
-            }),
+            );
         }
         self.log("desk_created", &r.scope, &key, now);
         Ok(Created {

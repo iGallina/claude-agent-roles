@@ -19,6 +19,7 @@ pub const MIGRATIONS: &[(&str, &str)] = &[
     // Lifecycle (Phase 3): the `done_when` command of an ephemeral brief (LIF-8).
     ("lifecycle", "ALTER TABLE leases ADD COLUMN done_when TEXT;"),
     ("desk-exec", include_str!("desk/exec.sql")),
+    ("desk-core", crate::desk::cli::MIGRATION),
 ];
 
 const MIGRATION_LOG: &str = "CREATE TABLE IF NOT EXISTS schema_migrations (area TEXT PRIMARY KEY, applied_at TEXT NOT NULL);";

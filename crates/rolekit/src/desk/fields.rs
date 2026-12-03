@@ -1,13 +1,16 @@
 //! Desk item and request types, named as in the SPEC "Field names" table (DSK-34, Section 12.6).
+use serde::{Deserialize, Serialize};
 use std::fmt;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Kind {
     Decision,
     Hands,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum State {
     Admitted,
     AdvisorReview,
@@ -30,7 +33,8 @@ impl State {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum Door {
     TwoWay,
     OneWay,
@@ -45,13 +49,14 @@ impl fmt::Display for Door {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum Evidence {
     Hands,
     OwnerOnly,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AskOption {
     pub label: String,
     /// One effector id of the door table.
@@ -60,7 +65,7 @@ pub struct AskOption {
 }
 
 /// One row of `desk_items`. Times are seconds since the epoch (UTC); `*_at` text is derived at the edge.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct DeskItem {
     pub key: String,
     pub scope: String,
@@ -100,6 +105,12 @@ pub struct DeskItem {
     pub closed_by_owner: bool,
     pub outcome: Option<String>,
     pub owner_override: bool,
+    /// Own expiry time (DSK-39); `None` uses the default time to live.
+    pub expires_at: Option<i64>,
+    /// The item carries money (DSK-39), besides a `spend` option.
+    pub money: bool,
+    /// The `owner-fact` lookup ran (DSK-13).
+    pub lookup_ran: bool,
 }
 
 impl DeskItem {
@@ -110,7 +121,7 @@ impl DeskItem {
 
     /// Money: any option whose effector is `spend` (DSK-39).
     pub fn has_money(&self) -> bool {
-        self.options.iter().any(|o| o.effect == "spend")
+        self.money || self.options.iter().any(|o| o.effect == "spend")
     }
 }
 
@@ -153,6 +164,14 @@ pub struct CreateRequest {
     pub door: Option<Door>,
     /// Names of code-filled fields that the caller supplied (flags such as `--priority`).
     pub supplied_code_fields: Vec<String>,
+    /// The claim to check against the registry (DSK-11 to DSK-13): kind, record and lookup proof.
+    pub evidence: Option<Evidence>,
+    pub evidence_ref: Option<String>,
+    pub lookup_ran: bool,
+    pub expires_at: Option<i64>,
+    pub money: bool,
+    /// The waiter to record; the caller role when empty.
+    pub waiter: Option<String>,
 }
 
 /// Fields that only code fills (Section 12.6).
@@ -205,3 +224,17 @@ pub fn dedupe_key(r: &CreateRequest) -> String {
         r.scope, r.project, r.decision_kind, r.subject, r.epoch
     )
 }
+
+/// Payload keys that a caller may never supply: code computes each one (DSK-34).
+pub const CALLER_REFUSED: &[&str] = &[
+    "key",
+    "dedupe_key",
+    "door",
+    "priority",
+    "state",
+    "created_at",
+    "updated_at",
+    "latest_safe_answer_at",
+    "assignee",
+    "reporter",
+];

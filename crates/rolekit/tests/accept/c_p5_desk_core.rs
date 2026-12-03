@@ -22,7 +22,6 @@ fn write_create_payload(
 }
 
 #[test]
-#[ignore = "pending: desk-core"]
 fn dsk_01_only_authorized_creator_may_create_desk_item() {
     // SPEC DSK-1 / plans/phase-5-desk-adapter.md: drill desk-flood step 2.
     // Only owner-facing role, a role with `desk_creator` in roster, or a code guard may create;
@@ -30,15 +29,28 @@ fn dsk_01_only_authorized_creator_may_create_desk_item() {
     let s = Sandbox::new();
     s.init_sandbox();
 
-    let worker = s.run(&[
-        "spawn",
-        "--role",
-        "task-worker+fix-a",
+    s.run(&[
+        "pool",
+        "upsert",
+        "main",
+        "--provider",
+        "provider-a",
         "--scope",
         "client-a",
-    ]);
+        "--allowed-scopes",
+        "client-a",
+        "--wip-limit",
+        "5",
+    ])
+    .assert_ok("DSK-1: pool for the spawn");
+    let worker = s.run(&["spawn", "--role", "worker+fix-a", "--scope", "client-a"]);
     worker.assert_ok("DSK-1: spawn non-creator worker");
-    let worker_id = worker.out.trim();
+    // `spawn` prints `spawned <role> session=<id> ...`; the test needs the id only.
+    let worker_id = worker
+        .out
+        .split_whitespace()
+        .find_map(|w| w.strip_prefix("session="))
+        .expect("DSK-1: spawn prints session=<id>");
 
     let payload = write_create_payload(
         &s,
@@ -56,7 +68,6 @@ fn dsk_01_only_authorized_creator_may_create_desk_item() {
 }
 
 #[test]
-#[ignore = "pending: desk-core"]
 fn dsk_02_create_requires_origin_order_id_or_recorded_trigger_with_waiter() {
     // SPEC DSK-2 / plans/phase-5-desk-adapter.md: drill desk-flood step 2.
     // Work that nobody ordered makes no desk item.
@@ -84,7 +95,6 @@ fn dsk_02_create_requires_origin_order_id_or_recorded_trigger_with_waiter() {
 }
 
 #[test]
-#[ignore = "pending: desk-core"]
 fn dsk_03_concurrent_creates_same_dedupe_key_keep_one_item_and_all_waiters() {
     // SPEC DSK-3 / plans/phase-5-desk-adapter.md: desk::concurrent_creates_one_item & drill desk-flood step 2.
     // Unique constraint on dedupe_key (scope+project+kind+subject+epoch); concurrent creates attach to one item
@@ -130,7 +140,6 @@ fn dsk_03_concurrent_creates_same_dedupe_key_keep_one_item_and_all_waiters() {
 }
 
 #[test]
-#[ignore = "pending: desk-core"]
 fn dsk_04_no_merge_on_similar_title() {
     // SPEC DSK-4 / plans/phase-5-desk-adapter.md: desk::no_merge_on_title.
     // Code must never merge desk items because their titles are similar.
@@ -169,7 +178,6 @@ fn dsk_04_no_merge_on_similar_title() {
 }
 
 #[test]
-#[ignore = "pending: desk-core"]
 fn dsk_05_closed_dedupe_key_refused_for_7d_unless_revision_changes() {
     // SPEC DSK-5 / plans/phase-5-desk-adapter.md: drill desk-flood step 2.
     // Closed dedupe_key fails for 7 days and prints recorded outcome, unless source revision changed.
@@ -217,7 +225,6 @@ fn dsk_05_closed_dedupe_key_refused_for_7d_unless_revision_changes() {
 }
 
 #[test]
-#[ignore = "pending: desk-core"]
 fn dsk_06_role_project_burst_caps_from_roster_and_events_logged() {
     // SPEC DSK-6 / plans/phase-5-desk-adapter.md: drill desk-flood step 3.
     // Role, project, and burst caps come from roster data; every cap hit/refusal writes an events row.
@@ -247,7 +254,6 @@ fn dsk_06_role_project_burst_caps_from_roster_and_events_logged() {
 }
 
 #[test]
-#[ignore = "pending: desk-core"]
 fn dsk_07_above_cap_queues_item_and_refuses_spawn_never_drops() {
     // SPEC DSK-7 / plans/phase-5-desk-adapter.md: drill desk-flood step 3.
     // Above a cap: queue the valid desk item (never hide/drop) and refuse spawn (exit 2) with reason + next check time.
@@ -293,7 +299,6 @@ fn dsk_07_above_cap_queues_item_and_refuses_spawn_never_drops() {
 }
 
 #[test]
-#[ignore = "pending: desk-core"]
 fn dsk_08_unknown_project_refused_with_exit_2() {
     // SPEC DSK-8 / plans/phase-5-desk-adapter.md: desk::unknown_project_refused.
     // Project outside closed roster project set exits 2.
@@ -313,7 +318,6 @@ fn dsk_08_unknown_project_refused_with_exit_2() {
 }
 
 #[test]
-#[ignore = "pending: desk-core"]
 fn dsk_09_inflow_ceiling_from_roster_and_status_prints_7d_counters() {
     // SPEC DSK-9 / plans/phase-5-desk-adapter.md: desk::ceiling_from_roster_numbers.
     // inflow_ceiling computed from roster numbers (default 3 / 0.30 = 10/day);
@@ -341,7 +345,6 @@ fn dsk_09_inflow_ceiling_from_roster_and_status_prints_7d_counters() {
 }
 
 #[test]
-#[ignore = "pending: desk-core"]
 fn dsk_10_inflow_above_ceiling_refuses_spawn() {
     // SPEC DSK-10 / plans/phase-5-desk-adapter.md: drill desk-flood step 3.
     // While inflow exceeds inflow_ceiling (default 10/day), spawn refusal of DSK-7 applies.
@@ -374,7 +377,6 @@ fn dsk_10_inflow_above_ceiling_refuses_spawn() {
 }
 
 #[test]
-#[ignore = "pending: desk-core"]
 fn dsk_11_owner_queue_requires_valid_filter_evidence() {
     // SPEC DSK-11 / plans/phase-5-desk-adapter.md: drill desk-flood step 4.
     // A desk item reaches the owner only with filter_evidence `hands` or `owner-only` and a registry record.
@@ -392,7 +394,6 @@ fn dsk_11_owner_queue_requires_valid_filter_evidence() {
 }
 
 #[test]
-#[ignore = "pending: desk-core"]
 fn dsk_12_hands_filter_requires_registered_hands_step() {
     // SPEC DSK-12 / plans/phase-5-desk-adapter.md: desk::hands_registry.
     // `hands` must name a step from the hands registry:
@@ -425,7 +426,6 @@ fn dsk_12_hands_filter_requires_registered_hands_step() {
 }
 
 #[test]
-#[ignore = "pending: desk-core"]
 fn dsk_13_owner_only_registry_and_owner_fact_lookup_record() {
     // SPEC DSK-13 / plans/phase-5-desk-adapter.md: desk::owner_only_registry & drill desk-flood step 4.
     // `owner-only` must name a one-way door row or registered owner topic; `owner-fact` requires lookup proof.
@@ -458,7 +458,6 @@ fn dsk_13_owner_only_registry_and_owner_fact_lookup_record() {
 }
 
 #[test]
-#[ignore = "pending: desk-core"]
 fn dsk_14_status_prints_defects_and_misses_counters() {
     // SPEC DSK-14 / plans/phase-5-desk-adapter.md: drill desk-flood step 4.
     // Force 1 filter defect and 1 miss (closed without owner then overridden); `rolekit status` prints both.
@@ -499,7 +498,6 @@ fn dsk_14_status_prints_defects_and_misses_counters() {
 }
 
 #[test]
-#[ignore = "pending: desk-core"]
 fn dsk_34_create_refuses_caller_supplied_code_owned_fields() {
     // SPEC DSK-34 / plans/phase-5-desk-adapter.md: desk::code_fields_refused_from_caller.
     // Model drafts title/description/options/labels/notes/links/est_minutes only;
@@ -527,7 +525,6 @@ fn dsk_34_create_refuses_caller_supplied_code_owned_fields() {
 }
 
 #[test]
-#[ignore = "pending: desk-core"]
 fn dsk_39_money_or_external_due_date_never_expires() {
     // SPEC DSK-39 / plans/phase-5-desk-adapter.md: drill desk-flood step 5.
     // Advance clock past expiry: regular item expires, money item and external-due-date item remain open.

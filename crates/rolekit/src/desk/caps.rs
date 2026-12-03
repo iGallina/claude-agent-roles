@@ -1,6 +1,6 @@
 //! Caps, inflow ceiling and the spawn gate (DSK-6, DSK-7, DSK-9, DSK-10). Cap values are roster data.
 use super::admission::DeskStore;
-use super::fields::Refusal;
+use super::fields::{DeskItem, Refusal};
 
 pub const DAY_SECS: i64 = 86_400;
 /// Recheck delay for a cap that frees only when an owner answers.
@@ -46,10 +46,11 @@ pub struct CapHit {
     pub next_check: i64,
 }
 
-/// First cap that a new desk item from `role` in `project` would break, or `None`.
+/// First cap that a new desk item from `role` in `project` would break, or `None`. Every count
+/// reads the items and the injected clock.
 pub fn check(store: &DeskStore, role: &str, project: &str, now: i64) -> Option<CapHit> {
     let c = &store.caps;
-    let open = |f: &dyn Fn(&super::fields::DeskItem) -> bool| {
+    let open = |f: &dyn Fn(&DeskItem) -> bool| {
         store
             .items
             .iter()
@@ -69,10 +70,10 @@ pub fn check(store: &DeskStore, role: &str, project: &str, now: i64) -> Option<C
         });
     }
     let burst: Vec<i64> = store
-        .slots
+        .items
         .iter()
-        .filter(|s| s.role == role && s.at > now - c.burst_window_secs)
-        .map(|s| s.at)
+        .filter(|i| i.reporter == role && i.created_at > now - c.burst_window_secs)
+        .map(|i| i.created_at)
         .collect();
     if burst.len() >= c.burst {
         let oldest = burst.iter().copied().min().unwrap_or(now);
@@ -82,10 +83,10 @@ pub fn check(store: &DeskStore, role: &str, project: &str, now: i64) -> Option<C
         });
     }
     let day: Vec<i64> = store
-        .slots
+        .items
         .iter()
-        .filter(|s| s.at > now - DAY_SECS)
-        .map(|s| s.at)
+        .filter(|i| i.holds_slot() && i.created_at > now - DAY_SECS)
+        .map(|i| i.created_at)
         .collect();
     if day.len() as u32 >= c.inflow_ceiling() {
         let oldest = day.iter().copied().min().unwrap_or(now);
@@ -97,34 +98,53 @@ pub fn check(store: &DeskStore, role: &str, project: &str, now: i64) -> Option<C
     None
 }
 
-/// A spawn that adds work exits `2` with the reason and the next check time while any cap is hit
-/// or any valid desk item waits in the queue (DSK-7, DSK-10).
-pub fn spawn_gate(store: &DeskStore, role: &str, project: &str, now: i64) -> Result<(), Refusal> {
-    let hit = check(store, role, project, now).or_else(|| {
-        store
+/// Desk items that arrived in the last day: the inflow that `inflow_ceiling` bounds (DSK-9).
+pub fn inflow_24h(store: &DeskStore, scope: Option<&str>, now: i64) -> usize {
+    store
+        .items
+        .iter()
+        .filter(|i| i.created_at > now - DAY_SECS && scope.is_none_or(|s| i.scope == s))
+        .count()
+}
+
+/// A spawn that adds work exits `2` with the reason and the next check time while inflow is above
+/// the ceiling or any valid desk item waits in the queue (DSK-7, DSK-10).
+pub fn spawn_gate(store: &DeskStore, scope: Option<&str>, now: i64) -> Result<(), Refusal> {
+    let in_scope = |i: &&DeskItem| scope.is_none_or(|s| i.scope == s);
+    let ceiling = store.caps.inflow_ceiling() as usize;
+    let arrivals = inflow_24h(store, scope, now);
+    if arrivals > ceiling {
+        let oldest = store
             .items
             .iter()
-            .any(|i| i.state.is_open() && i.queued)
-            .then(|| CapHit {
-                cap: "queue",
-                next_check: now + RECHECK_SECS,
-            })
-    });
-    match hit {
-        None => Ok(()),
-        Some(h) => Err(Refusal::new(
-            if h.cap == "inflow_ceiling" {
-                "DSK-10"
-            } else {
-                "DSK-7"
-            },
+            .filter(in_scope)
+            .filter(|i| i.created_at > now - DAY_SECS)
+            .map(|i| i.created_at)
+            .min()
+            .unwrap_or(now);
+        return Err(Refusal::new(
+            "DSK-7",
             format!(
-                "a spawn that adds work is refused: cap `{}` is reached; next check at {}; valid command: rolekit desk list",
-                h.cap,
-                crate::clock::rfc3339(h.next_check)
+                "a spawn that adds work is refused: DSK-10 inflow {arrivals} is above inflow_ceiling {ceiling}; next check at {}; valid command: rolekit desk list",
+                crate::clock::rfc3339(oldest + DAY_SECS)
             ),
-        )),
+        ));
     }
+    if store
+        .items
+        .iter()
+        .filter(in_scope)
+        .any(|i| i.state.is_open() && i.queued)
+    {
+        return Err(Refusal::new(
+            "DSK-7",
+            format!(
+                "a spawn that adds work is refused: desk items wait above a cap; next check at {}; valid command: rolekit desk list",
+                crate::clock::rfc3339(now + RECHECK_SECS)
+            ),
+        ));
+    }
+    Ok(())
 }
 
 /// Move queued desk items into open slots, oldest first, while no cap blocks. Returns promoted keys.
@@ -143,19 +163,18 @@ pub fn promote_queued(store: &mut DeskStore, now: i64) -> Vec<String> {
             store.items[n].reporter.clone(),
             store.items[n].project.clone(),
         );
-        if check(store, &role, &project, now).is_some() {
+        // The item itself is queued, so it does not count against its own slot.
+        let hit = check(store, &role, &project, now);
+        if hit.is_some_and(|h| h.cap != "burst") {
             continue;
         }
         store.items[n].queued = false;
         store.items[n].updated_at = now;
-        store.slots.push(super::admission::Slot {
-            role: role.clone(),
-            at: now,
-        });
         let key = store.items[n].key.clone();
+        let scope = store.items[n].scope.clone();
         store.log(
             "cap_released",
-            &store.items[n].scope.clone(),
+            &scope,
             &format!("{key} promoted from the queue"),
             now,
         );
