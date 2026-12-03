@@ -27,7 +27,7 @@ fn grd_1_check_is_repeatable_and_leaves_store_untouched() {
 }
 
 #[test]
-#[ignore = "pending: spawn"]
+
 fn grd_2_runtime_guard_opens_one_wait_for_parent() {
     let s = Sandbox::new();
     let worker = s.bind("worker+build", "pm+review");
@@ -74,7 +74,7 @@ fn grd_3_hook_denies_bare_create_and_names_admitted_command() {
 }
 
 #[test]
-#[ignore = "pending: spawn"]
+
 fn grd_4_leak_hit_changes_push_guard_decision() {
     let s = Sandbox::new();
     let repo = tempfile::tempdir().unwrap();

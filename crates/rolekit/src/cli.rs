@@ -63,6 +63,9 @@ fn tick(home: &std::path::Path, rest: &[String]) -> Res<i32> {
     for line in crate::wiring_lifecycle::tick(home, runner.as_ref(), &at)? {
         println!("{line}");
     }
+    for line in crate::spawn::cli_cmd::tick(home, &at)? {
+        println!("{line}");
+    }
     Ok(code)
 }
 
