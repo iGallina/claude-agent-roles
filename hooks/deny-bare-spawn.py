@@ -1,0 +1,111 @@
+#!/usr/bin/env python3
+"""Harness hook (GRD-3): deny a bare session-create call that does not pass through `rolekit spawn`.
+
+Repo-only file (NOT installed by rolekit). Wire as a PreToolUse hook when an adapter declares
+`spawn` as `enforced`.
+
+Protocol:
+  - Reads tool-call JSON on stdin (or first CLI argument).
+  - Exit 0: allowed (non-create tool, `rolekit spawn`, or `ROLEKIT_SPAWN_ADMITTED=1`).
+  - Exit 2: denied bare session-create call; prints requirement ID `GRD-3` and the valid command
+    `rolekit spawn --role <ROLE_KEY>`.
+"""
+import json
+import os
+import re
+import sys
+
+BARE_TOOL_NAMES = {
+    "create_agent",
+    "create-agent",
+    "session_create",
+    "session-create",
+    "mcp__paseo__create_agent",
+    "mcp_paseo_create_agent",
+}
+
+BARE_CMD_PATTERNS = [
+    re.compile(r"\bpaseo\s+(?:create-agent|agent\s+create)\b"),
+    re.compile(r"\bcreate_agent\b"),
+    re.compile(r"\bsession-create\b"),
+]
+
+VALID_CMD = "rolekit spawn --role <ROLE_KEY>"
+
+
+def _is_bare_tool(tool_name: str) -> bool:
+    name = tool_name.strip().lower()
+    if name in BARE_TOOL_NAMES:
+        return True
+    return name.endswith("__create_agent") or name.endswith("_create_agent")
+
+
+def _extract_command(tool_input) -> str:
+    if not isinstance(tool_input, dict):
+        return ""
+    for key in ("command", "CommandLine", "cmd"):
+        val = tool_input.get(key)
+        if isinstance(val, str):
+            return val
+    return ""
+
+
+def _is_bare_shell_create(command: str) -> bool:
+    cmd = command.strip()
+    if not cmd:
+        return False
+    if re.search(r"\brolekit\s+spawn\b", cmd):
+        return False
+    return any(p.search(cmd) for p in BARE_CMD_PATTERNS)
+
+
+def check_payload(payload: dict) -> tuple[bool, str]:
+    """Return (allowed, message)."""
+    if os.environ.get("ROLEKIT_SPAWN_ADMITTED") == "1":
+        return True, ""
+
+    tool_name = str(payload.get("tool_name") or payload.get("tool") or "")
+    tool_input = payload.get("tool_input") or payload.get("input") or {}
+
+    if _is_bare_tool(tool_name):
+        return (
+            False,
+            f"deny GRD-3: bare session-create tool {tool_name!r} is forbidden. valid command: {VALID_CMD}",
+        )
+
+    command = _extract_command(tool_input)
+    if _is_bare_shell_create(command):
+        return (
+            False,
+            f"deny GRD-3: bare session-create command is forbidden. valid command: {VALID_CMD}",
+        )
+
+    return True, ""
+
+
+def main() -> int:
+    raw = sys.argv[1] if len(sys.argv) > 1 else sys.stdin.read()
+    raw = raw.strip()
+    if not raw:
+        return 0
+    try:
+        payload = json.loads(raw)
+    except json.JSONDecodeError as exc:
+        msg = f"deny GRD-3: invalid hook payload ({exc}). valid command: {VALID_CMD}"
+        print(msg)
+        print(msg, file=sys.stderr)
+        return 2
+
+    if not isinstance(payload, dict):
+        return 0
+
+    allowed, msg = check_payload(payload)
+    if not allowed:
+        print(msg)
+        print(msg, file=sys.stderr)
+        return 2
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

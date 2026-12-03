@@ -44,6 +44,9 @@ struct Rec {
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct World {
     next: u64,
+    /// Calls that start model work: `spawn` and `send`.
+    #[serde(default)]
+    wakes: u64,
     agents: BTreeMap<String, Rec>,
 }
 
@@ -80,6 +83,21 @@ impl Fake {
         })
     }
 
+    /// Count of model wakes so far: each `spawn` and each `send`. A monitor never wakes a model.
+    pub fn wakes(&self) -> u64 {
+        self.world.lock().unwrap().wakes
+    }
+
+    /// The environment variable the adapter sets in a session at `spawn`: `ROLEKIT_SESSION=<id>`.
+    pub fn session_env(&self, id: &str) -> Option<(String, String)> {
+        self.world
+            .lock()
+            .unwrap()
+            .agents
+            .contains_key(id)
+            .then(|| ("ROLEKIT_SESSION".to_string(), id.to_string()))
+    }
+
     /// Messages that `send` delivered to `id`, oldest first.
     pub fn inbox(&self, id: &str) -> Vec<String> {
         self.world
@@ -114,6 +132,7 @@ impl Runner for Fake {
     fn spawn(&self, labels: &[String]) -> Res<String> {
         let mut w = self.world.lock().unwrap();
         w.next += 1;
+        w.wakes += 1;
         let id = fake_id(w.next);
         w.agents.insert(
             id.clone(),
@@ -128,6 +147,7 @@ impl Runner for Fake {
 
     fn send(&self, id: &str, text: &str) -> Res<()> {
         let mut w = self.world.lock().unwrap();
+        w.wakes += 1;
         Fake::live(&mut w, id)?.inbox.push(text.to_string());
         self.save(&w)
     }

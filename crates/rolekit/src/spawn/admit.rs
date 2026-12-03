@@ -1,0 +1,554 @@
+//! Spawn admission engine (SPN-1..8, ORG-1/2, LSE-1..3, STO-2..4).
+use crate::clock;
+use crate::error::{ERR, Res, fail};
+use crate::pools::{Pool, append_event, get_pool, increment_wip, list_pools};
+use crate::runner::Runner;
+use crate::spawn::spec::{
+    LeaseRow, Origin, SpawnRoster, get_active_lease_by_role, get_active_lease_by_session,
+    insert_active_lease, latest_origin_for_role, next_generation, spawn_chain_depth,
+    validate_role_key,
+};
+use rusqlite::{Connection, params};
+use std::fs;
+use std::path::PathBuf;
+
+pub const FIXED_REPORT_LINE: &str =
+    "Report when done: rolekit report --status DONE --payload <PATH>";
+
+#[derive(Debug, Clone)]
+pub struct SpawnRequest {
+    pub role_key: String,
+    pub caller_session: Option<String>,
+    pub scope: Option<String>,
+    pub pool: Option<String>,
+    pub brief_text: String,
+    pub operator_origin: Option<Origin>,
+    pub now_secs: i64,
+    pub briefs_dir: PathBuf,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SpawnRefusal {
+    pub requirement: String,
+    pub reason: String,
+    pub valid_command: String,
+}
+
+impl SpawnRefusal {
+    pub fn format_line(&self) -> String {
+        format!(
+            "refused {}: {}. valid command: {}",
+            self.requirement, self.reason, self.valid_command
+        )
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SpawnAccepted {
+    pub role_key: String,
+    pub session_id: String,
+    pub generation: i64,
+    pub spawned_by_role: String,
+    pub reply_to_role: String,
+    pub scope: String,
+    pub pool_name: String,
+    pub provider: String,
+    pub brief_path: PathBuf,
+    pub labels: Vec<String>,
+    pub origin: Option<Origin>,
+}
+
+fn refuse(
+    conn: &Connection,
+    scope_for_event: &str,
+    actor: &str,
+    now_str: &str,
+    requirement: &str,
+    reason: String,
+    valid_command: &str,
+) -> Res<Result<SpawnAccepted, SpawnRefusal>> {
+    let ev_scope = if scope_for_event.trim().is_empty() {
+        "default"
+    } else {
+        scope_for_event.trim()
+    };
+    append_event(
+        conn,
+        ev_scope,
+        "refused",
+        actor,
+        &format!("{requirement}: {reason}"),
+        now_str,
+    )?;
+    Ok(Err(SpawnRefusal {
+        requirement: requirement.to_string(),
+        reason,
+        valid_command: valid_command.to_string(),
+    }))
+}
+
+fn select_pool(
+    conn: &Connection,
+    allowed_providers: &[String],
+    requested_pool: Option<&str>,
+    scope: &str,
+    now_secs: i64,
+) -> Res<Result<Pool, (&'static str, String, &'static str)>> {
+    if let Some(pool_name) = requested_pool {
+        let Some(pool) = get_pool(conn, pool_name)? else {
+            return Ok(Err((
+                "SPN-4",
+                format!("pool {pool_name:?} does not exist"),
+                "rolekit pool list",
+            )));
+        };
+        if !allowed_providers.iter().any(|p| p == &pool.provider) {
+            return Ok(Err((
+                "SPN-4",
+                format!(
+                    "pool {:?} uses provider {:?} which the roster does not allow",
+                    pool.name, pool.provider
+                ),
+                "rolekit pool list",
+            )));
+        }
+        if !pool.allows_scope(scope) {
+            return Ok(Err((
+                "SPN-2",
+                format!("pool {:?} does not allow scope {scope:?}", pool.name),
+                "rolekit spawn --role <ROLE_KEY> --pool <ALLOWED_POOL>",
+            )));
+        }
+        if let Some(until) = pool.is_closed_at(now_secs)? {
+            return Ok(Err((
+                "SPN-4",
+                format!("pool {:?} is closed until {until}", pool.name),
+                "rolekit pool list",
+            )));
+        }
+        if !pool.has_capacity() {
+            return Ok(Err((
+                "SPN-6",
+                format!(
+                    "pool {:?} reached work-in-progress limit ({}/{})",
+                    pool.name, pool.active_wip, pool.wip_limit
+                ),
+                "rolekit pool list",
+            )));
+        }
+        return Ok(Ok(pool));
+    }
+
+    // Automatic selection: consider ONLY pools whose provider is allowed by the roster (SPN-4).
+    let all = list_pools(conn)?;
+    let roster_pools: Vec<Pool> = all
+        .into_iter()
+        .filter(|p| allowed_providers.iter().any(|ap| ap == &p.provider))
+        .collect();
+    if roster_pools.is_empty() {
+        return Ok(Err((
+            "SPN-4",
+            format!("no pool exists for roster-allowed providers {allowed_providers:?}"),
+            "rolekit pool list",
+        )));
+    }
+
+    let scope_pools: Vec<Pool> = roster_pools
+        .into_iter()
+        .filter(|p| p.allows_scope(scope))
+        .collect();
+    if scope_pools.is_empty() {
+        return Ok(Err((
+            "SPN-2",
+            format!("no roster-allowed pool allows scope {scope:?}"),
+            "rolekit pool list",
+        )));
+    }
+
+    let mut open_pools = Vec::new();
+    let mut earliest_closed: Option<(i64, String, String)> = None;
+    for p in scope_pools {
+        if let Some(until) = p.is_closed_at(now_secs)? {
+            let until_secs = clock::parse_rfc3339(&until).unwrap_or(i64::MAX);
+            if earliest_closed
+                .as_ref()
+                .is_none_or(|(s, _, _)| until_secs < *s)
+            {
+                earliest_closed = Some((until_secs, until, p.name.clone()));
+            }
+        } else {
+            open_pools.push(p);
+        }
+    }
+
+    if open_pools.is_empty() {
+        let (_, until, name) = earliest_closed.expect("at least one closed pool");
+        return Ok(Err((
+            "SPN-4",
+            format!("pool {name:?} is closed until {until}"),
+            "rolekit pool list",
+        )));
+    }
+
+    for p in open_pools {
+        if p.has_capacity() {
+            return Ok(Ok(p));
+        }
+    }
+
+    Ok(Err((
+        "SPN-6",
+        "all open roster-allowed pools reached their work-in-progress limit".into(),
+        "rolekit pool list",
+    )))
+}
+
+fn render_brief(origin: Option<&Origin>, brief_text: &str) -> String {
+    let mut out = String::new();
+    if let Some(orig) = origin {
+        out.push_str("## Origin (verbatim)\n");
+        out.push_str(&format!("who: {}\n", orig.who));
+        out.push_str(&format!("at: {}\n", orig.at));
+        out.push_str(&format!("source: {}\n", orig.source));
+        out.push_str("verbatim:\n");
+        out.push_str(&orig.verbatim);
+        if !orig.verbatim.ends_with('\n') {
+            out.push('\n');
+        }
+        out.push('\n');
+    }
+    out.push_str("## Task\n");
+    out.push_str(brief_text.trim());
+    out.push_str("\n\n## Report\n");
+    out.push_str(FIXED_REPORT_LINE);
+    out.push_str("\n(Allowed states: DONE, BLOCKED, PARTIAL.)\n");
+    out
+}
+
+pub fn admit_spawn(
+    conn: &Connection,
+    runner: &dyn Runner,
+    roster: &SpawnRoster,
+    req: &SpawnRequest,
+) -> Res<Result<SpawnAccepted, SpawnRefusal>> {
+    let now_str = clock::rfc3339(req.now_secs);
+    let fallback_scope = req.scope.as_deref().unwrap_or("default");
+
+    // 1. Validate target role key (KEY-1..3) and presence in roster (KEY-4).
+    let parsed_target = match validate_role_key(&req.role_key) {
+        Ok(k) => k,
+        Err(why) => {
+            return refuse(
+                conn,
+                fallback_scope,
+                "operator",
+                &now_str,
+                "KEY-3",
+                why,
+                "rolekit spawn --role <ROLE_KEY>",
+            );
+        }
+    };
+    let Some(target_spec) = roster.roles.get(&parsed_target.role_type) else {
+        return refuse(
+            conn,
+            fallback_scope,
+            "operator",
+            &now_str,
+            "KEY-4",
+            format!(
+                "role type {:?} is not declared in the roster",
+                parsed_target.role_type
+            ),
+            "rolekit spawn --role <ROSTER_ROLE_KEY>",
+        );
+    };
+
+    // 2. Resolve caller from ROLEKIT_SESSION (GEN-6), enforce SPN-1 / SPN-8 / ORG-1 / LSE-3.
+    let (caller_role, scope, origin) = match &req.caller_session {
+        Some(sid) if !sid.trim().is_empty() => {
+            if req.operator_origin.is_some() {
+                return refuse(
+                    conn,
+                    fallback_scope,
+                    "session",
+                    &now_str,
+                    "ORG-1",
+                    "a session verb must not accept an origin field as an argument".into(),
+                    "rolekit spawn --role <ROLE_KEY>",
+                );
+            }
+            let Some(caller_lease) = get_active_lease_by_session(conn, sid)? else {
+                return refuse(
+                    conn,
+                    fallback_scope,
+                    "session",
+                    &now_str,
+                    "LSE-3",
+                    "caller session does not hold an active lease".into(),
+                    "rolekit spawn --role <ROLE_KEY>",
+                );
+            };
+            let caller_type = caller_lease
+                .role_key
+                .split('+')
+                .next()
+                .unwrap_or(&caller_lease.role_key);
+            let allowed_children = roster
+                .roles
+                .get(caller_type)
+                .map(|r| r.may_spawn.as_slice())
+                .unwrap_or(&[]);
+            if !allowed_children
+                .iter()
+                .any(|c| c == &parsed_target.role_type)
+            {
+                return refuse(
+                    conn,
+                    &caller_lease.scope,
+                    &caller_lease.role_key,
+                    &now_str,
+                    "SPN-1",
+                    format!(
+                        "caller {:?} (type {:?}) has no may_spawn edge to {:?}",
+                        caller_lease.role_key, caller_type, parsed_target.role_type
+                    ),
+                    "rolekit ask --options <JSON_PATH>",
+                );
+            }
+            match spawn_chain_depth(conn, &caller_lease.role_key, &parsed_target.role_type)? {
+                Err(cycle_msg) => {
+                    return refuse(
+                        conn,
+                        &caller_lease.scope,
+                        &caller_lease.role_key,
+                        &now_str,
+                        "SPN-1",
+                        cycle_msg,
+                        "rolekit ask --options <JSON_PATH>",
+                    );
+                }
+                Ok(depth) => {
+                    if let Some(max_d) = target_spec.max_depth
+                        && depth + 1 > max_d
+                    {
+                        return refuse(
+                            conn,
+                            &caller_lease.scope,
+                            &caller_lease.role_key,
+                            &now_str,
+                            "SPN-1",
+                            format!("spawn depth {} exceeds limit {max_d}", depth + 1),
+                            "rolekit ask --options <JSON_PATH>",
+                        );
+                    }
+                }
+            }
+            let resolved_scope = match &req.scope {
+                Some(s) if !s.trim().is_empty() && s != &caller_lease.scope => {
+                    return refuse(
+                        conn,
+                        &caller_lease.scope,
+                        &caller_lease.role_key,
+                        &now_str,
+                        "SPN-2",
+                        format!(
+                            "caller in scope {:?} cannot cross into scope {s:?}",
+                            caller_lease.scope
+                        ),
+                        "rolekit spawn --role <ROLE_KEY>",
+                    );
+                }
+                _ => caller_lease.scope.clone(),
+            };
+            let parent_origin = latest_origin_for_role(conn, &caller_lease.role_key)?;
+            (caller_lease.role_key, resolved_scope, parent_origin)
+        }
+        _ => {
+            let resolved_scope = req
+                .scope
+                .clone()
+                .filter(|s| !s.trim().is_empty())
+                .or_else(|| target_spec.scope.clone().filter(|s| !s.trim().is_empty()))
+                .unwrap_or_else(|| "default".into());
+            (
+                "operator".to_string(),
+                resolved_scope,
+                req.operator_origin.clone(),
+            )
+        }
+    };
+
+    if scope.trim().is_empty() {
+        return refuse(
+            conn,
+            "default",
+            &caller_role,
+            &now_str,
+            "STO-2",
+            "spawn scope must be non-empty".into(),
+            "rolekit spawn --role <ROLE_KEY> --scope <SCOPE>",
+        );
+    }
+
+    // 3. SPN-3: Validate role spec provider, model, and options against provider-model map.
+    if let Err(why) = roster.provider_models.validate_role_options(
+        &target_spec.provider,
+        &target_spec.model,
+        &target_spec.options,
+    ) {
+        return refuse(
+            conn,
+            &scope,
+            &caller_role,
+            &now_str,
+            "SPN-3",
+            why,
+            "rolekit spawn --role <ROLE_KEY>",
+        );
+    }
+
+    // 4. SPN-5: Unattended role must carry a permission preset.
+    if target_spec.unattended
+        && target_spec
+            .permission_preset
+            .as_deref()
+            .unwrap_or("")
+            .trim()
+            .is_empty()
+    {
+        return refuse(
+            conn,
+            &scope,
+            &caller_role,
+            &now_str,
+            "SPN-5",
+            format!(
+                "unattended role {:?} has no permission preset",
+                parsed_target.role_type
+            ),
+            "rolekit presets generate",
+        );
+    }
+
+    // 5. SPN-2 (scope), SPN-4 (closed pool / allowed providers), SPN-6 (WIP limit).
+    let allowed_providers = target_spec.effective_allowed_providers();
+    let pool = match select_pool(
+        conn,
+        &allowed_providers,
+        req.pool.as_deref(),
+        &scope,
+        req.now_secs,
+    )? {
+        Ok(p) => p,
+        Err((req_id, why, valid_cmd)) => {
+            return refuse(conn, &scope, &caller_role, &now_str, req_id, why, valid_cmd);
+        }
+    };
+
+    // 6. LSE-1: At most one active lease per role key.
+    if get_active_lease_by_role(conn, &parsed_target.raw)?.is_some() {
+        return refuse(
+            conn,
+            &scope,
+            &caller_role,
+            &now_str,
+            "LSE-1",
+            format!(
+                "role key {:?} already has an active lease",
+                parsed_target.raw
+            ),
+            "rolekit list",
+        );
+    }
+
+    // 7. SPN-7: Write child brief (with verbatim origin + fixed report line), attach labels, spawn.
+    let generation = next_generation(conn, &parsed_target.raw)?;
+    fs::create_dir_all(&req.briefs_dir).or_else(|e| {
+        fail(
+            ERR,
+            format!("cannot create briefs dir {}: {e}", req.briefs_dir.display()),
+        )
+    })?;
+    let safe_name = parsed_target.raw.replace('+', "_");
+    let brief_path = req
+        .briefs_dir
+        .join(format!("{safe_name}-gen{generation}.md"));
+    let brief_body = render_brief(origin.as_ref(), &req.brief_text);
+    fs::write(&brief_path, brief_body).or_else(|e| {
+        fail(
+            ERR,
+            format!("cannot write brief {}: {e}", brief_path.display()),
+        )
+    })?;
+
+    let labels = vec![
+        format!("role={}", parsed_target.raw),
+        format!("spawned_by_role={caller_role}"),
+        format!("scope={scope}"),
+    ];
+    let session_id = runner.spawn(&labels)?;
+
+    insert_active_lease(
+        conn,
+        &LeaseRow {
+            role_key: parsed_target.raw.clone(),
+            generation,
+            state: "active".into(),
+            holder_session_id: Some(session_id.clone()),
+            spawned_by_role: caller_role.clone(),
+            reply_to_role: caller_role.clone(),
+            scope: scope.clone(),
+        },
+    )?;
+
+    let origin_json = origin
+        .as_ref()
+        .map(serde_json::to_string)
+        .transpose()
+        .or_else(|e| fail(ERR, format!("serialize origin failed: {e}")))?;
+    let brief_path_str = brief_path.display().to_string();
+    conn.execute(
+        "INSERT INTO messages (
+            idempotency_key, kind, from_role, to_role, reply_to_role, spawned_by_role,
+            scope, generation, origin, door, decided, status, payload_path, due_at, created_at
+         ) VALUES (NULL, 'delegate', ?1, ?2, ?1, ?1, ?3, ?4, ?5, NULL, NULL, 'delivered', ?6, NULL, ?7)",
+        params![
+            caller_role,
+            parsed_target.raw,
+            scope,
+            generation,
+            origin_json,
+            brief_path_str,
+            now_str,
+        ],
+    )
+    .or_else(|e| fail(ERR, format!("insert delegate envelope failed: {e}")))?;
+
+    increment_wip(conn, &pool.name, &now_str)?;
+    append_event(
+        conn,
+        &scope,
+        "spawned",
+        &caller_role,
+        &format!(
+            "SPN-7: {} on pool {} (gen {})",
+            parsed_target.raw, pool.name, generation
+        ),
+        &now_str,
+    )?;
+
+    Ok(Ok(SpawnAccepted {
+        role_key: parsed_target.raw,
+        session_id,
+        generation,
+        spawned_by_role: caller_role.clone(),
+        reply_to_role: caller_role,
+        scope,
+        pool_name: pool.name,
+        provider: pool.provider,
+        brief_path,
+        labels,
+        origin,
+    }))
+}

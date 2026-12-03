@@ -1,0 +1,133 @@
+//! The integration glue through the real binary: one drill table, one `tick`, one store.
+mod common;
+use common::{Box_, T0, at};
+use rolekit::runner::{Fake, Runner};
+
+const FAKE: &[(&str, &str)] = &[("ROLEKIT_RUNNER", "fake")];
+
+fn roster(b: &Box_) {
+    std::fs::write(
+        b.path().join("roster.json"),
+        r#"{"roles":{"pm":{"kind":"perennial","parent":null,"may_spawn":["worker"]},
+                     "worker":{"kind":"ephemeral","parent":"pm","may_spawn":[]}}}"#,
+    )
+    .unwrap();
+}
+
+/// `set` binds the lease; `delegate` starts the child and binds its lease. Returns (pm, worker).
+fn pm_and_worker(b: &Box_) -> (String, String) {
+    roster(b);
+    let fake = Fake::persisted(b.path()).unwrap();
+    let pm = fake.spawn(&["role=pm+x".into()]).unwrap();
+    let r = b.run_at(
+        T0,
+        &["set", "pm+x", &pm, "--name", "pm", "--desc", "d"],
+        FAKE,
+    );
+    assert_eq!(r.code, 0, "{}", r.err);
+    let brief = b.path().join("brief.md");
+    std::fs::write(&brief, "do it").unwrap();
+    let r = b.run_at(
+        T0,
+        &[
+            "delegate",
+            "--role",
+            "worker+a",
+            "--payload",
+            brief.to_str().unwrap(),
+        ],
+        &[("ROLEKIT_RUNNER", "fake"), ("ROLEKIT_SESSION", &pm)],
+    );
+    assert_eq!(r.code, 0, "{}", r.err);
+    let w = Fake::persisted(b.path())
+        .unwrap()
+        .list(&[
+            "role=worker+a".into(),
+            "spawned_by_role=pm+x".into(),
+            "scope=default".into(),
+        ])
+        .unwrap();
+    assert_eq!(w.len(), 1);
+    (pm, w[0].clone())
+}
+
+#[test]
+fn an_unknown_drill_lists_every_drill_name() {
+    let b = Box_::sandbox();
+    let r = b.run(&["drill", "nope"]);
+    assert_eq!(r.code, 64);
+    for name in [
+        "blind-reader",
+        "lost-reply",
+        "replace-holder",
+        "spawn-gates",
+        "adapter",
+    ] {
+        assert!(r.err.contains(name), "{}", r.err);
+    }
+}
+
+#[test]
+fn tick_runs_the_ledger_and_the_lifecycle_part() {
+    let b = Box_::sandbox();
+    let (_pm, w) = pm_and_worker(&b);
+    Fake::persisted(b.path()).unwrap().archive(&w).unwrap();
+    let r = b.run_at(T0, &["tick", "--now", &at(60)], FAKE);
+    assert_eq!(r.code, 0, "{}", r.err);
+    // Lifecycle (LIF-7): the gone holder makes the lease vacant, with one alarm.
+    assert!(r.lines().contains(&"ALARM worker+a vacant"), "{}", r.out);
+    // Ledger (MSG-5): one stopped-no-report row to the parent.
+    let n: i64 = b
+        .db()
+        .query_row(
+            "SELECT COUNT(*) FROM messages WHERE kind = 'stopped-no-report' AND to_role = 'pm+x'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(n, 1);
+    let r = b.run_at(T0, &["tick", "--now", &at(120)], FAKE);
+    assert!(!r.out.contains("vacant"), "one alarm only: {}", r.out);
+}
+
+#[test]
+fn ledger_events_land_in_the_events_table() {
+    let b = Box_::sandbox();
+    roster(&b);
+    let p = b.path().join("p.md");
+    std::fs::write(&p, "x").unwrap();
+    let r = b.run_at(
+        T0,
+        &[
+            "send",
+            "--to-role",
+            "pm+y",
+            "--payload",
+            p.to_str().unwrap(),
+            "--scope",
+            "default",
+        ],
+        FAKE,
+    );
+    assert_eq!(r.code, 0, "{}", r.err);
+    let r = b.run_at(T0, &["deliver"], FAKE);
+    assert!(r.out.contains("ALARM no-holder pm+y"), "{}", r.out);
+    assert!(b.event_kinds().contains(&"alarm_raised".to_string()));
+}
+
+#[test]
+fn retire_retires_the_lease_that_set_bound() {
+    let b = Box_::sandbox();
+    let (_pm, _w) = pm_and_worker(&b);
+    let r = b.run_at(T0, &["retire", "pm+x"], FAKE);
+    assert_eq!(r.code, 0, "{}", r.err);
+    let state: String = b
+        .db()
+        .query_row(
+            "SELECT state FROM leases WHERE role_key = 'pm+x' ORDER BY generation DESC LIMIT 1",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(state, "retired");
+}

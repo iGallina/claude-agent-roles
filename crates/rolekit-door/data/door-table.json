@@ -1,0 +1,163 @@
+[
+  {
+    "kind": "read-only",
+    "effector": "read",
+    "door": "two-way",
+    "sandbox": "worktree",
+    "undo": "no-op: read-only inspection changes no state"
+  },
+  {
+    "kind": "spawn-researcher",
+    "effector": "spawn-readonly",
+    "door": "two-way",
+    "sandbox": "soft-delete",
+    "undo": "rolekit archive --session <session_id>"
+  },
+  {
+    "kind": "spawn-task-worker",
+    "effector": "spawn-worker",
+    "door": "two-way",
+    "sandbox": "worktree",
+    "undo": "rolekit archive --session <session_id> && git worktree remove <worktree>"
+  },
+  {
+    "kind": "worktree-edit",
+    "effector": "worktree-write",
+    "door": "two-way",
+    "sandbox": "worktree",
+    "undo": "git -C <worktree> revert <commit> || git -C <worktree> checkout -- <path>"
+  },
+  {
+    "kind": "push-non-protected-branch",
+    "effector": "git-push-branch",
+    "door": "two-way",
+    "sandbox": "branch",
+    "undo": "git push origin --delete <branch>"
+  },
+  {
+    "kind": "open-draft-pr",
+    "effector": "pr-draft",
+    "door": "two-way",
+    "sandbox": "draft",
+    "undo": "gh pr close <pr_number>"
+  },
+  {
+    "kind": "sandbox-test",
+    "effector": "test-run",
+    "door": "two-way",
+    "sandbox": "staging",
+    "undo": "discard temporary sandbox <sandbox_home>"
+  },
+  {
+    "kind": "staging-deploy",
+    "effector": "deploy-staging",
+    "door": "two-way",
+    "sandbox": "staging",
+    "undo": "redeploy previous staging revision <revision>"
+  },
+  {
+    "kind": "internal-design-choice",
+    "effector": "internal-choice",
+    "door": "two-way",
+    "sandbox": "branch",
+    "undo": "git revert <commit> on <branch>"
+  },
+  {
+    "kind": "schedule-control",
+    "effector": "schedule-state",
+    "door": "two-way",
+    "sandbox": "paused-schedule",
+    "undo": "restore schedule <schedule_id> to <prior_state>"
+  },
+  {
+    "kind": "archive-ephemeral-session",
+    "effector": "session-archive",
+    "door": "two-way",
+    "sandbox": "soft-delete",
+    "undo": "restore archived session record <session_id>"
+  },
+  {
+    "kind": "soft-delete-artifact",
+    "effector": "soft-delete",
+    "door": "two-way",
+    "sandbox": "soft-delete",
+    "undo": "restore <path> from trash"
+  },
+  {
+    "kind": "repo-docs-update",
+    "effector": "docs-write",
+    "door": "two-way",
+    "sandbox": "worktree",
+    "undo": "git -C <worktree> revert <commit>"
+  },
+  {
+    "kind": "report-to-parent",
+    "effector": "internal-report",
+    "door": "two-way",
+    "sandbox": "draft",
+    "undo": "supersede with follow-up report referencing <message_id>"
+  },
+  {
+    "kind": "outward-send",
+    "effector": "outward-send",
+    "door": "one-way",
+    "sandbox": null,
+    "undo": ""
+  },
+  {
+    "kind": "merge-protected-branch",
+    "effector": "merge-protected",
+    "door": "one-way",
+    "sandbox": null,
+    "undo": ""
+  },
+  {
+    "kind": "deploy-production",
+    "effector": "deploy",
+    "door": "one-way",
+    "sandbox": null,
+    "undo": ""
+  },
+  {
+    "kind": "destructive-delete",
+    "effector": "delete",
+    "door": "one-way",
+    "sandbox": null,
+    "undo": ""
+  },
+  {
+    "kind": "spend",
+    "effector": "spend",
+    "door": "one-way",
+    "sandbox": null,
+    "undo": ""
+  },
+  {
+    "kind": "credentials-and-config",
+    "effector": "credentials-config",
+    "door": "one-way",
+    "sandbox": null,
+    "undo": ""
+  },
+  {
+    "kind": "client-system-write",
+    "effector": "client-system",
+    "door": "one-way",
+    "sandbox": null,
+    "undo": ""
+  },
+  {
+    "kind": "strategy-registry",
+    "effector": "strategy-registry",
+    "door": "one-way",
+    "sandbox": null,
+    "undo": ""
+  },
+  {
+    "kind": "owner-only-fact",
+    "effector": "owner-judgment",
+    "door": "one-way",
+    "sandbox": null,
+    "undo": ""
+  }
+]

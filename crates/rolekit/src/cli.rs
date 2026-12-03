@@ -4,6 +4,7 @@ use crate::clock;
 use crate::error::{DRIFT, Fail, MANY, NONE, OK, ROSTER, Res, USAGE, fail};
 use crate::guard;
 use crate::key::{self, Key};
+use crate::mon_cli;
 use crate::runner::{self, Agent, Runner};
 use crate::state::{Entry, Kind, Roster, State};
 use crate::store::Store;
@@ -17,8 +18,89 @@ const USAGE_TEXT: &str = "usage: rolekit <command>
   list [--all] [--json]                entries with live status
   whoami                               the caller's key (from ROLEKIT_SESSION)
   sweep                                drop archived or gone ephemeral entries
+  report ask answer escalate delegate pending ack send deliver status drill   ledger verbs
+  drill <name>                         blind-reader lost-reply replace-holder spawn-gates closed-pool adapter
 key: <role> | <role>+<area> | <role>/<task name> (ephemeral roles)
 env: ROLEKIT_HOME (required), ROLEKIT_NOW (RFC 3339 clock), ROLEKIT_RUNNER (fake)";
+
+/// Which module runs a drill.
+#[derive(Clone, Copy)]
+enum DrillOwner {
+    Monitor,
+    Ledger,
+    Lifecycle,
+    Spawn,
+    Doctor,
+}
+
+/// One table for every `rolekit drill <name>`.
+const DRILLS: &[(&str, DrillOwner)] = &[
+    ("blind-reader", DrillOwner::Monitor),
+    ("lost-reply", DrillOwner::Ledger),
+    ("replace-holder", DrillOwner::Lifecycle),
+    ("spawn-gates", DrillOwner::Spawn),
+    ("closed-pool", DrillOwner::Spawn),
+    ("adapter", DrillOwner::Doctor),
+];
+
+/// `rolekit tick [--now TIME]`: the monitor tick, then the ledger tick, at one clock.
+fn tick(home: &std::path::Path, rest: &[String]) -> Res<i32> {
+    let code = mon_cli::run(home, "tick", rest)?; // checks the line and prints monitor alarms
+    let now = match rest {
+        [flag, t] if flag == "--now" => clock::parse_rfc3339(t).expect("mon_cli checked --now"),
+        _ => clock::now_secs()?,
+    };
+    let runner = runner::from_env(home)?;
+    for line in crate::ledger::cli::tick(home, runner.as_ref(), now)? {
+        println!("{line}");
+    }
+    let at = clock::rfc3339(now);
+    for line in crate::wiring_lifecycle::tick(home, runner.as_ref(), &at)? {
+        println!("{line}");
+    }
+    Ok(code)
+}
+
+/// `rolekit status`: one block with the counters of the ledger, the desk and the doctor.
+fn status(home: &std::path::Path, rest: &[String]) -> Res<i32> {
+    if !rest.is_empty() {
+        return fail(USAGE, "rolekit status takes no argument");
+    }
+    let l = crate::ledger::status::counters_of(&crate::ledger::open(home)?)?;
+    let c = crate::doctor::Counters {
+        hops_per_ask: l.hops_per_ask,
+        two_way_reached_owner: l.two_way_reached_owner.max(0) as u64,
+        ..Default::default()
+    };
+    let d = crate::doctor::DeskStat::default();
+    print!("{}", crate::doctor::render_status(&c, &d));
+    Ok(OK)
+}
+
+fn drill(home: &std::path::Path, rest: &[String]) -> Res<i32> {
+    let name = rest.first().map(String::as_str).unwrap_or("");
+    let Some(&(_, owner)) = DRILLS.iter().find(|(n, _)| *n == name) else {
+        let names: Vec<&str> = DRILLS.iter().map(|(n, _)| *n).collect();
+        return fail(USAGE, format!("usage: rolekit drill <{}>", names.join("|")));
+    };
+    match owner {
+        DrillOwner::Monitor => mon_cli::run(home, "drill", rest),
+        DrillOwner::Ledger => {
+            let runner = runner::from_env(home)?;
+            crate::ledger::cli::dispatch("drill", rest, home, runner.as_ref())
+                .expect("listed command")
+        }
+        DrillOwner::Lifecycle => crate::lifecycle::drill::run(rest).map(|()| OK),
+        DrillOwner::Spawn => crate::spawn::cli_cmd::dispatch("drill", rest, home),
+        DrillOwner::Doctor => {
+            crate::doctor::dispatch("drill", rest, home).expect("doctor owns drill")
+        }
+    }
+}
+
+fn usage() -> String {
+    USAGE_TEXT.replacen("\nkey:", &format!("\n{}\nkey:", mon_cli::USAGE_TEXT), 1)
+}
 
 pub fn main(args: Vec<String>) -> i32 {
     match run(&args) {
@@ -33,21 +115,48 @@ pub fn main(args: Vec<String>) -> i32 {
 fn run(args: &[String]) -> Res<i32> {
     let Some((cmd, rest)) = args.split_first() else {
         // No command: the usage text, then the guard decides nothing: nothing was asked.
-        println!("{USAGE_TEXT}");
+        println!("{}", usage());
         return fail(USAGE, "no command");
     };
     match cmd.as_str() {
         "-h" | "--help" | "help" => {
-            println!("{USAGE_TEXT}");
+            println!("{}", usage());
             return Ok(OK);
         }
         "-V" | "--version" | "version" => {
-            println!("rolekit {}", env!("CARGO_PKG_VERSION"));
+            println!(
+                "rolekit {} {}",
+                env!("CARGO_PKG_VERSION"),
+                env!("ROLEKIT_GIT_SHA")
+            );
             return Ok(OK);
         }
         _ => {}
     }
     let home = guard::check()?;
+    if cmd == "drill" {
+        return drill(&home, rest);
+    }
+    if cmd == "status" {
+        return status(&home, rest);
+    }
+    if cmd == "tick" {
+        return tick(&home, rest);
+    }
+    if mon_cli::COMMANDS.contains(&cmd.as_str()) {
+        return mon_cli::run(&home, cmd, rest);
+    }
+    if crate::ledger::cli::COMMANDS.contains(&cmd.as_str()) {
+        let runner = runner::from_env(&home)?;
+        return crate::ledger::cli::dispatch(cmd, rest, &home, runner.as_ref())
+            .expect("listed command");
+    }
+    if crate::spawn::cli_cmd::handles(cmd) {
+        return crate::spawn::cli_cmd::dispatch(cmd, rest, &home);
+    }
+    if let Some(r) = crate::doctor::dispatch(cmd, rest, &home) {
+        return r;
+    }
     // The whole command line is checked before the roster or the store is read.
     let a = parse_cmd(cmd, rest)?;
     let roster = Roster::load(&home)?;
@@ -80,14 +189,15 @@ fn parse_cmd(cmd: &str, rest: &[String]) -> Res<Args> {
         "set" => (&["--name", "--desc"], &[], 2),
         "list" => (&[], &["--all", "--json"], 0),
         "whoami" | "sweep" => (&[], &[], 0),
-        other => return fail(USAGE, format!("unknown command {other:?}\n{USAGE_TEXT}")),
+        other => return fail(USAGE, format!("unknown command {other:?}\n{}", usage())),
     };
     let a = parse_args(rest, value_flags, bool_flags)?;
     if a.pos.len() != npos {
         return fail(
             USAGE,
             format!(
-                "rolekit {cmd}: expected {npos} argument(s), got {}\n{USAGE_TEXT}",
+                "rolekit {cmd}: expected {npos} argument(s), got {}\n{}",
+                usage(),
                 a.pos.len()
             ),
         );
@@ -154,13 +264,13 @@ fn checked_key(roster: &Roster, s: &str) -> Res<(Key, Kind)> {
     let Some(role) = roster.roles.get(&key.role) else {
         return fail(ROSTER, format!("role {:?} is not in the roster", key.role));
     };
-    if role.area_required && key.area.is_none() {
+    if role.area_required == Some(true) && key.area.is_none() {
         return fail(
             ROSTER,
             format!("{} needs an area: use {}+<area>", key.role, key.role),
         );
     }
-    if !role.area_required && key.area.is_some() {
+    if role.area_required == Some(false) && key.area.is_some() {
         return fail(
             ROSTER,
             format!("{} takes no area: use {}", key.role, key.role),
@@ -372,7 +482,7 @@ fn set(ctx: &Ctx, roster: &Roster, a: Args) -> Res<()> {
             .unwrap_or_default();
         return fail(e.code, format!("{}{extra}", e.msg));
     }
-    Ok(())
+    crate::wiring::bind_on_set(&ctx.home, &skey, id)
 }
 
 fn retire(ctx: &Ctx, roster: &Roster, a: Args) -> Res<()> {
@@ -414,7 +524,7 @@ fn retire(ctx: &Ctx, roster: &Roster, a: Args) -> Res<()> {
     if st.retire(&skey, &clock::now()?) {
         store.save(&st)?; // entry second
     }
-    Ok(())
+    crate::wiring::retire_lease(&ctx.home, &skey)
 }
 
 fn status_of(runner: &dyn Runner, id: &str, down: &mut bool) -> &'static str {
@@ -490,7 +600,13 @@ fn whoami(ctx: &Ctx) -> Res<()> {
             println!("key: {k}\nname: {}\ndesc: {}", e.name, e.desc);
             Ok(())
         }
-        None => fail(NONE, format!("no entry holds session {id}")),
+        None => match crate::wiring::lease_key_of(&ctx.home, &id)? {
+            Some(k) => {
+                println!("{k}");
+                Ok(())
+            }
+            None => fail(NONE, format!("no entry holds session {id}")),
+        },
     }
 }
 
