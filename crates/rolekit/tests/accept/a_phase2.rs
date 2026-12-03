@@ -834,16 +834,14 @@ fn door_3_absent_sandbox_is_one_way() {
 #[test]
 #[ignore = "pending: door-origin"]
 fn door_4_two_way_proceeds_and_decides() {
+    // The plan's case A uses `spawn-researcher`, whose condition needs an open pool (Phase 4);
+    // this row test uses `worktree-write` in the own worktree, a two-way row that Phase 2 can meet.
     let (s, _pm, w) = pm_and_worker();
     let before = s.ok(&["decided"]).out.lines().count();
     let wt = own_worktree(&s);
     let o = s.options(
-        "researcher.json",
-        &[(
-            "research",
-            "spawn-researcher",
-            Some("rolekit retire researcher+q"),
-        )],
+        "edit.json",
+        &[("edit", "worktree-write", Some("git revert --no-edit HEAD"))],
         0,
     );
     let r = ask_in(&s, &wt, &w, &["ask", "--options", &o]);
@@ -851,8 +849,8 @@ fn door_4_two_way_proceeds_and_decides() {
     let a = last_ask(&s);
     assert_eq!(a["door"], "two-way");
     let d = json_col(&a["decided"]);
-    assert_eq!(d["rule"], "spawn-researcher");
-    assert_eq!(d["undo"], "rolekit retire researcher+q");
+    assert_eq!(d["rule"], "worktree-write");
+    assert_eq!(d["undo"], "git revert --no-edit HEAD");
     let created = rolekit::clock::parse_rfc3339(a["created_at"].as_str().unwrap()).unwrap();
     assert_eq!(
         d["override_until"],
@@ -958,8 +956,11 @@ fn door_8_no_answerer_routes_to_parent() {
 /// DOOR-9: one test for each row of the door table. A two-way row gives PROCEED inside its sandbox
 /// (an own worktree on a non-protected branch, a sandbox home, the fake adapter); a one-way row
 /// gives WAIT.
+/// A two-way row asks from `pm+x` (it may spawn `worker` and `researcher`); a one-way row asks
+/// from `worker+a`, so that the WAIT row has a `reply_to_role`.
 fn door_row(effect: &str, door: &str) {
-    let (s, _pm, w) = pm_and_worker();
+    let (s, pm, worker) = pm_and_worker();
+    let w = if door == "two-way" { pm } else { worker };
     let wt = own_worktree(&s);
     let o = s.options(
         &format!("{effect}.json"),
@@ -980,9 +981,9 @@ fn door_row(effect: &str, door: &str) {
 }
 
 macro_rules! door_rows {
-    ($($name:ident => $effect:literal, $door:literal;)*) => {$(
+    ($($name:ident => $effect:literal, $door:literal, $pending:literal;)*) => {$(
         #[test]
-        #[ignore = "pending: door-origin"]
+        #[ignore = $pending]
         fn $name() {
             door_row($effect, $door);
         }
@@ -990,29 +991,29 @@ macro_rules! door_rows {
 }
 
 door_rows! {
-    door_9_row_read => "read", "two-way";
-    door_9_row_spawn_researcher => "spawn-researcher", "two-way";
-    door_9_row_spawn_worker => "spawn-worker", "two-way";
-    door_9_row_worktree_write => "worktree-write", "two-way";
-    door_9_row_push_unprotected => "push-unprotected", "two-way";
-    door_9_row_draft_pr => "draft-pr", "two-way";
-    door_9_row_sandbox_test => "sandbox-test", "two-way";
-    door_9_row_internal_choice => "internal-choice", "two-way";
-    door_9_row_job_pause => "job-pause", "two-way";
-    door_9_row_archive_ephemeral => "archive-ephemeral", "two-way";
-    door_9_row_docs_write => "docs-write", "two-way";
-    door_9_row_report => "report", "two-way";
-    door_9_row_outward_send => "outward-send", "one-way";
-    door_9_row_protected_merge => "protected-merge", "one-way";
-    door_9_row_deploy => "deploy", "one-way";
-    door_9_row_destructive_delete => "destructive-delete", "one-way";
-    door_9_row_spend => "spend", "one-way";
-    door_9_row_credentials => "credentials", "one-way";
-    door_9_row_client_write => "client-write", "one-way";
-    door_9_row_scope_cross => "scope-cross", "one-way";
-    door_9_row_strategy_change => "strategy-change", "one-way";
-    door_9_row_owner_fact => "owner-fact", "one-way";
-    door_9_row_unknown => "unknown", "one-way";
+    door_9_row_read => "read", "two-way", "pending: door-origin";
+    door_9_row_spawn_researcher => "spawn-researcher", "two-way", "pending: spawn";
+    door_9_row_spawn_worker => "spawn-worker", "two-way", "pending: door-origin";
+    door_9_row_worktree_write => "worktree-write", "two-way", "pending: door-origin";
+    door_9_row_push_unprotected => "push-unprotected", "two-way", "pending: door-origin";
+    door_9_row_draft_pr => "draft-pr", "two-way", "pending: door-origin";
+    door_9_row_sandbox_test => "sandbox-test", "two-way", "pending: door-origin";
+    door_9_row_internal_choice => "internal-choice", "two-way", "pending: door-origin";
+    door_9_row_job_pause => "job-pause", "two-way", "pending: door-origin";
+    door_9_row_archive_ephemeral => "archive-ephemeral", "two-way", "pending: lifecycle";
+    door_9_row_docs_write => "docs-write", "two-way", "pending: door-origin";
+    door_9_row_report => "report", "two-way", "pending: door-origin";
+    door_9_row_outward_send => "outward-send", "one-way", "pending: door-origin";
+    door_9_row_protected_merge => "protected-merge", "one-way", "pending: door-origin";
+    door_9_row_deploy => "deploy", "one-way", "pending: door-origin";
+    door_9_row_destructive_delete => "destructive-delete", "one-way", "pending: door-origin";
+    door_9_row_spend => "spend", "one-way", "pending: door-origin";
+    door_9_row_credentials => "credentials", "one-way", "pending: door-origin";
+    door_9_row_client_write => "client-write", "one-way", "pending: door-origin";
+    door_9_row_scope_cross => "scope-cross", "one-way", "pending: door-origin";
+    door_9_row_strategy_change => "strategy-change", "one-way", "pending: door-origin";
+    door_9_row_owner_fact => "owner-fact", "one-way", "pending: door-origin";
+    door_9_row_unknown => "unknown", "one-way", "pending: door-origin";
 }
 
 /// DOOR-10: a topic outside the closed owner-topic registry exits 2; with no topic, the row waits
