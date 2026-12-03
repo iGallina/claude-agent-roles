@@ -151,6 +151,12 @@ fn run(args: &[String]) -> Res<i32> {
         return crate::build::main(rest);
     }
     let home = guard::check()?;
+    if cmd == "init"
+        && let Some(code) =
+            crate::build::init_preset(&home, rest, |r| mon_cli::run(&home, "init", r))?
+    {
+        return Ok(code);
+    }
     if cmd == "drill" {
         return drill(&home, rest);
     }

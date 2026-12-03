@@ -99,6 +99,11 @@ pub fn render(i: &Input) -> String {
         None => format!("installed {}, head unknown", i.installed_sha),
     };
     o.push_str(&format!("sha: {sha}\n"));
+    // REL-4: the fleet runs a tagged release; `release.yml` sets ROLEKIT_RELEASE_TAG.
+    match option_env!("ROLEKIT_RELEASE_TAG").filter(|t| !t.is_empty()) {
+        Some(t) => o.push_str(&format!("release: tag {t}\n")),
+        None => o.push_str("release: working tree (not a tagged release)\n"),
+    }
     let live: std::collections::BTreeSet<&String> = i.live.iter().collect();
     let held: std::collections::BTreeSet<&String> =
         i.leases.iter().filter_map(|l| l.holder.as_ref()).collect();
