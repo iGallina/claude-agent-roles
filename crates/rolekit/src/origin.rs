@@ -210,6 +210,23 @@ pub fn approval_record(l: &Ledger, who: &Caller, key: &str, origin_path: &str) -
             format!("the payload of {key} changed since the ask: no approval binds it"),
         ));
     }
+    // One transaction: the answer row, the approval and the closed ask stand or fall together.
+    l.conn.execute_batch("BEGIN IMMEDIATE").map_err(db)?;
+    let out = record_rows(l, &ask, origin, &path, bound.unwrap_or_default(), source);
+    l.conn
+        .execute_batch(if out.is_ok() { "COMMIT" } else { "ROLLBACK" })
+        .map_err(db)?;
+    out
+}
+
+fn record_rows(
+    l: &Ledger,
+    ask: &Msg,
+    origin: String,
+    path: &str,
+    bound: String,
+    source: String,
+) -> Res<Msg> {
     let m = enqueue(
         l,
         NewMsg {
@@ -221,14 +238,14 @@ pub fn approval_record(l: &Ledger, who: &Caller, key: &str, origin_path: &str) -
             status: "queued",
             parent_id: Some(ask.id),
             origin: Some(origin),
-            payload_path: Some(&path),
+            payload_path: Some(path),
             ..NewMsg::default()
         },
     )?;
     l.conn
         .execute(
             "INSERT INTO approvals (ask_id, message_id, payload_sha256, source_revision, created_at) VALUES (?1,?2,?3,?4,?5)",
-            params![ask.id, m.id, bound.unwrap_or_default(), source, l.now_text()],
+            params![ask.id, m.id, bound, source, l.now_text()],
         )
         .map_err(db)?;
     close_outcome(l, ask.id, "operator", 0, &ask.scope)?;
@@ -342,7 +359,7 @@ pub fn route_stale_waits(l: &Ledger) -> Res<Vec<String>> {
             "SELECT m.id, m.to_role, m.scope, m.payload_path, m.origin,
                     COALESCE((SELECT MAX(r.at) FROM message_records r WHERE r.message_id = m.id), m.created_at)
              FROM messages m
-             WHERE m.kind = 'ask' AND m.door = 'one-way' AND m.status IN ('queued','delivered') AND m.to_role IS NOT NULL
+             WHERE m.kind = 'ask' AND m.door = 'one-way' AND m.status IN ('queued','delivered','acked') AND m.to_role IS NOT NULL
              ORDER BY m.id",
         )
         .map_err(db)?;
@@ -364,7 +381,39 @@ pub fn route_stale_waits(l: &Ledger) -> Res<Vec<String>> {
     let mut lines = vec![];
     for (id, to, scope, payload, origin, since) in waits {
         let rested = clock::parse_rfc3339(&since).is_some_and(|t| t + WAIT_ROUTE_AFTER <= l.now);
-        let Some(parent) = l.roster.parent(&to).filter(|_| rested) else {
+        if !rested {
+            continue;
+        }
+        let Some(parent) = crate::ledger::parent_of(l, &to)? else {
+            // DOOR-8: nobody to route to. One alarm for the ask, then quiet.
+            let nokey = format!("route-no-parent:ASK-{id}");
+            let seen: bool = l
+                .conn
+                .query_row(
+                    "SELECT EXISTS (SELECT 1 FROM messages WHERE idempotency_key = ?1)",
+                    [&nokey],
+                    |r| r.get(0),
+                )
+                .map_err(db)?;
+            if !seen {
+                enqueue(
+                    l,
+                    NewMsg {
+                        kind: "alarm",
+                        from_role: &to,
+                        to_role: None,
+                        scope: &scope,
+                        generation: 0,
+                        status: "closed",
+                        parent_id: Some(id),
+                        idempotency_key: Some(&nokey),
+                        ..NewMsg::default()
+                    },
+                )?;
+                l.events
+                    .record("alarm_raised", &scope, &format!("wait-unanswered ASK-{id} no-parent"));
+                lines.push(format!("ALARM wait-unanswered ASK-{id} no parent for {to}"));
+            }
             continue;
         };
         let key = format!("route:ASK-{id}");

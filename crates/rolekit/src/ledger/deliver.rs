@@ -5,7 +5,7 @@ use super::verbs::{MSG_COLS, Msg, msg_row};
 use super::{Ledger, db, refuse};
 use crate::error::Res;
 use crate::leases;
-use rusqlite::params;
+use rusqlite::{OptionalExtension, params};
 
 #[derive(Debug, Default)]
 pub struct Delivery {
@@ -16,10 +16,15 @@ pub struct Delivery {
     pub refused: Vec<String>,
 }
 
-fn queued(l: &Ledger) -> Res<Vec<Msg>> {
+/// Rows to deliver: every `queued` row, and each `delivered` row that nobody acked whose holder
+/// changed since (F-31): the new holder gets it once; the delivery record moves to the new
+/// generation, so a repeat `deliver` finds nothing to do.
+fn candidates(l: &Ledger) -> Res<Vec<Msg>> {
     let mut st = l
         .conn
-        .prepare(&format!("SELECT {MSG_COLS} FROM messages WHERE status = 'queued' AND to_role IS NOT NULL ORDER BY id"))
+        .prepare(&format!(
+            "SELECT {MSG_COLS} FROM messages WHERE to_role IS NOT NULL AND (status = 'queued' OR status = 'delivered') ORDER BY id"
+        ))
         .map_err(db)?;
     st.query_map([], msg_row)
         .map_err(db)?
@@ -27,8 +32,20 @@ fn queued(l: &Ledger) -> Res<Vec<Msg>> {
         .map_err(db)
 }
 
-fn text(m: &Msg) -> String {
-    let mut t = format!("rolekit row {} kind={} from={}", m.id, m.kind, m.from_role);
+/// The delivery id: stable for one row and one holder generation. A restart after a crash sends
+/// the same text, so an adapter that keeps the id drops the repeat (MSG-2).
+fn delivery_id(m: &Msg, generation: i64) -> String {
+    format!("{}-g{generation}", m.id)
+}
+
+fn text(m: &Msg, generation: i64) -> String {
+    let mut t = format!(
+        "rolekit row {} delivery={} kind={} from={}",
+        m.id,
+        delivery_id(m, generation),
+        m.kind,
+        m.from_role
+    );
     if let Some(p) = &m.payload_path {
         t.push_str(&format!(" payload={p}"));
     }
@@ -42,22 +59,52 @@ fn text(m: &Msg) -> String {
     t
 }
 
+/// The generation of the holder that already got a `delivered` row.
+fn delivered_to_generation(l: &Ledger, id: i64) -> Res<Option<i64>> {
+    l.conn
+        .query_row(
+            "SELECT generation FROM message_records WHERE message_id = ?1 AND record = 'delivery'",
+            [id],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(db)
+}
+
 pub fn deliver(l: &Ledger) -> Res<Delivery> {
     let mut out = Delivery::default();
-    for m in queued(l)? {
+    for m in candidates(l)? {
         let to = m.to_role.clone().expect("query filtered");
-        let Some(lease) = leases::active(l.conn, &to)? else {
-            let first = l
-                .conn
-                .execute("UPDATE messages SET held_alarm_at = ?2 WHERE id = ?1 AND held_alarm_at IS NULL", params![m.id, l.now_text()])
-                .map_err(db)?;
-            if first > 0 {
-                out.alarms.push(format!("ALARM no-holder {to}"));
-                l.events
-                    .record("alarm_raised", &m.scope, &format!("no-holder {to}"));
+        let lease = leases::active(l.conn, &to)?;
+        let Some(lease) = lease else {
+            // MSG-3: one alarm for each vacancy of a role, not one for each held row. The flag of a
+            // row is read while the row is `queued`: a delivered row ends the vacancy of its role.
+            if m.status == "queued" {
+                let flagged: bool = l
+                    .conn
+                    .query_row(
+                        "SELECT EXISTS (SELECT 1 FROM messages WHERE to_role = ?1 AND status = 'queued' AND held_alarm_at IS NOT NULL)",
+                        [&to],
+                        |r| r.get(0),
+                    )
+                    .map_err(db)?;
+                l.conn
+                    .execute(
+                        "UPDATE messages SET held_alarm_at = ?2 WHERE id = ?1 AND held_alarm_at IS NULL",
+                        params![m.id, l.now_text()],
+                    )
+                    .map_err(db)?;
+                if !flagged {
+                    out.alarms.push(format!("ALARM no-holder {to}"));
+                    l.events
+                        .record("alarm_raised", &m.scope, &format!("no-holder {to}"));
+                }
             }
             continue;
         };
+        if m.status == "delivered" && delivered_to_generation(l, m.id)? == Some(lease.generation) {
+            continue;
+        }
         if lease.scope != m.scope {
             let f = refuse(
                 "MSG-6",
@@ -74,29 +121,63 @@ pub fn deliver(l: &Ledger) -> Res<Delivery> {
             .holder_session_id
             .as_deref()
             .expect("an active lease has a holder");
-        if let Err(e) = l.runner.send(session, &text(&m)) {
-            out.refused
-                .push(format!("row {}: adapter send failed: {}", m.id, e.msg));
-            continue;
-        }
-        // Test-only fault (MSG-2): a crash after the adapter send, before the delivery commit.
-        // The restart sends the same text again; the adapter drops a text it already holds.
-        if std::env::var_os("ROLEKIT_FAULT_BEFORE_DELIVERY_COMMIT").is_some() {
-            eprintln!("rolekit: injected fault before the delivery commit");
-            std::process::exit(70);
-        }
-        l.conn
-            .execute_batch("BEGIN IMMEDIATE")
-            .and_then(|_| {
-                l.conn.execute(
-                    "INSERT OR IGNORE INTO message_records (message_id, record, role_key, generation, scope, at) VALUES (?1,'delivery',?2,?3,?4,?5)",
+        // MSG-2: claim the row under the write lock, send, then commit. A second `deliver` waits for
+        // the lock and finds the row delivered; a crash before the commit rolls back and the
+        // restart sends the same delivery id.
+        l.conn.execute_batch("BEGIN IMMEDIATE").map_err(db)?;
+        let step = (|| -> Res<bool> {
+            let again = get_status(l, m.id)?;
+            let fresh = match again.as_str() {
+                "queued" => true,
+                "delivered" => delivered_to_generation(l, m.id)? != Some(lease.generation),
+                _ => false,
+            };
+            if !fresh {
+                return Ok(false);
+            }
+            if let Err(e) = l.runner.send(session, &text(&m, lease.generation)) {
+                out.refused
+                    .push(format!("row {}: adapter send failed: {}", m.id, e.msg));
+                return Ok(false);
+            }
+            // Test-only fault (MSG-2): a crash after the adapter send, before the delivery commit.
+            if std::env::var_os("ROLEKIT_FAULT_BEFORE_DELIVERY_COMMIT").is_some() {
+                eprintln!("rolekit: injected fault before the delivery commit");
+                std::process::exit(70);
+            }
+            l.conn
+                .execute(
+                    "INSERT INTO message_records (message_id, record, role_key, generation, scope, at) VALUES (?1,'delivery',?2,?3,?4,?5)
+                     ON CONFLICT(message_id, record) DO UPDATE SET role_key = excluded.role_key, generation = excluded.generation, at = excluded.at",
                     params![m.id, to, lease.generation, lease.scope, l.now_text()],
-                )?;
-                l.conn.execute("UPDATE messages SET status = 'delivered' WHERE id = ?1 AND status = 'queued'", [m.id])?;
-                l.conn.execute_batch("COMMIT")
-            })
-            .map_err(db)?;
-        out.delivered.push(m.id);
+                )
+                .map_err(db)?;
+            l.conn
+                .execute("UPDATE messages SET status = 'delivered' WHERE id = ?1 AND status IN ('queued','delivered')", [m.id])
+                .map_err(db)?;
+            l.events
+                .record("delivered", &m.scope, &format!("row {} to {to}", m.id));
+            Ok(true)
+        })();
+        match step {
+            Ok(true) => {
+                l.conn.execute_batch("COMMIT").map_err(db)?;
+                out.delivered.push(m.id);
+            }
+            Ok(false) => {
+                l.conn.execute_batch("ROLLBACK").map_err(db)?;
+            }
+            Err(e) => {
+                let _ = l.conn.execute_batch("ROLLBACK");
+                return Err(e);
+            }
+        }
     }
     Ok(out)
+}
+
+fn get_status(l: &Ledger, id: i64) -> Res<String> {
+    l.conn
+        .query_row("SELECT status FROM messages WHERE id = ?1", [id], |r| r.get(0))
+        .map_err(db)
 }

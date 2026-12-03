@@ -20,7 +20,7 @@ pub const USAGE: &str =
   ask --options <JSON> [--due 10m] [--raise] [--topic T]  PROCEED, or WAIT ASK-<id>
   answer --id <ID> --payload <P>                          to the sender of row <ID>
   escalate --payload <P>                                  to the parent of reply_to_role
-  delegate --role <ROLE_KEY> --payload <P>                to a child role
+  delegate --role <ROLE_KEY> --payload <P> [--re <ROW>]   to a child role (--re: the order it answers)
   pending | ack --id <ID>                                 rows for the caller role, receipts
   send --to-role <ROLE_KEY> --payload <P> [--scope S] [--origin F]   operator only
   deliver | status | drill lost-reply";
@@ -99,6 +99,41 @@ fn parse(cmd: &str, rest: &[String], allowed: &[&str], bools: &[&str]) -> Res<Pa
     Ok(p)
 }
 
+/// F-36: a payload is copied to `<home>/payloads/<hash>-<name>` and the row stores that absolute
+/// path: a holder in another directory reads it, and the sender cannot change it after the send.
+/// A path that is no file stays as given: the verb refuses it.
+fn store_payloads(home: &Path, p: &mut Parsed) -> Res<()> {
+    use sha2::{Digest, Sha256};
+    let Some(path) = p.flags.get("--payload").cloned() else {
+        return Ok(());
+    };
+    if !Path::new(&path).is_file() {
+        return Ok(());
+    }
+    let io = |what: &str, e: std::io::Error| Fail {
+        code: ERR,
+        msg: format!("{what}: {e}"),
+    };
+    let bytes = std::fs::read(&path).map_err(|e| io(&path, e))?;
+    let hash: String = Sha256::digest(&bytes).iter().take(8).map(|b| format!("{b:02x}")).collect();
+    let name: String = Path::new(&path)
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default()
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || c == '.' || c == '-' { c } else { '_' })
+        .collect();
+    let dir = home.join("payloads");
+    std::fs::create_dir_all(&dir).map_err(|e| io("payloads", e))?;
+    let dest = dir.join(format!("{hash}-{name}"));
+    if !dest.exists() {
+        std::fs::write(&dest, &bytes).map_err(|e| io("payloads", e))?;
+    }
+    let dest = dest.canonicalize().map_err(|e| io("payloads", e))?;
+    p.flags.insert("--payload".into(), dest.to_string_lossy().into_owned());
+    Ok(())
+}
+
 fn need<'a>(p: &'a Parsed, flag: &str) -> Res<&'a str> {
     p.flags.get(flag).map(String::as_str).ok_or(Fail {
         code: crate::error::USAGE,
@@ -136,7 +171,7 @@ fn run(cmd: &str, rest: &[String], home: &Path, runner: &dyn Runner) -> Res<i32>
         )?,
         "answer" => parse(cmd, rest, &["--id", "--payload", KEY], &[])?,
         "escalate" => parse(cmd, rest, &["--payload", KEY], &[])?,
-        "delegate" => parse(cmd, rest, &["--role", "--payload", KEY], &[])?,
+        "delegate" => parse(cmd, rest, &["--role", "--payload", "--re", KEY], &[])?,
         "ack" => parse(cmd, rest, &["--id"], &[])?,
         "send" => parse(
             cmd,
@@ -153,6 +188,8 @@ fn run(cmd: &str, rest: &[String], home: &Path, runner: &dyn Runner) -> Res<i32>
     if cmd == "send" {
         addr::parse(need(&p, "--to-role")?)?;
     }
+    let mut p = p;
+    store_payloads(home, &mut p)?;
     let conn = open(home)?;
     let roster = FileRoster::load(home)?;
     let events = crate::wiring::DbEvents { conn: &conn };
@@ -219,9 +256,23 @@ fn run(cmd: &str, rest: &[String], home: &Path, runner: &dyn Runner) -> Res<i32>
         ),
         "delegate" => {
             let role = need(&p, "--role")?;
-            let row = verbs::delegate(&l, &who, role, need(&p, "--payload")?, key)?;
+            let re = p
+                .flags
+                .get("--re")
+                .map(|v| {
+                    v.trim_start_matches("ASK-")
+                        .parse::<i64>()
+                        .or_else(|_| fail(crate::error::USAGE, "--re is not a row id"))
+                })
+                .transpose()?;
+            let row = verbs::delegate_re(&l, &who, role, need(&p, "--payload")?, key, re)?;
             crate::origin::brief_with_origin(&conn, home, &row)?;
-            crate::wiring::spawn_child(&conn, runner, who.lease("delegate")?, role)?;
+            if let Err(e) = crate::wiring::spawn_child(&conn, runner, who.lease("delegate")?, role)
+            {
+                // The row was enqueued first; a session that did not start leaves no row behind.
+                let _ = conn.execute("DELETE FROM messages WHERE id = ?1 AND status = 'queued'", [row.id]);
+                return Err(e);
+            }
             println!("row {}", row.id)
         }
         "pending" => {

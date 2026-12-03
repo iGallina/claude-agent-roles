@@ -86,13 +86,32 @@ impl Ledger<'_> {
     }
 }
 
+/// R8: the one parent rule. The parent of a role key is the `reply_to_role` of its active lease;
+/// with no lease, the roster parent (parent type + the key's own suffix). `None` at the top.
+pub fn parent_of(l: &Ledger, key: &str) -> Res<Option<String>> {
+    if let Some(r) = crate::leases::active(l.conn, key)?.and_then(|x| x.reply_to_role) {
+        return Ok(Some(r));
+    }
+    Ok(l.roster.parent(key))
+}
+
+/// F-22: a key that a session supplies lives in its own namespace, never beside the keys that code
+/// computes (`route:ASK-7`, `stopped-no-report:...`), and never across roles.
+pub fn session_key(role: &str, key: Option<&str>) -> Option<String> {
+    key.map(|k| format!("session:{role}:{k}"))
+}
+
 /// `10m`, `2h`, `30s`, `1d` to seconds.
 pub fn parse_duration(s: &str) -> Res<i64> {
     let bad = || Fail {
         code: crate::error::USAGE,
         msg: format!("bad duration {s:?} (use 30s, 10m, 2h, 1d)"),
     };
-    let (n, unit) = s.split_at(s.len().saturating_sub(1));
+    // The unit is the last character, not the last byte: `10é` is a refusal, not a panic.
+    let Some(last) = s.chars().last() else {
+        return Err(bad());
+    };
+    let (n, unit) = s.split_at(s.len() - last.len_utf8());
     let n: i64 = n.parse().map_err(|_| bad())?;
     let mult = match unit {
         "s" => 1,
