@@ -18,6 +18,8 @@ const USAGE_TEXT: &str = "usage: rolekit <command>
   whoami                               the caller's key (from ROLEKIT_SESSION)
   sweep                                drop archived or gone ephemeral entries
 key: <role> | <role>+<area> | <role>/<task name> (ephemeral roles)
+  desk <view|audit-sample> --scope S   owner desk view or weekly audit sample
+  drill desk-flood --steps 6-8          offline executor-lane drill
 env: ROLEKIT_HOME (required), ROLEKIT_NOW (RFC 3339 clock), ROLEKIT_RUNNER (fake)";
 
 pub fn main(args: Vec<String>) -> i32 {
@@ -48,6 +50,9 @@ fn run(args: &[String]) -> Res<i32> {
         _ => {}
     }
     let home = guard::check()?;
+    if let Some(result) = crate::desk_executor::dispatch(cmd, rest, &home) {
+        return result.map(|()| OK);
+    }
     // The whole command line is checked before the roster or the store is read.
     let a = parse_cmd(cmd, rest)?;
     let roster = Roster::load(&home)?;

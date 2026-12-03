@@ -7,3 +7,6 @@ pub mod key;
 pub mod runner;
 pub mod state;
 pub mod store;
+
+#[path = "desk/executor.rs"]
+pub mod desk_executor;
