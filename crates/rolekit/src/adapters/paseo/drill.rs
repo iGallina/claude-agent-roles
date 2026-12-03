@@ -1,0 +1,73 @@
+//! `rolekit drill adapter --fixture paseo`, steps 1 to 3 (Phase 5, drill 2). Step 4 (the outward
+//! probe) belongs to the outward module.
+use super::{PaseoAdapter, Reaction, Replay};
+use crate::adapters::{Adapter, FakeAdapter, cli, conformance};
+use crate::error::{ERR, Res, fail};
+use std::path::Path;
+
+/// Run steps 1 to 3 on a sandbox `home`. Prints one line for each check. Exit 0 when all pass.
+pub fn run(home: &Path) -> Res<()> {
+    // Step 1: replay with no daemon.
+    let r = Replay::recorded();
+    let leases = r.leases();
+    let a = PaseoAdapter::new(r, leases.clone())?;
+    let (rs, _) = a.observe_reacting(0)?;
+    let count = |f: fn(&Reaction) -> bool| rs.iter().filter(|(_, x)| f(x)).count();
+    let checks = [
+        (
+            "turn failure gives a rotation",
+            count(|x| matches!(x, Reaction::Rotate { .. })) == 1,
+        ),
+        (
+            "manual archive gives a vacant lease and one alarm",
+            count(|x| matches!(x, Reaction::Vacant { alarm: true, .. })) == 1,
+        ),
+        (
+            "old permission prompt gives one BLOCKED row",
+            count(|x| matches!(x, Reaction::Blocked { .. })) == 1,
+        ),
+        (
+            "unsupported model gives a spawn refusal",
+            count(|x| matches!(x, Reaction::SpawnRefused { .. })) == 1,
+        ),
+    ];
+    let mut bad = 0;
+    for (what, ok) in checks {
+        println!("step 1: {} {what}", if ok { "ok  " } else { "FAIL" });
+        bad += usize::from(!ok);
+    }
+    let mut sends_to_retired = 0;
+    for (id, l) in &leases {
+        if l.state == super::LeaseState::Retired {
+            let _ = a.send(id, "wake up");
+            sends_to_retired += a.daemon().sends_to(id);
+        }
+    }
+    let ok = sends_to_retired == 0;
+    println!(
+        "step 1: {} zero send calls to a retired session ({sends_to_retired})",
+        if ok { "ok  " } else { "FAIL" }
+    );
+    bad += usize::from(!ok);
+
+    // Step 2: the conformance suite on fake and on cli.
+    let cli_dir = home.join("drill-cli");
+    let cli = cli::CliAdapter::new(&cli_dir, vec!["sleep".into(), "30".into()])?;
+    for (name, adapter) in [
+        ("fake", &FakeAdapter::new() as &dyn Adapter),
+        ("cli", &cli as &dyn Adapter),
+    ] {
+        match conformance(adapter) {
+            Ok(()) => println!("step 2: ok   conformance on {name}"),
+            Err(e) => {
+                println!("step 2: FAIL conformance on {name}: {e}");
+                bad += 1;
+            }
+        }
+    }
+    if bad > 0 {
+        return fail(ERR, format!("drill adapter: {bad} check(s) failed"));
+    }
+    println!("drill adapter: steps 1-2 passed; step 3 is `rolekit doctor` on this home");
+    Ok(())
+}
