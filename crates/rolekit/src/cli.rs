@@ -19,18 +19,43 @@ const USAGE_TEXT: &str = "usage: rolekit <command>
   whoami                               the caller's key (from ROLEKIT_SESSION)
   sweep                                drop archived or gone ephemeral entries
   report ask answer escalate delegate pending ack send deliver status drill   ledger verbs
-  drill replace-holder                 the lifecycle drill (in memory, fake adapter)
+  drill <name>                         blind-reader lost-reply replace-holder spawn-gates closed-pool
 key: <role> | <role>+<area> | <role>/<task name> (ephemeral roles)
 env: ROLEKIT_HOME (required), ROLEKIT_NOW (RFC 3339 clock), ROLEKIT_RUNNER (fake)";
 
-/// Drills of the monitor module; every other `drill <name>` goes to the next module that lists `drill`.
-const MON_DRILLS: &[&str] = &["blind-reader"];
-/// Drills of the lifecycle module.
-const LIFECYCLE_DRILLS: &[&str] = &["replace-holder"];
+/// Which module runs a drill.
+#[derive(Clone, Copy)]
+enum DrillOwner {
+    Monitor,
+    Ledger,
+    Lifecycle,
+    Spawn,
+}
 
-/// True unless `cmd` is `drill` and its name is not in `drills`.
-fn owns_drill(cmd: &str, rest: &[String], drills: &[&str]) -> bool {
-    cmd != "drill" || rest.first().is_some_and(|n| drills.contains(&n.as_str()))
+/// One table for every `rolekit drill <name>`.
+const DRILLS: &[(&str, DrillOwner)] = &[
+    ("blind-reader", DrillOwner::Monitor),
+    ("lost-reply", DrillOwner::Ledger),
+    ("replace-holder", DrillOwner::Lifecycle),
+    ("spawn-gates", DrillOwner::Spawn),
+    ("closed-pool", DrillOwner::Spawn),
+];
+
+fn drill(home: &std::path::Path, rest: &[String]) -> Res<i32> {
+    let name = rest.first().map(String::as_str).unwrap_or("");
+    let Some(&(_, owner)) = DRILLS.iter().find(|(n, _)| *n == name) else {
+        let names: Vec<&str> = DRILLS.iter().map(|(n, _)| *n).collect();
+        return fail(USAGE, format!("usage: rolekit drill <{}>", names.join("|")));
+    };
+    match owner {
+        DrillOwner::Monitor => mon_cli::run(home, "drill", rest),
+        DrillOwner::Ledger => {
+            let runner = runner::from_env(home)?;
+            crate::ledger::cli::dispatch("drill", rest, home, runner.as_ref()).expect("listed command")
+        }
+        DrillOwner::Lifecycle => crate::lifecycle::drill::run(rest).map(|()| OK),
+        DrillOwner::Spawn => crate::spawn::cli_cmd::dispatch("drill", rest, home),
+    }
 }
 
 fn usage() -> String {
@@ -69,15 +94,18 @@ fn run(args: &[String]) -> Res<i32> {
         _ => {}
     }
     let home = guard::check()?;
-    if mon_cli::COMMANDS.contains(&cmd.as_str()) && owns_drill(cmd, rest, MON_DRILLS) {
-        return mon_cli::run(&home, cmd, rest);
+    if cmd == "drill" {
+        return drill(&home, rest);
     }
-    if owns_drill(cmd, rest, LIFECYCLE_DRILLS) && cmd == "drill" {
-        return crate::lifecycle::drill::run(rest).map(|()| OK);
+    if mon_cli::COMMANDS.contains(&cmd.as_str()) {
+        return mon_cli::run(&home, cmd, rest);
     }
     if crate::ledger::cli::COMMANDS.contains(&cmd.as_str()) {
         let runner = runner::from_env(&home)?;
         return crate::ledger::cli::dispatch(cmd, rest, &home, runner.as_ref()).expect("listed command");
+    }
+    if crate::spawn::cli_cmd::handles(cmd) {
+        return crate::spawn::cli_cmd::dispatch(cmd, rest, &home);
     }
     // The whole command line is checked before the roster or the store is read.
     let a = parse_cmd(cmd, rest)?;
