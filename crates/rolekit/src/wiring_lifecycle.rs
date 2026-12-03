@@ -41,14 +41,19 @@ impl SqlLeases<'_> {
             let key: String = r.get(0)?;
             Ok(Lease {
                 kind: kind_of(self.roster, &key),
-                role_key: key,
+                role_key: key.clone(),
                 generation: r.get::<_, i64>(1)? as u64,
                 state: state_of(&r.get::<_, String>(2)?),
                 holder_session_id: r.get::<_, Option<String>>(3)?.unwrap_or_default(),
                 spawned_by_role: r.get(4)?,
                 reply_to_role: r.get(5)?,
                 scope: r.get(6)?,
-                done_when: r.get(7)?,
+                done_when: r.get::<_, Option<String>>(7)?.or_else(|| {
+                    self.roster
+                        .roles
+                        .get(crate::ledger::addr::role_type(&key))
+                        .and_then(|role| role.done_when.clone())
+                }),
             })
         });
         rows.map(|it| it.flatten().collect()).unwrap_or_default()
@@ -289,17 +294,33 @@ impl MessageStore for SqlMessages<'_> {
     }
 }
 
-/// No adapter `observe` call is wired yet: every live session reads as healthy, so `tick`
-/// rotates nothing on context or turn health. Vacancy (LIF-7) and archive (LIF-8) still apply.
-pub struct NoObservation;
+/// Turn health and context from the fake adapter's world file; any other session reads healthy.
+pub struct Observation<'a> {
+    pub home: &'a std::path::Path,
+    pub runner: &'a dyn crate::runner::Runner,
+}
 
-impl crate::lifecycle::observe::Observer for NoObservation {
-    fn observe(&self, _session: &str) -> Res<crate::lifecycle::observe::Obs> {
+impl crate::lifecycle::observe::Observer for Observation<'_> {
+    fn observe(&self, session: &str) -> Res<crate::lifecycle::observe::Obs> {
+        let live = self.runner.inspect(session)? == crate::runner::Agent::Live;
+        let context_used =
+            crate::runner::Fake::persisted(self.home).map_or(0, |f| f.context_used(session));
         Ok(crate::lifecycle::observe::Obs {
-            context_used: 0,
-            can_take_turn: true,
+            context_used,
+            can_take_turn: live,
         })
     }
+}
+
+/// Roster thresholds as policy: one context budget for each role type.
+pub fn policy(roster: &Roster) -> crate::lifecycle::observe::Policy {
+    let mut p = crate::lifecycle::observe::Policy::new(u64::MAX);
+    for (t, r) in &roster.roles {
+        if let Some(b) = r.context_budget {
+            p.per_role_type.insert(t.clone(), b);
+        }
+    }
+    p
 }
 
 /// No note and no role state file source is wired yet.
@@ -338,16 +359,65 @@ pub fn tick(
         leases: &leases,
         msgs: &msgs,
         runner,
-        obs: &NoObservation,
+        obs: &Observation { home, runner },
         notes: &NoInputs,
         state: &NoInputs,
         done: &crate::lifecycle::observe::ShellDoneWhen,
     };
-    let r = crate::lifecycle::tick::tick(&d, &crate::lifecycle::observe::Policy::new(u64::MAX))?;
+    let r = crate::lifecycle::tick::tick(&d, &policy(&roster))?;
     for e in &r.errors {
         eprintln!("rolekit: tick: {e}");
     }
     Ok(r.lines)
+}
+
+/// `rolekit rotate --role K` and `rolekit archive --role K`: operator only (LIF-1).
+pub fn run_verb(
+    cmd: &str,
+    rest: &[String],
+    home: &std::path::Path,
+    runner: &dyn crate::runner::Runner,
+) -> Res<i32> {
+    use crate::lifecycle::authority::{Caller, archive_cmd, rotate_cmd};
+    let [flag, key] = rest else {
+        return crate::error::fail(
+            crate::error::USAGE,
+            format!("usage: rolekit {cmd} --role <ROLE_KEY>"),
+        );
+    };
+    if flag != "--role" {
+        return crate::error::fail(
+            crate::error::USAGE,
+            format!("usage: rolekit {cmd} --role <ROLE_KEY>"),
+        );
+    }
+    let conn = crate::ledger::open(home)?;
+    let roster = Roster::load(home)?;
+    let now = crate::clock::now()?;
+    let leases = SqlLeases {
+        conn: &conn,
+        roster: &roster,
+        now: now.clone(),
+    };
+    let msgs = SqlMessages { conn: &conn, now };
+    let d = crate::lifecycle::rotate::Deps {
+        leases: &leases,
+        msgs: &msgs,
+        runner,
+        obs: &Observation { home, runner },
+        notes: &NoInputs,
+        state: &NoInputs,
+        done: &crate::lifecycle::observe::ShellDoneWhen,
+    };
+    let caller = Caller::from_env();
+    if cmd == "rotate" {
+        let l = rotate_cmd(&d, &caller, key)?;
+        println!("ROTATED {} generation {}", l.role_key, l.generation);
+    } else {
+        archive_cmd(&d, &caller, key, &mut |l| println!("{l}"))?;
+        println!("ARCHIVED {key}");
+    }
+    Ok(0)
 }
 
 #[cfg(test)]

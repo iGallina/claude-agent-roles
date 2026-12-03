@@ -12,7 +12,6 @@ fn lif_1_lse_3_replace_holder_drill() {
 }
 
 #[test]
-#[ignore = "pending: lifecycle"]
 fn lif_1_session_cannot_rotate_or_archive() {
     let s = super::Sandbox::new();
     let holder = s.bind("pm+review", "am");
@@ -48,7 +47,6 @@ fn lif_2_cold_rotation_delivers_pending_report() {
 }
 
 #[test]
-#[ignore = "pending: lifecycle"]
 fn lif_4_concurrent_rotations_leave_one_active_lease() {
     let s = super::Sandbox::new();
     let old = s.bind("pm+review", "am");
@@ -115,7 +113,6 @@ fn lif_7_missing_holder_raises_one_alarm_over_two_ticks() {
 }
 
 #[test]
-#[ignore = "pending: lifecycle"]
 fn lif_3_healthy_holder_can_rotate_without_a_note() {
     use std::time::{Duration, Instant};
     let sandbox = super::Sandbox::new();
@@ -144,7 +141,6 @@ fn lif_3_healthy_holder_can_rotate_without_a_note() {
 }
 
 #[test]
-#[ignore = "pending: lifecycle"]
 fn lif_8_context_budget_and_ephemeral_done_when() {
     let sandbox = super::Sandbox::new();
     let role = sandbox.bind("pm+review", "am");
