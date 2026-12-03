@@ -17,6 +17,7 @@ const USAGE_TEXT: &str = "usage: rolekit <command>
   list [--all] [--json]                entries with live status
   whoami                               the caller's key (from ROLEKIT_SESSION)
   sweep                                drop archived or gone ephemeral entries
+  report ask answer escalate delegate pending ack send deliver status drill   ledger verbs
 key: <role> | <role>+<area> | <role>/<task name> (ephemeral roles)
 env: ROLEKIT_HOME (required), ROLEKIT_NOW (RFC 3339 clock), ROLEKIT_RUNNER (fake)";
 
@@ -48,6 +49,10 @@ fn run(args: &[String]) -> Res<i32> {
         _ => {}
     }
     let home = guard::check()?;
+    if crate::ledger::cli::COMMANDS.contains(&cmd.as_str()) {
+        let runner = runner::from_env(&home)?;
+        return crate::ledger::cli::dispatch(cmd, rest, &home, runner.as_ref()).expect("listed command");
+    }
     // The whole command line is checked before the roster or the store is read.
     let a = parse_cmd(cmd, rest)?;
     let roster = Roster::load(&home)?;
