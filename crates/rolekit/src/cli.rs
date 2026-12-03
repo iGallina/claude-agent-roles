@@ -63,6 +63,9 @@ fn tick(home: &std::path::Path, rest: &[String]) -> Res<i32> {
     for line in crate::wiring_lifecycle::tick(home, runner.as_ref(), &at)? {
         println!("{line}");
     }
+    for line in crate::desk::cli::tick(home, now)? {
+        println!("{line}");
+    }
     Ok(code)
 }
 
@@ -77,8 +80,17 @@ fn status(home: &std::path::Path, rest: &[String]) -> Res<i32> {
         two_way_reached_owner: l.two_way_reached_owner.max(0) as u64,
         ..Default::default()
     };
-    let d = crate::doctor::DeskStat::default();
+    let (dc, d, ceiling) = crate::desk::cli::status_parts(home, clock::now_secs()?)?;
+    let c = crate::doctor::Counters {
+        reached_owner_7d: dc.reached_owner_7d as u64,
+        closed_by_owner_7d: dc.closed_by_owner_7d as u64,
+        defects: dc.defects as u64,
+        misses: dc.misses as u64,
+        two_way_reached_owner: c.two_way_reached_owner.max(dc.two_way_reached_owner as u64),
+        ..c
+    };
     print!("{}", crate::doctor::render_status(&c, &d));
+    println!("inflow_ceiling {ceiling}");
     Ok(OK)
 }
 
@@ -174,6 +186,9 @@ fn run(args: &[String]) -> Res<i32> {
     // The desk store check of `doctor` runs first: it returns only on a blocker.
     if let Some(result) = crate::desk_executor::dispatch(cmd, rest, &home) {
         return result.map(|()| OK);
+    }
+    if let Some(r) = crate::desk::cli::dispatch(cmd, rest, &home) {
+        return r;
     }
     if let Some(r) = crate::doctor::dispatch(cmd, rest, &home) {
         return r;
