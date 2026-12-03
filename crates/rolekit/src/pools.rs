@@ -155,13 +155,27 @@ pub fn upsert_pool(conn: &Connection, pool: &Pool) -> Res<()> {
         ],
     )
     .or_else(|e| fail(ERR, format!("upsert_pool failed: {e}")))?;
+    append_event(
+        conn,
+        &pool.scope,
+        "pool-upsert",
+        "operator",
+        &format!("pool {} wip_limit {}", pool.name, pool.wip_limit),
+        &pool.updated_at,
+    )?;
     Ok(())
 }
 
+/// `active_wip` as read: the stored count (work the operator declared with `pool upsert`) plus the keys
+/// of the pool that still hold an active or rotating lease. `leases` is the source of truth, so an
+/// archive or a retire frees the slot with no caller (SPN-6).
+const WIP_EXPR: &str = "active_wip + (SELECT count(*) FROM pool_leases pl WHERE pl.pool = pools.name \
+     AND EXISTS (SELECT 1 FROM leases l WHERE l.role_key = pl.role_key AND l.state IN ('active','rotating')))";
+
 pub fn get_pool(conn: &Connection, name: &str) -> Res<Option<Pool>> {
     conn.query_row(
-        "SELECT name, provider, account, scope, allowed_scopes, closed_until, wip_limit, active_wip, updated_at
-         FROM pools WHERE name = ?1",
+        &format!("SELECT name, provider, account, scope, allowed_scopes, closed_until, wip_limit, {WIP_EXPR}, updated_at
+         FROM pools WHERE name = ?1"),
         params![name],
         row_to_pool,
     )
@@ -171,10 +185,10 @@ pub fn get_pool(conn: &Connection, name: &str) -> Res<Option<Pool>> {
 
 pub fn list_pools(conn: &Connection) -> Res<Vec<Pool>> {
     let mut stmt = conn
-        .prepare(
-            "SELECT name, provider, account, scope, allowed_scopes, closed_until, wip_limit, active_wip, updated_at
-             FROM pools ORDER BY name ASC",
-        )
+        .prepare(&format!(
+            "SELECT name, provider, account, scope, allowed_scopes, closed_until, wip_limit, {WIP_EXPR}, updated_at
+             FROM pools ORDER BY name ASC"
+        ))
         .or_else(|e| fail(ERR, format!("list_pools prepare failed: {e}")))?;
     let rows = stmt
         .query_map([], row_to_pool)
@@ -202,6 +216,13 @@ pub fn close_pool(conn: &Connection, name: &str, closed_until: &str, now: &str) 
     if changed == 0 {
         return fail(ERR, format!("pool {name:?} not found"));
     }
+    pool_event(
+        conn,
+        name,
+        "pool-closed",
+        &format!("until {closed_until}"),
+        now,
+    )?;
     Ok(())
 }
 
@@ -215,7 +236,38 @@ pub fn reopen_pool(conn: &Connection, name: &str, now: &str) -> Res<()> {
     if changed == 0 {
         return fail(ERR, format!("pool {name:?} not found"));
     }
+    pool_event(conn, name, "pool-reopened", "reopened", now)?;
     Ok(())
+}
+
+/// Records that `role_key` runs on `pool` (replaces an earlier pool of the same key).
+pub fn bind_pool(conn: &Connection, role_key: &str, pool: &str) -> Res<()> {
+    conn.execute(
+        "INSERT INTO pool_leases(role_key, pool) VALUES(?1, ?2)
+         ON CONFLICT(role_key) DO UPDATE SET pool = excluded.pool",
+        params![role_key, pool],
+    )
+    .or_else(|e| fail(ERR, format!("bind_pool failed: {e}")))?;
+    Ok(())
+}
+
+/// STO-3: a pool transition writes one `events` row in the scope of the pool.
+fn pool_event(conn: &Connection, name: &str, kind: &str, detail: &str, now: &str) -> Res<()> {
+    let scope: String = conn
+        .query_row(
+            "SELECT scope FROM pools WHERE name = ?1",
+            params![name],
+            |r| r.get(0),
+        )
+        .or_else(|e| fail(ERR, format!("pool scope query failed: {e}")))?;
+    append_event(
+        conn,
+        &scope,
+        kind,
+        "operator",
+        &format!("{name}: {detail}"),
+        now,
+    )
 }
 
 pub fn increment_wip(conn: &Connection, name: &str, now: &str) -> Res<()> {

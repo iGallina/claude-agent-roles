@@ -14,3 +14,10 @@ CREATE TABLE IF NOT EXISTS pools (
 );
 
 -- leases and messages: the ledger fragment; events: the monitor fragment (one schema, db.rs).
+
+-- The pool each role key was spawned on. Work in progress of a pool is the number of its keys that
+-- still hold an active or rotating lease, so an archive or a retire frees the slot with no caller (SPN-6).
+CREATE TABLE IF NOT EXISTS pool_leases (
+    role_key TEXT PRIMARY KEY,
+    pool     TEXT NOT NULL REFERENCES pools(name)
+);

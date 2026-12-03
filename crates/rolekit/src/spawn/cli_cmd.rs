@@ -54,11 +54,21 @@ fn cmd_spawn(rest: &[String], home: &Path) -> Res<i32> {
     let mut brief_path: Option<PathBuf> = None;
     let mut origin_path: Option<PathBuf> = None;
     let mut roster_path: Option<PathBuf> = None;
+    let mut re: Option<i64> = None;
 
     let mut it = rest.iter();
     while let Some(arg) = it.next() {
         match arg.as_str() {
             "--role" => role = Some(next_val("--role", &mut it)?.to_string()),
+            "--re" => {
+                let v = next_val("--re", &mut it)?;
+                re = Some(v.parse().or_else(|_| {
+                    fail(
+                        USAGE,
+                        format!("rolekit spawn: --re needs a row id, got {v:?}"),
+                    )
+                })?);
+            }
             "--scope" => scope = Some(next_val("--scope", &mut it)?.to_string()),
             "--pool" => pool = Some(next_val("--pool", &mut it)?.to_string()),
             "--brief" => brief_path = Some(PathBuf::from(next_val("--brief", &mut it)?)),
@@ -108,6 +118,7 @@ fn cmd_spawn(rest: &[String], home: &Path) -> Res<i32> {
         pool,
         brief_text,
         operator_origin,
+        re,
         now_secs,
         briefs_dir: home.join("briefs"),
     };
