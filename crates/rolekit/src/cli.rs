@@ -18,8 +18,17 @@ const USAGE_TEXT: &str = "usage: rolekit <command>
   list [--all] [--json]                entries with live status
   whoami                               the caller's key (from ROLEKIT_SESSION)
   sweep                                drop archived or gone ephemeral entries
+  report ask answer escalate delegate pending ack send deliver status drill   ledger verbs
 key: <role> | <role>+<area> | <role>/<task name> (ephemeral roles)
 env: ROLEKIT_HOME (required), ROLEKIT_NOW (RFC 3339 clock), ROLEKIT_RUNNER (fake)";
+
+/// Drills of the monitor module; every other `drill <name>` goes to the next module that lists `drill`.
+const MON_DRILLS: &[&str] = &["blind-reader"];
+
+/// True unless `cmd` is `drill` and its name is not in `drills`.
+fn owns_drill(cmd: &str, rest: &[String], drills: &[&str]) -> bool {
+    cmd != "drill" || rest.first().is_some_and(|n| drills.contains(&n.as_str()))
+}
 
 fn usage() -> String {
     USAGE_TEXT.replacen("\nkey:", &format!("\n{}\nkey:", mon_cli::USAGE_TEXT), 1)
@@ -57,8 +66,12 @@ fn run(args: &[String]) -> Res<i32> {
         _ => {}
     }
     let home = guard::check()?;
-    if mon_cli::COMMANDS.contains(&cmd.as_str()) {
+    if mon_cli::COMMANDS.contains(&cmd.as_str()) && owns_drill(cmd, rest, MON_DRILLS) {
         return mon_cli::run(&home, cmd, rest);
+    }
+    if crate::ledger::cli::COMMANDS.contains(&cmd.as_str()) {
+        let runner = runner::from_env(&home)?;
+        return crate::ledger::cli::dispatch(cmd, rest, &home, runner.as_ref()).expect("listed command");
     }
     // The whole command line is checked before the roster or the store is read.
     let a = parse_cmd(cmd, rest)?;
