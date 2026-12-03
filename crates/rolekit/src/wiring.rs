@@ -1,6 +1,6 @@
 //! Glue between the lane modules: code that joins two lanes lives here, not in a lane module.
 use crate::clock;
-use crate::error::Res;
+use crate::error::{NONE, Res, fail};
 use crate::leases;
 use std::path::Path;
 
@@ -98,4 +98,58 @@ pub fn lease_key_of(home: &Path, session_id: &str) -> Res<Option<String>> {
     Ok(leases::by_session(&conn, session_id)?
         .filter(|l| l.state == "active")
         .map(|l| l.role_key))
+}
+
+/// Operator `set`: refuse a key whose `active` lease holder is a live session other than `id`
+/// (LSE-1). Runs before the key store is written, so a refusal leaves no partial state. It finds
+/// holders that the seed label check misses: a delegated child carries `role=<role key>`.
+pub fn refuse_live_lease(
+    home: &Path,
+    runner: &dyn crate::runner::Runner,
+    role_key: &str,
+    id: &str,
+) -> Res<()> {
+    if crate::ledger::addr::parse(role_key).is_err() || !home.join(crate::db::DB_FILE).exists() {
+        return Ok(());
+    }
+    let conn = crate::ledger::open(home)?;
+    let Some(holder) = leases::active(&conn, role_key)?.and_then(|l| l.holder_session_id) else {
+        return Ok(());
+    };
+    if holder != id && runner.inspect(&holder)? == crate::runner::Agent::Live {
+        return fail(
+            NONE,
+            format!(
+                "LSE-1: {role_key} has a live lease holder: {holder}. rolekit retire {role_key} first"
+            ),
+        );
+    }
+    Ok(())
+}
+
+/// Spawn admission for `delegate` from the roster `may_spawn` edges (SPN-1). Pool gates stay with
+/// `rolekit spawn`.
+pub struct RosterAdmission(pub crate::state::Roster);
+
+impl crate::ledger::traits::Admission for RosterAdmission {
+    fn admit(&self, parent_role: &str, child_role: &str) -> Res<()> {
+        let (p, c) = (
+            crate::ledger::addr::role_type(parent_role),
+            crate::ledger::addr::role_type(child_role),
+        );
+        if self
+            .0
+            .roles
+            .get(p)
+            .is_some_and(|r| r.may_spawn.iter().any(|t| t == c))
+        {
+            return Ok(());
+        }
+        Err(crate::ledger::refuse(
+            "SPN-1",
+            format!(
+                "{parent_role} has no may_spawn edge to {c}; valid: rolekit escalate --payload <PATH>"
+            ),
+        ))
+    }
 }

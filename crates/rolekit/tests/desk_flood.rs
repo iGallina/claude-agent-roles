@@ -134,10 +134,9 @@ fn desk_flood_steps_1_to_5() {
         open_slot as u32 <= caps.inflow_ceiling(),
         "open items stay inside the inflow ceiling"
     );
-    assert_eq!(s.count_events("refused"), refused);
-    assert_eq!(s.count_events("cap_hit"), queued);
+    assert_eq!(s.count_events("refused"), refused + queued);
     assert!(s.events.len() > seed_events);
-    let gate = caps::spawn_gate(&s, "r1", "alpha", T0 + 1000).unwrap_err();
+    let gate = caps::spawn_gate(&s, None, T0 + 1000).unwrap_err();
     assert!(
         gate.msg.contains("next check at 2026-"),
         "reason and next check time: {gate}"

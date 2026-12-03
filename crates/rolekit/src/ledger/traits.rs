@@ -12,23 +12,57 @@ pub trait RosterView {
     fn parent(&self, role_key: &str) -> Option<String>;
 }
 
-/// One option of an ask: `{label, effect, undo}`.
+/// One option of an ask: `{label, effect, undo}`. `effect` is an effector id, or null for a
+/// question with no effector (read as the empty string). `undo` is a required key (DOOR-1).
 #[derive(Debug, Clone, Deserialize)]
 pub struct AskOption {
     pub label: String,
+    #[serde(deserialize_with = "null_as_empty")]
     pub effect: String,
-    #[serde(default)]
+    #[serde(deserialize_with = "present_option")]
     pub undo: Option<String>,
+    /// A door that the asker claims. Code only honours a raise (DOOR-7).
+    #[serde(default)]
+    pub door: Option<String>,
+}
+
+fn null_as_empty<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    Ok(Option::<String>::deserialize(d)?.unwrap_or_default())
+}
+
+/// Like `Option<T>`, but the key must be present: serde fills a missing `Option` field with `None`
+/// unless a `deserialize_with` function is set.
+fn present_option<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    Option::<String>::deserialize(d)
 }
 
 /// The parsed options file of `ask --options`.
 #[derive(Debug, Clone, Deserialize)]
 pub struct AskSpec {
     pub options: Vec<AskOption>,
-    #[serde(default)]
     pub recommended: usize,
     #[serde(default)]
     pub raise: bool,
+}
+
+impl AskSpec {
+    /// Parses an options file. A missing `label`, `effect` or `undo`, a missing `recommended`, or an
+    /// index outside the options is a refusal (DOOR-1, exit `2`).
+    pub fn parse(text: &str) -> Res<AskSpec> {
+        let spec: AskSpec = serde_json::from_str(text).map_err(|e| {
+            refuse(
+                "DOOR-1",
+                format!("an option needs label, effect and undo, and one recommended index: {e}"),
+            )
+        })?;
+        if spec.options.is_empty() || spec.recommended >= spec.options.len() {
+            return Err(refuse(
+                "DOOR-1",
+                "recommended must index one of the options (and there must be one)",
+            ));
+        }
+        Ok(spec)
+    }
 }
 
 /// What the door classifier decided.
@@ -95,55 +129,12 @@ impl RosterView for TestRoster {
     }
 }
 
-/// Two-way effects of SPEC Section 4: everything else is one-way. A `deploy` option marked `two-way`
-/// is not expressible here; `raise` forces one-way.
+/// The door classifier with every sandbox present: the real door table, for tests and drills.
 pub struct TestDoor;
-
-const ONE_WAY: [&str; 10] = [
-    "outward-send",
-    "protected-merge",
-    "deploy",
-    "destructive-delete",
-    "spend",
-    "credentials",
-    "client-write",
-    "scope-cross",
-    "strategy-change",
-    "owner-fact",
-];
-
-const TWO_WAY: [&str; 12] = [
-    "read",
-    "spawn-researcher",
-    "spawn-worker",
-    "worktree-write",
-    "push-unprotected",
-    "draft-pr",
-    "sandbox-test",
-    "internal-choice",
-    "job-pause",
-    "archive-ephemeral",
-    "docs-write",
-    "report",
-];
 
 impl DoorCheck for TestDoor {
     fn classify(&self, spec: &AskSpec) -> Res<Verdict> {
-        let Some(rec) = spec.options.get(spec.recommended) else {
-            return Err(refuse("DOOR-2", "recommended index is outside the options"));
-        };
-        let two = !spec.raise && TWO_WAY.contains(&rec.effect.as_str());
-        let rule =
-            if TWO_WAY.contains(&rec.effect.as_str()) || ONE_WAY.contains(&rec.effect.as_str()) {
-                rec.effect.clone()
-            } else {
-                "unknown".to_string()
-            };
-        Ok(Verdict {
-            door: if two { "two-way" } else { "one-way" }.into(),
-            rule,
-            undo: rec.undo.clone(),
-        })
+        crate::door::RealDoor::all().classify(spec)
     }
 }
 

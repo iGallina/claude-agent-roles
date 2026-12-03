@@ -16,3 +16,7 @@ jobs:
         run: python3 scripts/leak_scan.py
       - name: python tests
         run: python3 -m unittest discover -s tests
+      - name: build check
+        run: cargo run --release -p rolekit -- build --check
+      - name: drills and second adopter
+        run: ROLEKIT_BIN="$PWD/target/release/rolekit" sh scripts/second_adopter.sh

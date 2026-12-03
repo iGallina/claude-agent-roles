@@ -18,6 +18,9 @@ pub const MIGRATIONS: &[(&str, &str)] = &[
     ("pools", crate::pools::SCHEMA_SQL),
     // Lifecycle (Phase 3): the `done_when` command of an ephemeral brief (LIF-8).
     ("lifecycle", "ALTER TABLE leases ADD COLUMN done_when TEXT;"),
+    ("desk-exec", include_str!("desk/exec.sql")),
+    ("desk-core", crate::desk::cli::MIGRATION),
+    ("door-origin", include_str!("door_origin.sql")),
 ];
 
 const MIGRATION_LOG: &str = "CREATE TABLE IF NOT EXISTS schema_migrations (area TEXT PRIMARY KEY, applied_at TEXT NOT NULL);";
@@ -40,6 +43,14 @@ pub fn migrate(conn: &Connection) -> Res<()> {
         }
     }
     Ok(())
+}
+
+/// The store file is private to the user (mode 0600, DSK-32). SQLite gives `-wal` and `-shm`
+/// the mode of the main file.
+pub fn private(path: &Path) -> Res<()> {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
+        .or_else(|e| fail(ERR, format!("{}: {e}", path.display())))
 }
 
 /// Keeps the `-wal` and `-shm` files after the last close (SQLITE_FCNTL_PERSIST_WAL), so a
@@ -79,6 +90,7 @@ pub fn init(home: &Path, sandbox: bool) -> Res<()> {
         .create(home)
         .or_else(|e| fail(ERR, format!("{}: {e}", home.display())))?;
     let conn = Connection::open(home.join(DB_FILE)).map_err(db_fail)?;
+    private(&home.join(DB_FILE))?;
     conn.pragma_update(None, "journal_mode", "WAL")
         .map_err(db_fail)?;
     migrate(&conn)?;

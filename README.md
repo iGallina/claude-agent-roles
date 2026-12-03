@@ -104,6 +104,22 @@ python3 scripts/build.py
 
 A test fails when a committed file differs from the generator output.
 
+## rolekit
+
+`rolekit` is the code-controlled CLI of the chain ([SPEC.md](SPEC.md), [docs/runbook.md](docs/runbook.md)). Build it with `cargo build --release -p rolekit`, or download a tagged binary. Then, with no account, no model and no network:
+
+```sh
+export ROLEKIT_HOME="$(mktemp -d)"
+rolekit init --sandbox                       # loads presets/solo.json as the roster
+rolekit init --sandbox --preset presets/six-roles.json
+rolekit drill blind-reader                   # also: lost-reply, door-replay, replace-holder,
+                                             # spawn-gates, closed-pool, desk-flood, bad-summarizer
+rolekit drill adapter --fixture paseo
+rolekit doctor                               # SHA, tag or working tree, capability of each verb
+rolekit build --check                        # prompts and PROTOCOL.md match roles/
+sh scripts/second_adopter.sh                 # every step above, one line each
+```
+
 ## Worked example
 
 Goal: a flaky checkout test fails one run in ten.

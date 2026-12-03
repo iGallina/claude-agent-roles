@@ -1,101 +1,87 @@
 [
   {
-    "kind": "read-only",
+    "kind": "read",
     "effector": "read",
     "door": "two-way",
-    "sandbox": "worktree",
+    "sandbox": "scope",
     "undo": "no-op: read-only inspection changes no state"
   },
   {
     "kind": "spawn-researcher",
-    "effector": "spawn-readonly",
+    "effector": "spawn-researcher",
     "door": "two-way",
     "sandbox": "soft-delete",
     "undo": "rolekit archive --session <session_id>"
   },
   {
-    "kind": "spawn-task-worker",
+    "kind": "spawn-worker",
     "effector": "spawn-worker",
     "door": "two-way",
     "sandbox": "worktree",
     "undo": "rolekit archive --session <session_id> && git worktree remove <worktree>"
   },
   {
-    "kind": "worktree-edit",
+    "kind": "worktree-write",
     "effector": "worktree-write",
     "door": "two-way",
     "sandbox": "worktree",
     "undo": "git -C <worktree> revert <commit> || git -C <worktree> checkout -- <path>"
   },
   {
-    "kind": "push-non-protected-branch",
-    "effector": "git-push-branch",
+    "kind": "push-unprotected",
+    "effector": "push-unprotected",
     "door": "two-way",
     "sandbox": "branch",
     "undo": "git push origin --delete <branch>"
   },
   {
-    "kind": "open-draft-pr",
-    "effector": "pr-draft",
+    "kind": "draft-pr",
+    "effector": "draft-pr",
     "door": "two-way",
     "sandbox": "draft",
     "undo": "gh pr close <pr_number>"
   },
   {
     "kind": "sandbox-test",
-    "effector": "test-run",
+    "effector": "sandbox-test",
     "door": "two-way",
     "sandbox": "staging",
     "undo": "discard temporary sandbox <sandbox_home>"
   },
   {
-    "kind": "staging-deploy",
-    "effector": "deploy-staging",
-    "door": "two-way",
-    "sandbox": "staging",
-    "undo": "redeploy previous staging revision <revision>"
-  },
-  {
-    "kind": "internal-design-choice",
+    "kind": "internal-choice",
     "effector": "internal-choice",
     "door": "two-way",
-    "sandbox": "branch",
-    "undo": "git revert <commit> on <branch>"
+    "sandbox": "scope",
+    "undo": "select the other internal design and redo the step"
   },
   {
-    "kind": "schedule-control",
-    "effector": "schedule-state",
+    "kind": "job-pause",
+    "effector": "job-pause",
     "door": "two-way",
     "sandbox": "paused-schedule",
-    "undo": "restore schedule <schedule_id> to <prior_state>"
+    "undo": "resume the paused job <job_id>"
   },
   {
-    "kind": "archive-ephemeral-session",
-    "effector": "session-archive",
+    "kind": "archive-ephemeral",
+    "effector": "archive-ephemeral",
     "door": "two-way",
     "sandbox": "soft-delete",
-    "undo": "restore archived session record <session_id>"
+    "undo": "rolekit unarchive --session <session_id>"
   },
   {
-    "kind": "soft-delete-artifact",
-    "effector": "soft-delete",
-    "door": "two-way",
-    "sandbox": "soft-delete",
-    "undo": "restore <path> from trash"
-  },
-  {
-    "kind": "repo-docs-update",
+    "kind": "docs-write",
     "effector": "docs-write",
     "door": "two-way",
     "sandbox": "worktree",
     "undo": "git -C <worktree> revert <commit>"
   },
   {
-    "kind": "report-to-parent",
-    "effector": "internal-report",
+    "kind": "report",
+    "effector": "report",
     "door": "two-way",
-    "sandbox": "draft",
-    "undo": "supersede with follow-up report referencing <message_id>"
+    "sandbox": "scope",
+    "undo": "rolekit report --status PARTIAL --payload <path>"
   },
   {
     "kind": "outward-send",
@@ -105,14 +91,14 @@
     "undo": ""
   },
   {
-    "kind": "merge-protected-branch",
-    "effector": "merge-protected",
+    "kind": "protected-merge",
+    "effector": "protected-merge",
     "door": "one-way",
     "sandbox": null,
     "undo": ""
   },
   {
-    "kind": "deploy-production",
+    "kind": "deploy",
     "effector": "deploy",
     "door": "one-way",
     "sandbox": null,
@@ -120,7 +106,7 @@
   },
   {
     "kind": "destructive-delete",
-    "effector": "delete",
+    "effector": "destructive-delete",
     "door": "one-way",
     "sandbox": null,
     "undo": ""
@@ -133,29 +119,43 @@
     "undo": ""
   },
   {
-    "kind": "credentials-and-config",
-    "effector": "credentials-config",
+    "kind": "credentials",
+    "effector": "credentials",
     "door": "one-way",
     "sandbox": null,
     "undo": ""
   },
   {
-    "kind": "client-system-write",
-    "effector": "client-system",
+    "kind": "client-write",
+    "effector": "client-write",
     "door": "one-way",
     "sandbox": null,
     "undo": ""
   },
   {
-    "kind": "strategy-registry",
-    "effector": "strategy-registry",
+    "kind": "scope-cross",
+    "effector": "scope-cross",
     "door": "one-way",
     "sandbox": null,
     "undo": ""
   },
   {
-    "kind": "owner-only-fact",
-    "effector": "owner-judgment",
+    "kind": "strategy-change",
+    "effector": "strategy-change",
+    "door": "one-way",
+    "sandbox": null,
+    "undo": ""
+  },
+  {
+    "kind": "owner-fact",
+    "effector": "owner-fact",
+    "door": "one-way",
+    "sandbox": null,
+    "undo": ""
+  },
+  {
+    "kind": "unknown",
+    "effector": "unknown",
     "door": "one-way",
     "sandbox": null,
     "undo": ""

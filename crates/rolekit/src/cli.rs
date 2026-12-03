@@ -18,9 +18,12 @@ const USAGE_TEXT: &str = "usage: rolekit <command>
   list [--all] [--json]                entries with live status
   whoami                               the caller's key (from ROLEKIT_SESSION)
   sweep                                drop archived or gone ephemeral entries
-  report ask answer escalate delegate pending ack send deliver status drill   ledger verbs
-  drill <name>                         blind-reader lost-reply replace-holder spawn-gates closed-pool adapter
-key: <role> | <role>+<area> | <role>/<task name> (ephemeral roles)
+  report ask answer escalate delegate pending ack send deliver status drill decided approval door   ledger verbs
+  drill <name>                         blind-reader lost-reply replace-holder spawn-gates closed-pool adapter desk-flood door-replay
+  build [--check] [--root DIR]         generate role prompts and the PROTOCOL.md roster block
+key: <role> | <role>+<area> (ephemeral roles: <role>+<task name>)
+  desk <view|audit-sample> --scope S   owner desk view or weekly audit sample
+  drill desk-flood --steps 6-8          offline executor-lane drill
 env: ROLEKIT_HOME (required), ROLEKIT_NOW (RFC 3339 clock), ROLEKIT_RUNNER (fake)";
 
 /// Which module runs a drill.
@@ -31,6 +34,8 @@ enum DrillOwner {
     Lifecycle,
     Spawn,
     Doctor,
+    DeskExec,
+    DoorOrigin,
 }
 
 /// One table for every `rolekit drill <name>`.
@@ -41,6 +46,8 @@ const DRILLS: &[(&str, DrillOwner)] = &[
     ("spawn-gates", DrillOwner::Spawn),
     ("closed-pool", DrillOwner::Spawn),
     ("adapter", DrillOwner::Doctor),
+    ("desk-flood", DrillOwner::DeskExec),
+    ("door-replay", DrillOwner::DoorOrigin),
 ];
 
 /// `rolekit tick [--now TIME]`: the monitor tick, then the ledger tick, at one clock.
@@ -58,6 +65,12 @@ fn tick(home: &std::path::Path, rest: &[String]) -> Res<i32> {
     for line in crate::wiring_lifecycle::tick(home, runner.as_ref(), &at)? {
         println!("{line}");
     }
+    for line in crate::spawn::cli_cmd::tick(home, &at)? {
+        println!("{line}");
+    }
+    for line in crate::desk::cli::tick(home, now)? {
+        println!("{line}");
+    }
     Ok(code)
 }
 
@@ -72,8 +85,21 @@ fn status(home: &std::path::Path, rest: &[String]) -> Res<i32> {
         two_way_reached_owner: l.two_way_reached_owner.max(0) as u64,
         ..Default::default()
     };
-    let d = crate::doctor::DeskStat::default();
+    let (dc, d, ceiling) = crate::desk::cli::status_parts(home, clock::now_secs()?)?;
+    let c = crate::doctor::Counters {
+        reached_owner_7d: dc.reached_owner_7d as u64,
+        closed_by_owner_7d: dc.closed_by_owner_7d as u64,
+        defects: dc.defects as u64,
+        misses: dc.misses as u64,
+        two_way_reached_owner: c.two_way_reached_owner.max(dc.two_way_reached_owner as u64),
+        ..c
+    };
     print!("{}", crate::doctor::render_status(&c, &d));
+    println!("inflow_ceiling {ceiling}");
+    println!(
+        "false_one_way {}",
+        crate::origin::false_one_way(&crate::ledger::open(home)?)?
+    );
     Ok(OK)
 }
 
@@ -92,8 +118,17 @@ fn drill(home: &std::path::Path, rest: &[String]) -> Res<i32> {
         }
         DrillOwner::Lifecycle => crate::lifecycle::drill::run(rest).map(|()| OK),
         DrillOwner::Spawn => crate::spawn::cli_cmd::dispatch("drill", rest, home),
+        DrillOwner::DoorOrigin => crate::door_cli::drill(rest),
         DrillOwner::Doctor => {
             crate::doctor::dispatch("drill", rest, home).expect("doctor owns drill")
+        }
+        // The desk-exec drill has steps 6-8 only: `drill desk-flood` runs them.
+        DrillOwner::DeskExec => {
+            let all = ["desk-flood", "--steps", "6-8"].map(String::from);
+            let args = if rest.len() == 1 { &all[..] } else { rest };
+            crate::desk_executor::dispatch("drill", args, home)
+                .unwrap_or_else(|| fail(USAGE, "usage: rolekit drill desk-flood [--steps 6-8]"))
+                .map(|()| OK)
         }
     }
 }
@@ -133,7 +168,17 @@ fn run(args: &[String]) -> Res<i32> {
         }
         _ => {}
     }
+    // `build` reads the repository, never the store: no guard, no roster.
+    if cmd == "build" {
+        return crate::build::main(rest);
+    }
     let home = guard::check()?;
+    if cmd == "init"
+        && let Some(code) =
+            crate::build::init_preset(&home, rest, |r| mon_cli::run(&home, "init", r))?
+    {
+        return Ok(code);
+    }
     if cmd == "drill" {
         return drill(&home, rest);
     }
@@ -142,6 +187,10 @@ fn run(args: &[String]) -> Res<i32> {
     }
     if cmd == "tick" {
         return tick(&home, rest);
+    }
+    if cmd == "rotate" || cmd == "archive" {
+        let runner = runner::from_env(&home)?;
+        return crate::wiring_lifecycle::run_verb(cmd, rest, &home, runner.as_ref());
     }
     if mon_cli::COMMANDS.contains(&cmd.as_str()) {
         return mon_cli::run(&home, cmd, rest);
@@ -153,6 +202,13 @@ fn run(args: &[String]) -> Res<i32> {
     }
     if crate::spawn::cli_cmd::handles(cmd) {
         return crate::spawn::cli_cmd::dispatch(cmd, rest, &home);
+    }
+    // The desk store check of `doctor` runs first: it returns only on a blocker.
+    if let Some(result) = crate::desk_executor::dispatch(cmd, rest, &home) {
+        return result.map(|()| OK);
+    }
+    if let Some(r) = crate::desk::cli::dispatch(cmd, rest, &home) {
+        return r;
     }
     if let Some(r) = crate::doctor::dispatch(cmd, rest, &home) {
         return r;
@@ -258,11 +314,14 @@ fn parse_args(rest: &[String], value_flags: &[&str], bool_flags: &[&str]) -> Res
 }
 
 /// Parses the key and checks it against the roster: the role exists and the key shape fits its
-/// kind (ephemeral roles need `/<task name>`, perennial roles refuse it).
+/// kind (ephemeral roles need `+<task name>`).
 fn checked_key(roster: &Roster, s: &str) -> Res<(Key, Kind)> {
     let key = key::parse(s).or_else(|e| fail(ROSTER, e))?;
     let Some(role) = roster.roles.get(&key.role) else {
-        return fail(ROSTER, format!("role {:?} is not in the roster", key.role));
+        return fail(
+            ROSTER,
+            format!("refused KEY-4: role {:?} is not in the roster", key.role),
+        );
     };
     if role.area_required == Some(true) && key.area.is_none() {
         return fail(
@@ -276,17 +335,14 @@ fn checked_key(roster: &Roster, s: &str) -> Res<(Key, Kind)> {
             format!("{} takes no area: use {}", key.role, key.role),
         );
     }
-    match (role.kind, &key.task) {
-        (Kind::Ephemeral, None) => fail(
+    // An ephemeral role names its task as the area: `task-worker+fix-race`.
+    if role.kind == Kind::Ephemeral && key.area.is_none() {
+        return fail(
             ROSTER,
-            format!("{} is ephemeral: use {}/<task name>", key.role, key.role),
-        ),
-        (Kind::Perennial, Some(_)) => fail(
-            ROSTER,
-            format!("{} is perennial: no /<task name>", key.role),
-        ),
-        (kind, _) => Ok((key, kind)),
+            format!("{} is ephemeral: use {}+<task name>", key.role, key.role),
+        );
     }
+    Ok((key, role.kind))
 }
 
 /// Ephemeral entries whose session is archived or gone move to history. `strict` turns a runner
@@ -413,6 +469,7 @@ fn set(ctx: &Ctx, roster: &Roster, a: Args) -> Res<()> {
     };
     let (key, kind) = checked_key(roster, raw)?;
     let skey = key.to_string();
+    crate::wiring::refuse_live_lease(&ctx.home, ctx.runner, &skey, id)?;
     let (store, mut st) = locked_state(ctx)?;
 
     if let Some(other) = st.key_of(id)

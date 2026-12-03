@@ -754,7 +754,6 @@ fn dsk_40_shadow_mode_cursor_count_match_and_rollback() {
 }
 
 #[test]
-#[ignore = "pending: desk-exec"]
 fn drill_p5_desk_flood() {
     // plans/phase-5-desk-adapter.md Drill 1: `rolekit drill desk-flood`.
     // 1 000 creates from 20 roles stay inside caps, each refusal logged, filter/expiry/chat/boundary/advisor pass.

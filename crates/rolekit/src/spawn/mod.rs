@@ -174,6 +174,7 @@ mod tests {
                 allowed_two_way: None,
                 scope: Some("client-a".into()),
                 max_depth: None,
+                pool: None,
             },
         );
         seed_pool(&conn, "pool-b", "provider-b", "client-a", 5);

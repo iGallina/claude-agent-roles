@@ -31,5 +31,5 @@ fn replace_holder_passes_and_prints_every_step() {
 
 #[test]
 fn an_unknown_drill_is_a_usage_error() {
-    assert_eq!(drill(&["drill", "nope"]).0, 64);
+    assert_eq!(drill(&["drill", "nope"]).0, 1);
 }

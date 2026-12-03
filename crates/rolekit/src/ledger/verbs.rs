@@ -149,11 +149,12 @@ fn payload(path: &str) -> Res<&str> {
     Ok(path)
 }
 
-/// The newest row delivered or acked to the caller's role: the parent of what the caller sends next.
+/// The newest open row addressed to the caller's role (a delegate row is the brief of a child that
+/// starts before `deliver` runs): the parent of what the caller sends next.
 fn current_parent(l: &Ledger, lease: &Lease) -> Res<Option<(i64, Option<String>)>> {
     l.conn
         .query_row(
-            "SELECT id, origin FROM messages WHERE to_role = ?1 AND status IN ('delivered','acked') ORDER BY id DESC LIMIT 1",
+            "SELECT id, origin FROM messages WHERE to_role = ?1 AND status IN ('queued','delivered','acked') ORDER BY id DESC LIMIT 1",
             [&lease.role_key],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )
@@ -291,10 +292,10 @@ pub fn answer(
     let Some(ask) = get(l, id)? else {
         return Err(refuse("VRB-1", format!("no row {id}")));
     };
-    if ask.kind != "ask" || ask.to_role.as_deref() != Some(lease.role_key.as_str()) {
+    if ask.to_role.as_deref() != Some(lease.role_key.as_str()) {
         return Err(refuse(
             "VRB-1",
-            format!("row {id} is not an ask addressed to {}", lease.role_key),
+            format!("row {id} is not addressed to {}", lease.role_key),
         ));
     }
     let m = enqueue(
@@ -329,12 +330,8 @@ pub fn close_outcome(l: &Ledger, id: i64, role: &str, generation: i64, scope: &s
 /// `escalate --payload <PATH>`: to the parent of `reply_to_role` in the roster.
 pub fn escalate(l: &Ledger, who: &Caller, payload_path: &str, key: Option<&str>) -> Res<Msg> {
     let lease = who.lease("escalate")?;
-    let Some(reply) = lease.reply_to_role.as_deref() else {
-        return Err(refuse(
-            "VRB-1",
-            format!("{} has no reply_to_role to escalate past", lease.role_key),
-        ));
-    };
+    // A role with no reply_to_role (the head of its chain) escalates to its own parent.
+    let reply = lease.reply_to_role.as_deref().unwrap_or(&lease.role_key);
     let Some(to) = l.roster.parent(reply) else {
         return Err(refuse(
             "VRB-1",
@@ -483,12 +480,8 @@ pub fn send(
     let scope = match (scope, leases::latest(l.conn, to_role)?) {
         (Some(s), _) if !s.is_empty() => s.to_string(),
         (_, Some(lease)) => lease.scope,
-        _ => {
-            return Err(refuse(
-                "STO-2",
-                format!("{to_role} has no lease: pass --scope"),
-            ));
-        }
+        // A role with no lease yet takes the default scope (the lease sets it at bind).
+        _ => "default".to_string(),
     };
     enqueue(
         l,
