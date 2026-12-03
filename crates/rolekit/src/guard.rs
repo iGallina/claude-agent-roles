@@ -13,7 +13,7 @@ pub fn check_with(rolekit_home: Option<OsString>, user_home: Option<OsString>) -
         fail(
             ISOLATION,
             format!(
-                "isolation guard: {why}. Set {HOME_VAR} to a sandbox directory (rolekit init --sandbox)"
+                "refused GEN-1: {why}. Valid: ROLEKIT_HOME=$(mktemp -d) rolekit init --sandbox"
             ),
         )
     };
