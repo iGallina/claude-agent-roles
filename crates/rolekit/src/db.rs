@@ -9,37 +9,38 @@ use std::path::Path;
 pub const DB_FILE: &str = "rolekit.db";
 pub const SANDBOX_MARK: &str = ".sandbox";
 
-const SCHEMA: &str = "
-CREATE TABLE IF NOT EXISTS monitors (
-  name TEXT PRIMARY KEY,
-  scope TEXT NOT NULL CHECK (scope <> ''),
-  interval_secs INTEGER NOT NULL CHECK (interval_secs > 0),
-  late_after INTEGER NOT NULL CHECK (late_after > 0),
-  state TEXT NOT NULL CHECK (state IN ('ok','late','failing','needs-hands')),
-  last_ok_at TEXT,
-  last_beat_at TEXT,
-  last_beat_kind TEXT CHECK (last_beat_kind IS NULL OR last_beat_kind IN ('ok','fail','needs-hands')),
-  last_count INTEGER,
-  last_proof TEXT,
-  episode_id INTEGER,
-  repeat_count INTEGER NOT NULL DEFAULT 0,
-  runbook_step TEXT,
-  canary_required INTEGER NOT NULL DEFAULT 0 CHECK (canary_required IN (0,1)),
-  updated_at TEXT NOT NULL
-);
-CREATE TABLE IF NOT EXISTS events (
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
-  scope TEXT NOT NULL CHECK (scope <> ''),
-  kind TEXT NOT NULL,
-  subject TEXT NOT NULL,
-  detail_json TEXT NOT NULL DEFAULT '{}',
-  created_at TEXT NOT NULL
-);
-CREATE TRIGGER IF NOT EXISTS events_no_update BEFORE UPDATE ON events
-BEGIN SELECT RAISE(ABORT, 'STO-3: events are append-only'); END;
-CREATE TRIGGER IF NOT EXISTS events_no_delete BEFORE DELETE ON events
-BEGIN SELECT RAISE(ABORT, 'STO-3: events are append-only'); END;
-";
+/// One migration fragment for each area, applied in this order, once. A lane adds one file under
+/// `migrations/` and one line here. A fragment is idempotent SQL (`IF NOT EXISTS`) and never
+/// edits another area's table.
+pub const MIGRATIONS: &[(&str, &str)] = &[("monitor", include_str!("../migrations/monitor.sql"))];
+
+const MIGRATION_LOG: &str = "CREATE TABLE IF NOT EXISTS schema_migrations (area TEXT PRIMARY KEY, applied_at TEXT NOT NULL);";
+
+/// Applies each fragment of `MIGRATIONS` that the file has not seen. Safe to call on every open.
+pub fn migrate(conn: &Connection) -> Res<()> {
+    conn.execute_batch(MIGRATION_LOG).map_err(db_fail)?;
+    for (area, sql) in MIGRATIONS {
+        let seen: bool = conn
+            .query_row(
+                "SELECT EXISTS (SELECT 1 FROM schema_migrations WHERE area = ?1)",
+                [area],
+                |r| r.get(0),
+            )
+            .map_err(db_fail)?;
+        if !seen {
+            conn.execute_batch(&format!("BEGIN IMMEDIATE;\n{sql}\nINSERT INTO schema_migrations (area, applied_at) VALUES ('{area}', datetime('now'));\nCOMMIT;"))
+                .map_err(db_fail)?;
+        }
+    }
+    Ok(())
+}
+
+/// A migrated in-memory store, for tests.
+pub fn open_memory() -> Res<Connection> {
+    let conn = Connection::open_in_memory().map_err(db_fail)?;
+    migrate(&conn)?;
+    Ok(conn)
+}
 
 fn db_fail(e: rusqlite::Error) -> Fail {
     Fail {
@@ -58,7 +59,7 @@ pub fn init(home: &Path, sandbox: bool) -> Res<()> {
     let conn = Connection::open(home.join(DB_FILE)).map_err(db_fail)?;
     conn.pragma_update(None, "journal_mode", "WAL")
         .map_err(db_fail)?;
-    conn.execute_batch(SCHEMA).map_err(db_fail)?;
+    migrate(&conn)?;
     if sandbox {
         std::fs::write(home.join(SANDBOX_MARK), "made by rolekit init --sandbox\n")
             .or_else(|e| fail(ERR, format!("{}: {e}", home.display())))?;

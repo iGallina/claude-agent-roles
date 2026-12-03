@@ -99,3 +99,20 @@ mod store {
         assert_eq!(b.event_kinds(), vec!["refused"]);
     }
 }
+
+mod db {
+    #[test]
+    fn migrate_applies_each_fragment_once() {
+        let conn = rolekit::db::open_memory().unwrap();
+        rolekit::db::migrate(&conn).unwrap();
+        let n: i64 = conn
+            .query_row("SELECT count(*) FROM schema_migrations", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(n, rolekit::db::MIGRATIONS.len() as i64);
+        conn.execute(
+            "INSERT INTO events (scope, kind, subject, created_at) VALUES ('s','k','x','t')",
+            [],
+        )
+        .unwrap();
+    }
+}
