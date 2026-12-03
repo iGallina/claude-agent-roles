@@ -16,7 +16,10 @@ struct Run {
 
 impl Sandbox {
     fn new() -> Sandbox {
-        Sandbox { home: tempfile::tempdir().unwrap(), user: tempfile::tempdir().unwrap() }
+        Sandbox {
+            home: tempfile::tempdir().unwrap(),
+            user: tempfile::tempdir().unwrap(),
+        }
     }
     fn home(&self) -> &Path {
         self.home.path()
@@ -49,7 +52,10 @@ impl Sandbox {
         self.run_env(args, &[])
     }
     fn state(&self) -> serde_json::Value {
-        serde_json::from_str(&std::fs::read_to_string(self.home().join("assignments.json")).unwrap()).unwrap()
+        serde_json::from_str(
+            &std::fs::read_to_string(self.home().join("assignments.json")).unwrap(),
+        )
+        .unwrap()
     }
 }
 
@@ -66,13 +72,23 @@ fn set_then_resolve_then_retire() {
     let r = s.run(&set_args(WORKER, &a));
     assert_eq!(r.code, 0, "{}", r.err);
     let e = &s.state()["entries"][WORKER];
-    assert_eq!((e["id"].as_str(), e["kind"].as_str(), e["set_at"].as_str()), (Some(a.as_str()), Some("ephemeral"), Some("2026-01-31T12:00:00Z")));
+    assert_eq!(
+        (e["id"].as_str(), e["kind"].as_str(), e["set_at"].as_str()),
+        (
+            Some(a.as_str()),
+            Some("ephemeral"),
+            Some("2026-01-31T12:00:00Z")
+        )
+    );
     assert_eq!(s.run(&["resolve", WORKER]).out, format!("{a}\n"));
     let r = s.run(&["retire", WORKER]);
     assert_eq!(r.code, 0, "{}", r.err);
     assert_eq!(s.run(&["resolve", WORKER]).code, 2);
     assert_eq!(s.state()["history"][0]["key"], WORKER);
-    assert_eq!(s.state()["history"][0]["retired_at"], "2026-01-31T12:00:00Z");
+    assert_eq!(
+        s.state()["history"][0]["retired_at"],
+        "2026-01-31T12:00:00Z"
+    );
 }
 
 #[test]
@@ -120,14 +136,21 @@ fn area_required_role_from_a_roster_file() {
     let a = s.agent(&[]);
     assert_eq!(s.run(&set_args("project-manager", &a)).code, 5);
     assert_eq!(s.run(&set_args("project-manager+project-x", &a)).code, 0);
-    assert_eq!(s.run(&["resolve", "project-manager+project-x"]).out, format!("{a}\n"));
+    assert_eq!(
+        s.run(&["resolve", "project-manager+project-x"]).out,
+        format!("{a}\n")
+    );
     assert_eq!(s.run(&["retire", "project-manager"]).code, 5); // would match every area
 }
 
 #[test]
 fn set_needs_a_live_full_id() {
     let s = Sandbox::new();
-    assert_eq!(s.run(&["set", WORKER, "abc", "--name", "n", "--desc", "d"]).code, 64);
+    assert_eq!(
+        s.run(&["set", WORKER, "abc", "--name", "n", "--desc", "d"])
+            .code,
+        64
+    );
     let gone = rolekit::runner::fake_id(77);
     assert_eq!(s.run(&set_args(WORKER, &gone)).code, 4);
     let a = s.agent(&[]);
@@ -184,7 +207,10 @@ fn a_corrupt_store_is_reported_and_left_untouched() {
     let r = s.run(&set_args(WORKER, &a));
     assert_eq!(r.code, 4);
     assert!(r.err.contains("corrupt"));
-    assert_eq!(std::fs::read_to_string(s.home().join("assignments.json")).unwrap(), "{not json");
+    assert_eq!(
+        std::fs::read_to_string(s.home().join("assignments.json")).unwrap(),
+        "{not json"
+    );
 }
 
 #[test]
@@ -193,9 +219,15 @@ fn a_crash_between_temp_file_and_rename_keeps_the_old_state() {
     let (a, b) = (s.agent(&[]), s.agent(&[]));
     assert_eq!(s.run(&set_args(WORKER, &a)).code, 0);
     let before = std::fs::read_to_string(s.home().join("assignments.json")).unwrap();
-    let r = s.run_env(&set_args("task-worker/other", &b), &[("ROLEKIT_FAULT_AFTER_TEMP", "1")]);
+    let r = s.run_env(
+        &set_args("task-worker/other", &b),
+        &[("ROLEKIT_FAULT_AFTER_TEMP", "1")],
+    );
     assert_eq!(r.code, 70);
-    assert_eq!(std::fs::read_to_string(s.home().join("assignments.json")).unwrap(), before);
+    assert_eq!(
+        std::fs::read_to_string(s.home().join("assignments.json")).unwrap(),
+        before
+    );
 }
 
 #[test]
@@ -223,9 +255,15 @@ fn concurrent_sets_for_one_key_leave_one_holder() {
                 .unwrap()
         })
         .collect();
-    let codes: Vec<i32> = kids.into_iter().map(|mut k| k.wait().unwrap().code().unwrap()).collect();
+    let codes: Vec<i32> = kids
+        .into_iter()
+        .map(|mut k| k.wait().unwrap().code().unwrap())
+        .collect();
     assert_eq!(codes.iter().filter(|c| **c == 0).count(), 1, "{codes:?}");
-    assert!(codes.iter().filter(|c| **c != 0).all(|c| *c == 3), "{codes:?}");
+    assert!(
+        codes.iter().filter(|c| **c != 0).all(|c| *c == 3),
+        "{codes:?}"
+    );
 }
 
 #[test]

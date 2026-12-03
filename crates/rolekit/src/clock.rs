@@ -11,7 +11,10 @@ pub fn now_secs() -> Res<i64> {
             Some(s) => Ok(s),
             None => fail(ERR, format!("{NOW_VAR} is not an RFC 3339 time: {v:?}")),
         },
-        _ => Ok(SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)),
+        _ => Ok(SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or(0)),
     }
 }
 
@@ -25,10 +28,18 @@ pub fn now() -> Res<String> {
 /// Anything else: `None`.
 pub fn parse_rfc3339(s: &str) -> Option<i64> {
     let b = s.as_bytes();
-    if b.len() < 20 || [(4, b'-'), (7, b'-'), (10, b'T'), (13, b':'), (16, b':')].iter().any(|&(i, c)| b[i] != c) {
+    if b.len() < 20
+        || [(4, b'-'), (7, b'-'), (10, b'T'), (13, b':'), (16, b':')]
+            .iter()
+            .any(|&(i, c)| b[i] != c)
+    {
         return None;
     }
-    let n = |r: std::ops::Range<usize>| s.get(r).filter(|t| t.bytes().all(|c| c.is_ascii_digit())).and_then(|t| t.parse::<i64>().ok());
+    let n = |r: std::ops::Range<usize>| {
+        s.get(r)
+            .filter(|t| t.bytes().all(|c| c.is_ascii_digit()))
+            .and_then(|t| t.parse::<i64>().ok())
+    };
     let offset = match s.get(19..)? {
         "Z" => 0,
         z if z.len() == 5 || z.len() == 6 => {
@@ -49,7 +60,14 @@ pub fn parse_rfc3339(s: &str) -> Option<i64> {
         }
         _ => return None,
     };
-    let (y, m, d, hh, mm, ss) = (n(0..4)?, n(5..7)?, n(8..10)?, n(11..13)?, n(14..16)?, n(17..19)?);
+    let (y, m, d, hh, mm, ss) = (
+        n(0..4)?,
+        n(5..7)?,
+        n(8..10)?,
+        n(11..13)?,
+        n(14..16)?,
+        n(17..19)?,
+    );
     let leap = (y % 4 == 0 && y % 100 != 0) || y % 400 == 0;
     let dim = match m {
         2 if leap => 29,
@@ -81,7 +99,12 @@ pub fn rfc3339(secs: i64) -> String {
     let d = doy - (153 * mp + 2) / 5 + 1;
     let m = if mp < 10 { mp + 3 } else { mp - 9 };
     let y = yoe + era * 400 + i64::from(m <= 2);
-    format!("{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}Z", rem / 3600, rem % 3600 / 60, rem % 60)
+    format!(
+        "{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}Z",
+        rem / 3600,
+        rem % 3600 / 60,
+        rem % 60
+    )
 }
 
 #[cfg(test)]
@@ -95,17 +118,32 @@ mod tests {
         assert_eq!(parse_rfc3339("2026-11-27T14:00:00-03:00"), utc);
         assert_eq!(parse_rfc3339("2026-11-27T19:30:00+0230"), utc);
         assert_eq!(parse_rfc3339("2026-11-27T17:00:00+00:00"), utc);
-        for bad in ["2026-11-27T14:00:00-03", "2026-11-27T14:00:00-0360", "2026-11-27T14:00:00-2400", "2026-11-27T14:00:00 0300"] {
+        for bad in [
+            "2026-11-27T14:00:00-03",
+            "2026-11-27T14:00:00-0360",
+            "2026-11-27T14:00:00-2400",
+            "2026-11-27T14:00:00 0300",
+        ] {
             assert_eq!(parse_rfc3339(bad), None, "{bad}");
         }
     }
 
     #[test]
     fn impossible_days_are_rejected() {
-        for bad in ["2026-02-31T00:00:00Z", "2026-02-29T00:00:00Z", "2026-04-31T00:00:00Z", "2100-02-29T00:00:00Z", "2026-11-27T14:00:0é"] {
+        for bad in [
+            "2026-02-31T00:00:00Z",
+            "2026-02-29T00:00:00Z",
+            "2026-04-31T00:00:00Z",
+            "2100-02-29T00:00:00Z",
+            "2026-11-27T14:00:0é",
+        ] {
             assert_eq!(parse_rfc3339(bad), None, "{bad}");
         }
-        for ok in ["2024-02-29T00:00:00Z", "2000-02-29T00:00:00Z", "2026-02-28T00:00:00Z"] {
+        for ok in [
+            "2024-02-29T00:00:00Z",
+            "2000-02-29T00:00:00Z",
+            "2026-02-28T00:00:00Z",
+        ] {
             assert!(parse_rfc3339(ok).is_some(), "{ok}");
         }
     }
@@ -122,7 +160,13 @@ mod tests {
         for t in [0, 951_782_400, 1_795_305_600 + 3661] {
             assert_eq!(super::parse_rfc3339(&rfc3339(t)), Some(t));
         }
-        for bad in ["", "2026-11-22", "2026-13-22T00:00:00Z", "2026-11-22 00:00:00Z", "2026-11-2xT00:00:00Z"] {
+        for bad in [
+            "",
+            "2026-11-22",
+            "2026-13-22T00:00:00Z",
+            "2026-11-22 00:00:00Z",
+            "2026-11-2xT00:00:00Z",
+        ] {
             assert_eq!(super::parse_rfc3339(bad), None, "{bad}");
         }
     }

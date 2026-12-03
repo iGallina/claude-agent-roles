@@ -24,7 +24,10 @@ pub struct Fail {
 }
 
 pub fn fail<T>(code: i32, msg: impl Into<String>) -> Result<T, Fail> {
-    Err(Fail { code, msg: msg.into() })
+    Err(Fail {
+        code,
+        msg: msg.into(),
+    })
 }
 
 impl fmt::Display for Fail {

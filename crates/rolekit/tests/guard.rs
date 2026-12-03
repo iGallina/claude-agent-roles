@@ -21,7 +21,11 @@ fn unset_home_refuses_and_writes_nothing() {
 #[test]
 fn default_homes_refuse_and_write_nothing() {
     let user = tempfile::tempdir().unwrap();
-    for dir in [user.path().to_path_buf(), user.path().join(".paseo"), user.path().join(".rolekit")] {
+    for dir in [
+        user.path().to_path_buf(),
+        user.path().join(".paseo"),
+        user.path().join(".rolekit"),
+    ] {
         let out = rolekit(&["list"], Some(&dir), user.path());
         assert_eq!(out.status.code(), Some(7), "{}", dir.display());
     }
@@ -32,7 +36,11 @@ fn default_homes_refuse_and_write_nothing() {
 fn help_and_version_need_no_home() {
     let user = tempfile::tempdir().unwrap();
     for a in ["--help", "--version"] {
-        assert_eq!(rolekit(&[a], None, user.path()).status.code(), Some(0), "{a}");
+        assert_eq!(
+            rolekit(&[a], None, user.path()).status.code(),
+            Some(0),
+            "{a}"
+        );
     }
 }
 

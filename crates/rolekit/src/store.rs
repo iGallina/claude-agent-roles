@@ -14,7 +14,10 @@ pub struct Store {
 }
 
 fn io_fail(what: &Path, e: std::io::Error) -> Fail {
-    Fail { code: DRIFT, msg: format!("{}: {e}", what.display()) }
+    Fail {
+        code: DRIFT,
+        msg: format!("{}: {e}", what.display()),
+    }
 }
 
 impl Store {
@@ -23,7 +26,11 @@ impl Store {
         if !locked {
             return Ok(Store { dir, _lock: None });
         }
-        fs::DirBuilder::new().recursive(true).mode(0o700).create(&dir).map_err(|e| io_fail(&dir, e))?;
+        fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(&dir)
+            .map_err(|e| io_fail(&dir, e))?;
         let lock = dir.join("assignments.lock");
         let f = OpenOptions::new()
             .create(true)
@@ -33,7 +40,10 @@ impl Store {
             .open(&lock)
             .map_err(|e| io_fail(&lock, e))?;
         f.lock_exclusive().map_err(|e| io_fail(&lock, e))?;
-        Ok(Store { dir, _lock: Some(f) })
+        Ok(Store {
+            dir,
+            _lock: Some(f),
+        })
     }
 
     /// Takes the exclusive lock, held until the `Store` drops.
@@ -54,8 +64,12 @@ impl Store {
     pub fn load(&self) -> Res<State> {
         let p = self.file();
         match fs::read_to_string(&p) {
-            Ok(t) => serde_json::from_str(&t)
-                .or_else(|e| fail(DRIFT, format!("{} is corrupt, left untouched: {e}", p.display()))),
+            Ok(t) => serde_json::from_str(&t).or_else(|e| {
+                fail(
+                    DRIFT,
+                    format!("{} is corrupt, left untouched: {e}", p.display()),
+                )
+            }),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(State::default()),
             Err(e) => fail(DRIFT, format!("{} unreadable: {e}", p.display())),
         }
@@ -74,7 +88,13 @@ pub fn write_atomic(dir: &Path, name: &str, body: &[u8]) -> Res<()> {
     let p = dir.join(name);
     let tmp = dir.join(format!("{name}.tmp.{}", std::process::id()));
     let io = |e: std::io::Error| io_fail(&p, e);
-    let mut f = OpenOptions::new().create(true).truncate(true).write(true).mode(0o600).open(&tmp).map_err(io)?;
+    let mut f = OpenOptions::new()
+        .create(true)
+        .truncate(true)
+        .write(true)
+        .mode(0o600)
+        .open(&tmp)
+        .map_err(io)?;
     f.write_all(body).and_then(|_| f.sync_all()).map_err(io)?;
     // Test-only fault: a crash after the temp file exists, before the rename.
     if std::env::var_os("ROLEKIT_FAULT_AFTER_TEMP").is_some() {

@@ -52,7 +52,10 @@ fn run(args: &[String]) -> Res<i32> {
     let a = parse_cmd(cmd, rest)?;
     let roster = Roster::load(&home)?;
     let runner = runner::from_env(&home)?;
-    let ctx = Ctx { home, runner: runner.as_ref() };
+    let ctx = Ctx {
+        home,
+        runner: runner.as_ref(),
+    };
     match cmd.as_str() {
         "resolve" => resolve(&ctx, &roster, a),
         "set" => set(&ctx, &roster, a),
@@ -81,14 +84,26 @@ fn parse_cmd(cmd: &str, rest: &[String]) -> Res<Args> {
     };
     let a = parse_args(rest, value_flags, bool_flags)?;
     if a.pos.len() != npos {
-        return fail(USAGE, format!("rolekit {cmd}: expected {npos} argument(s), got {}\n{USAGE_TEXT}", a.pos.len()));
+        return fail(
+            USAGE,
+            format!(
+                "rolekit {cmd}: expected {npos} argument(s), got {}\n{USAGE_TEXT}",
+                a.pos.len()
+            ),
+        );
     }
     if cmd == "set" {
         if a.name.is_none() || a.desc.is_none() {
             return fail(USAGE, "rolekit set needs --name and --desc");
         }
         if !key::is_agent_id(&a.pos[1]) {
-            return fail(USAGE, format!("rolekit set needs the full session id (8-4-4-4-12 hex), got {:?}", a.pos[1]));
+            return fail(
+                USAGE,
+                format!(
+                    "rolekit set needs the full session id (8-4-4-4-12 hex), got {:?}",
+                    a.pos[1]
+                ),
+            );
         }
     }
     Ok(a)
@@ -103,13 +118,25 @@ struct Args {
 }
 
 fn parse_args(rest: &[String], value_flags: &[&str], bool_flags: &[&str]) -> Res<Args> {
-    let mut a = Args { pos: vec![], name: None, desc: None, all: false, json: false };
+    let mut a = Args {
+        pos: vec![],
+        name: None,
+        desc: None,
+        all: false,
+        json: false,
+    };
     let mut it = rest.iter();
     while let Some(x) = it.next() {
         match x.as_str() {
             f @ ("--name" | "--desc") if value_flags.contains(&f) => {
-                let Some(v) = it.next() else { return fail(USAGE, format!("{f} needs a value")) };
-                if f == "--name" { a.name = Some(v.clone()) } else { a.desc = Some(v.clone()) }
+                let Some(v) = it.next() else {
+                    return fail(USAGE, format!("{f} needs a value"));
+                };
+                if f == "--name" {
+                    a.name = Some(v.clone())
+                } else {
+                    a.desc = Some(v.clone())
+                }
             }
             "--all" if bool_flags.contains(&"--all") => a.all = true,
             "--json" if bool_flags.contains(&"--json") => a.json = true,
@@ -128,14 +155,26 @@ fn checked_key(roster: &Roster, s: &str) -> Res<(Key, Kind)> {
         return fail(ROSTER, format!("role {:?} is not in the roster", key.role));
     };
     if role.area_required && key.area.is_none() {
-        return fail(ROSTER, format!("{} needs an area: use {}+<area>", key.role, key.role));
+        return fail(
+            ROSTER,
+            format!("{} needs an area: use {}+<area>", key.role, key.role),
+        );
     }
     if !role.area_required && key.area.is_some() {
-        return fail(ROSTER, format!("{} takes no area: use {}", key.role, key.role));
+        return fail(
+            ROSTER,
+            format!("{} takes no area: use {}", key.role, key.role),
+        );
     }
     match (role.kind, &key.task) {
-        (Kind::Ephemeral, None) => fail(ROSTER, format!("{} is ephemeral: use {}/<task name>", key.role, key.role)),
-        (Kind::Perennial, Some(_)) => fail(ROSTER, format!("{} is perennial: no /<task name>", key.role)),
+        (Kind::Ephemeral, None) => fail(
+            ROSTER,
+            format!("{} is ephemeral: use {}/<task name>", key.role, key.role),
+        ),
+        (Kind::Perennial, Some(_)) => fail(
+            ROSTER,
+            format!("{} is perennial: no /<task name>", key.role),
+        ),
         (kind, _) => Ok((key, kind)),
     }
 }
@@ -143,8 +182,12 @@ fn checked_key(roster: &Roster, s: &str) -> Res<(Key, Kind)> {
 /// Ephemeral entries whose session is archived or gone move to history. `strict` turns a runner
 /// error into a failure; otherwise the entry stays and the next run retries.
 fn sweep_ephemeral(runner: &dyn Runner, st: &mut State, strict: bool) -> Res<usize> {
-    let keys: Vec<String> =
-        st.entries.iter().filter(|(_, e)| e.kind == Kind::Ephemeral).map(|(k, _)| k.clone()).collect();
+    let keys: Vec<String> = st
+        .entries
+        .iter()
+        .filter(|(_, e)| e.kind == Kind::Ephemeral)
+        .map(|(k, _)| k.clone())
+        .collect();
     let at = clock::now()?;
     let mut n = 0;
     for k in keys {
@@ -179,7 +222,12 @@ enum Decision {
 fn decide(runner: &dyn Runner, key: &Key, st: &State) -> Res<Decision> {
     let holders = runner.list(&key.labels())?;
     let entry = st.entries.get(&key.to_string());
-    let drift = |m: String| Ok(Decision::Drift(Fail { code: DRIFT, msg: m }));
+    let drift = |m: String| {
+        Ok(Decision::Drift(Fail {
+            code: DRIFT,
+            msg: m,
+        }))
+    };
     match (holders.as_slice(), entry) {
         ([], None) => fail(NONE, format!("no live holder: {key}")),
         ([], Some(e)) => match runner.inspect(&e.id)? {
@@ -187,12 +235,23 @@ fn decide(runner: &dyn Runner, key: &Key, st: &State) -> Res<Decision> {
                 "drift: state says {} holds {key}, but no live session carries its label (a retire stopped half way?). repair: rolekit retire {key}",
                 e.id
             )),
-            Agent::Archived | Agent::NotFound => fail(NONE, format!("no live holder: {key} (holder {} is archived or gone)", e.id)),
+            Agent::Archived | Agent::NotFound => fail(
+                NONE,
+                format!(
+                    "no live holder: {key} (holder {} is archived or gone)",
+                    e.id
+                ),
+            ),
         },
-        ([_, _, ..], _) => fail(MANY, format!("two live holders for {key}: {}", holders.join(", "))),
+        ([_, _, ..], _) => fail(
+            MANY,
+            format!("two live holders for {key}: {}", holders.join(", ")),
+        ),
         ([id], Some(e)) if e.id == *id => match runner.inspect(id)? {
             Agent::Live => Ok(Decision::Id(id.clone())),
-            other => drift(format!("drift: label holder {id} for {key} is {other:?}. repair: rolekit retire {key}")),
+            other => drift(format!(
+                "drift: label holder {id} for {key} is {other:?}. repair: rolekit retire {key}"
+            )),
         },
         ([id], Some(e)) => drift(format!(
             "drift: state says {} holds {key}, but the label is on {id}. repair: rolekit retire {key}, then rolekit set {key} <id> --name N --desc D",
@@ -239,7 +298,9 @@ fn resolve(ctx: &Ctx, roster: &Roster, a: Args) -> Res<()> {
 
 fn set(ctx: &Ctx, roster: &Roster, a: Args) -> Res<()> {
     let (raw, id) = (&a.pos[0], &a.pos[1]);
-    let (Some(name), Some(desc)) = (a.name.clone(), a.desc.clone()) else { unreachable!("parse_cmd checked") };
+    let (Some(name), Some(desc)) = (a.name.clone(), a.desc.clone()) else {
+        unreachable!("parse_cmd checked")
+    };
     let (key, kind) = checked_key(roster, raw)?;
     let skey = key.to_string();
     let (store, mut st) = locked_state(ctx)?;
@@ -247,16 +308,33 @@ fn set(ctx: &Ctx, roster: &Roster, a: Args) -> Res<()> {
     if let Some(other) = st.key_of(id)
         && other != skey
     {
-        return fail(MANY, format!("session {id} already holds {other}. rolekit retire {other} first (one session, one key)"));
+        return fail(
+            MANY,
+            format!(
+                "session {id} already holds {other}. rolekit retire {other} first (one session, one key)"
+            ),
+        );
     }
     let holders = ctx.runner.list(&key.labels())?;
     if !holders.is_empty() {
-        return fail(MANY, format!("{skey} has a live holder: {}. rolekit retire {skey} first", holders.join(", ")));
+        return fail(
+            MANY,
+            format!(
+                "{skey} has a live holder: {}. rolekit retire {skey} first",
+                holders.join(", ")
+            ),
+        );
     }
     if let Some(e) = st.entries.get(&skey) {
         match ctx.runner.inspect(&e.id)? {
             Agent::Live => {
-                return fail(MANY, format!("{skey} has a live holder in the state: {}. rolekit retire {skey} first", e.id));
+                return fail(
+                    MANY,
+                    format!(
+                        "{skey} has a live holder in the state: {}. rolekit retire {skey} first",
+                        e.id
+                    ),
+                );
             }
             Agent::Archived | Agent::NotFound => {
                 st.retire(&skey, &clock::now()?);
@@ -265,16 +343,33 @@ fn set(ctx: &Ctx, roster: &Roster, a: Args) -> Res<()> {
     }
     match ctx.runner.inspect(id)? {
         Agent::Live => {}
-        other => return fail(DRIFT, format!("session {id} is {other:?}: cannot hold {skey}")),
+        other => {
+            return fail(
+                DRIFT,
+                format!("session {id} is {other:?}: cannot hold {skey}"),
+            );
+        }
     }
 
     let before = store.load()?;
-    st.entries.insert(skey.clone(), Entry { id: id.clone(), name, desc, set_at: clock::now()?, kind });
+    st.entries.insert(
+        skey.clone(),
+        Entry {
+            id: id.clone(),
+            name,
+            desc,
+            set_at: clock::now()?,
+            kind,
+        },
+    );
     store.save(&st)?; // entry first, label second
     if let Err(e) = ctx.runner.labels(id, &key.labels()) {
         // Roll back to the state on disk before this command. A failed rollback is reported, too.
         let rb = store.save(&before);
-        let extra = rb.err().map(|r| format!("; rollback also failed: {r}")).unwrap_or_default();
+        let extra = rb
+            .err()
+            .map(|r| format!("; rollback also failed: {r}"))
+            .unwrap_or_default();
         return fail(e.code, format!("{}{extra}", e.msg));
     }
     Ok(())
@@ -345,7 +440,12 @@ fn list(ctx: &Ctx, roster: &Roster, a: Args) -> Res<()> {
         .iter()
         .map(|(k, e)| {
             let role = k.split(['+', '/']).next().unwrap_or(k);
-            (k, e, status_of(ctx.runner, &e.id, &mut down), roster.roles.contains_key(role))
+            (
+                k,
+                e,
+                status_of(ctx.runner, &e.id, &mut down),
+                roster.roles.contains_key(role),
+            )
         })
         .collect();
     if a.json {
@@ -370,7 +470,10 @@ fn list(ctx: &Ctx, roster: &Roster, a: Args) -> Res<()> {
     if a.all {
         println!("history:");
         for h in &st.history {
-            println!("  {:<36} {}  {}  retired {}", h.key, h.entry.id, h.entry.name, h.retired_at);
+            println!(
+                "  {:<36} {}  {}  retired {}",
+                h.key, h.entry.id, h.entry.name, h.retired_at
+            );
         }
     }
     Ok(())
@@ -401,4 +504,3 @@ fn sweep(ctx: &Ctx) -> Res<()> {
     println!("swept {n}");
     Ok(())
 }
-

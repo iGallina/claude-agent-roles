@@ -12,7 +12,8 @@ pub struct Key {
 /// Role: `[a-z0-9][a-z0-9-]*`.
 fn role_ok(s: &str) -> bool {
     let mut c = s.chars();
-    matches!(c.next(), Some('a'..='z' | '0'..='9')) && c.all(|c| matches!(c, 'a'..='z' | '0'..='9' | '-'))
+    matches!(c.next(), Some('a'..='z' | '0'..='9'))
+        && c.all(|c| matches!(c, 'a'..='z' | '0'..='9' | '-'))
 }
 
 /// One segment: `[a-z0-9][a-z0-9._-]*`.
@@ -40,7 +41,11 @@ pub fn parse(s: &str) -> Result<Key, String> {
         if !task_ok(task) {
             return bad("task name must match [a-z0-9][a-z0-9._-]*");
         }
-        return Ok(Key { role: role.into(), area: None, task: Some(task.into()) });
+        return Ok(Key {
+            role: role.into(),
+            area: None,
+            task: Some(task.into()),
+        });
     }
     if let Some((role, area)) = s.split_once('+') {
         if !role_ok(role) {
@@ -49,12 +54,20 @@ pub fn parse(s: &str) -> Result<Key, String> {
         if !area_ok(area) {
             return bad("area must be segments [a-z0-9][a-z0-9._-]* joined by +");
         }
-        return Ok(Key { role: role.into(), area: Some(area.into()), task: None });
+        return Ok(Key {
+            role: role.into(),
+            area: Some(area.into()),
+            task: None,
+        });
     }
     if !role_ok(s) {
         return bad("role must match [a-z0-9][a-z0-9-]*");
     }
-    Ok(Key { role: s.into(), area: None, task: None })
+    Ok(Key {
+        role: s.into(),
+        area: None,
+        task: None,
+    })
 }
 
 impl Key {
@@ -88,7 +101,8 @@ impl fmt::Display for Key {
 pub fn is_agent_id(s: &str) -> bool {
     let parts: Vec<&str> = s.split('-').collect();
     parts.len() == 5
-        && [8, 4, 4, 4, 12].iter().zip(&parts).all(|(n, p)| {
-            p.len() == *n && p.chars().all(|c| matches!(c, '0'..='9' | 'a'..='f'))
-        })
+        && [8, 4, 4, 4, 12]
+            .iter()
+            .zip(&parts)
+            .all(|(n, p)| p.len() == *n && p.chars().all(|c| matches!(c, '0'..='9' | 'a'..='f')))
 }
