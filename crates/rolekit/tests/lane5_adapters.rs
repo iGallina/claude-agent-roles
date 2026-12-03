@@ -84,12 +84,12 @@ fn f66_cli_runner_spawn_creates_live_child_with_rolekit_session_and_lease() {
     );
     let cli_cmd = script_path.display().to_string();
 
-    // Seed an open pool for the default spawn roster's provider (`provider-a`).
+    // Seed an open pool for the solo roster's provider (`default`).
     let conn = rolekit::db::open(home.path()).unwrap();
     rolekit::db::migrate(&conn).unwrap();
     conn.execute(
         "INSERT INTO pools (name, provider, account, scope, allowed_scopes, wip_limit, active_wip, updated_at)
-         VALUES ('main', 'provider-a', 'acct-1', 'default', '[\"default\"]', 4, 0, '2026-01-31T12:00:00Z')",
+         VALUES ('default', 'default', 'acct-1', 'default', '[\"default\"]', 4, 0, '2026-01-31T12:00:00Z')",
         [],
     )
     .unwrap();
@@ -99,7 +99,7 @@ fn f66_cli_runner_spawn_creates_live_child_with_rolekit_session_and_lease() {
         home.path(),
         user.path(),
         &[("ROLEKIT_RUNNER", "cli"), ("ROLEKIT_CLI_CMD", &cli_cmd)],
-        &["spawn", "--role", "worker+x"],
+        &["spawn", "--role", "task-worker+x"],
     );
     assert_eq!(code, 0, "F-66: spawn with cli runner failed:\n{out}\n{err}");
 
@@ -126,7 +126,7 @@ fn f66_cli_runner_spawn_creates_live_child_with_rolekit_session_and_lease() {
         home.path(),
         user.path(),
         &[("ROLEKIT_RUNNER", "cli"), ("ROLEKIT_CLI_CMD", &cli_cmd)],
-        &["archive", "--role", "worker+x"],
+        &["archive", "--role", "task-worker+x"],
     );
     assert_eq!(acode, 0, "cleanup archive failed:\n{aout}\n{aerr}");
 }
@@ -159,10 +159,10 @@ case "$1" in
     ;;
   ls)
     printf '%s\n' "$*" >> "{ls}"
-    printf '[{{"id":"{sid}","labels":{{"role":"worker+x","spawned_by_role":"pm+a","scope":"alpha"}}}}]\n'
+    printf '[{{"id":"{sid}","labels":{{"role":"task-worker+x","spawned_by_role":"pm+a","scope":"alpha"}}}}]\n'
     ;;
   inspect)
-    printf '{{"id":"{sid}","status":"idle","context_size":42000,"turn_healthy":false,"open_prompt_age_secs":720,"labels":{{"role":"worker+x","spawned_by_role":"pm+a","scope":"alpha"}}}}\n'
+    printf '{{"id":"{sid}","status":"idle","context_size":42000,"turn_healthy":false,"open_prompt_age_secs":720,"labels":{{"role":"task-worker+x","spawned_by_role":"pm+a","scope":"alpha"}}}}\n'
     ;;
   *)
     echo "unexpected subcommand: $*" >&2
@@ -183,7 +183,7 @@ esac
     options.insert("thinking".to_string(), "high".to_string());
     options.insert("cwd".to_string(), "/tmp/work".to_string());
     let spec = SpawnSpec {
-        role: "worker+x".into(),
+        role: "task-worker+x".into(),
         provider: "claude".into(),
         model: "sonnet".into(),
         options,

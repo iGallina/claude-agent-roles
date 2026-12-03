@@ -32,9 +32,9 @@ fn dsk_01_only_authorized_creator_may_create_desk_item() {
     s.run(&[
         "pool",
         "upsert",
-        "main",
+        "default",
         "--provider",
-        "provider-a",
+        "default",
         "--scope",
         "client-a",
         "--allowed-scopes",
@@ -43,7 +43,7 @@ fn dsk_01_only_authorized_creator_may_create_desk_item() {
         "5",
     ])
     .assert_ok("DSK-1: pool for the spawn");
-    let worker = s.run(&["spawn", "--role", "worker+fix-a", "--scope", "client-a"]);
+    let worker = s.run(&["spawn", "--role", "task-worker+fix-a", "--scope", "client-a"]);
     worker.assert_ok("DSK-1: spawn non-creator worker");
     // `spawn` prints `spawned <role> session=<id> ...`; the test needs the id only.
     let worker_id = worker
