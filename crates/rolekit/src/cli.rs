@@ -283,7 +283,10 @@ fn parse_args(rest: &[String], value_flags: &[&str], bool_flags: &[&str]) -> Res
 fn checked_key(roster: &Roster, s: &str) -> Res<(Key, Kind)> {
     let key = key::parse(s).or_else(|e| fail(ROSTER, e))?;
     let Some(role) = roster.roles.get(&key.role) else {
-        return fail(ROSTER, format!("role {:?} is not in the roster", key.role));
+        return fail(
+            NONE,
+            format!("KEY-4: role {:?} is not in the roster", key.role),
+        );
     };
     if role.area_required == Some(true) && key.area.is_none() {
         return fail(

@@ -148,7 +148,12 @@ impl Runner for Fake {
     fn send(&self, id: &str, text: &str) -> Res<()> {
         let mut w = self.world.lock().unwrap();
         w.wakes += 1;
-        Fake::live(&mut w, id)?.inbox.push(text.to_string());
+        let rec = Fake::live(&mut w, id)?;
+        // A repeated text is one delivery: the ledger text names the row id (MSG-2).
+        if text.starts_with("rolekit row ") && rec.inbox.iter().any(|t| t == text) {
+            return Ok(());
+        }
+        rec.inbox.push(text.to_string());
         self.save(&w)
     }
 
