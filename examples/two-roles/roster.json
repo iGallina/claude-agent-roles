@@ -1,0 +1,6 @@
+{
+  "roles": {
+    "project-manager": {"kind": "perennial", "area_required": true},
+    "task-worker": {"kind": "ephemeral"}
+  }
+}

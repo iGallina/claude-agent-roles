@@ -1,0 +1,10 @@
+{
+  "roles": {
+    "chief-of-staff": {"kind": "perennial"},
+    "account-manager": {"kind": "perennial", "area_required": true},
+    "project-manager": {"kind": "perennial", "area_required": true},
+    "personal-assistant": {"kind": "perennial"},
+    "task-worker": {"kind": "ephemeral"},
+    "researcher": {"kind": "ephemeral"}
+  }
+}

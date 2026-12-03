@@ -1,4 +1,5 @@
 //! `rolekit`: role keys, an isolation guard, a clock and a runner interface with a fake adapter.
+pub mod build;
 pub mod cli;
 pub mod clock;
 pub mod error;

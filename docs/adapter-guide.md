@@ -1,0 +1,56 @@
+# Adapter guide
+
+Summary: how to add a runner adapter. An adapter turns the six calls of `rolekit` into the commands of one harness.
+
+## The six calls
+
+| # | Call | Input | Output |
+|---|---|---|---|
+| 1 | `spawn` | role spec, provider, model, option map, permission preset, labels, prompt path | session id |
+| 2 | `send` | session id, message text | delivery status |
+| 3 | `list` | none | live sessions with labels |
+| 4 | `inspect` | session id | context size, turn health, age of an open prompt, labels |
+| 5 | `archive` | session id | archive status |
+| 6 | `observe` | cursor | events and the next cursor |
+
+`observe` events: turn failure, archive outside `rolekit`, permission prompt, unsupported model, exit with no report.
+
+## Rules for each adapter
+
+- `spawn` attaches the labels `role`, `spawned_by_role` and `scope`, and sets `ROLEKIT_SESSION` to the session id (`RUN-2`).
+- The adapter declares one capability level for each verb: `spawn`, `send`, `report`, `rotate`, `archive`, `gate`. The levels are `enforced`, `detected` and `open` (`ADP-1`).
+  - `enforced`: a harness hook denies a call that does not pass through `rolekit`.
+  - `detected`: `tick` finds the effect in one tick and raises one alarm.
+  - `open`: neither.
+- The adapter pins its runner version.
+- Claim only what the level supports. Never write "enforced" for a `detected` or `open` verb (`ADP-5`).
+- A `send` to a `retired` session never leaves the adapter (`ADP-3`).
+
+## The three adapters
+
+| Adapter | Harness | Use |
+|---|---|---|
+| `fake` | none, in memory | tests and drills. No account, no network, no model. |
+| `paseo` | a harness with a daemon | live fleet. Passes a replay of recorded observations with no daemon. |
+| `cli` | a harness with no daemon | any CLI that can start, message and stop a session. |
+
+Select one with `ROLEKIT_RUNNER=<name>`.
+
+## Add one
+
+1. Implement the six calls in a new file under `crates/rolekit/src/`. Return the closed errors of the runner interface, never a free string.
+2. Declare the six levels. Start every verb at `open` and raise a level only with a test.
+3. Record observations of the harness as fixtures. Add a replay test that needs no daemon.
+4. Run the conformance suite on your adapter. It must pass on `fake` and on `cli` before you add a new one.
+5. Run `rolekit doctor`. It must print each level and no literal session id outside `leases`.
+
+## Conformance checklist
+
+| Check | Pass when |
+|---|---|
+| Labels | all three labels read back from `list` |
+| Env | `ROLEKIT_SESSION` is set in the child |
+| Idempotent archive | a second `archive` of the same id succeeds |
+| Gone session | `inspect` of an unknown id returns `NotFound`, not an error |
+| Retired send | zero calls reach the harness |
+| Replay | the fixture run needs no network and no daemon |
