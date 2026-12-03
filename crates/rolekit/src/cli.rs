@@ -179,6 +179,7 @@ fn run(args: &[String]) -> Res<i32> {
         return crate::build::main(rest);
     }
     let home = guard::check()?;
+    clock::trust_env(crate::db::is_sandbox(&home));
     if cmd == "init"
         && let Some(code) =
             crate::build::init_preset(&home, rest, |r| mon_cli::run(&home, "init", r))?

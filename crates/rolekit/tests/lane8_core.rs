@@ -181,3 +181,47 @@ fn f05_set_labels_the_session_with_the_whole_role_key() {
         .unwrap();
     assert_eq!(labels, vec![id]);
 }
+
+#[test]
+fn f14_a_home_with_no_sandbox_mark_ignores_rolekit_now() {
+    let b = Box_::bare();
+    assert_eq!(b.run(&["init"]).code, 0);
+    use rolekit::runner::{Fake, Runner};
+    let id = Fake::persisted(b.path()).unwrap().spawn(&[]).unwrap();
+    let r = b.run_at(
+        "2020-01-01T00:00:00Z",
+        &["set", KEY, &id, "--name", "W", "--desc", "d"],
+        &[],
+    );
+    assert_eq!(r.code, 0, "{}", r.err);
+    let l = b.run(&["list", "--json"]);
+    let j: serde_json::Value = serde_json::from_str(&l.out).unwrap();
+    let at = j["entries"][0]["set_at"].as_str().unwrap();
+    assert!(!at.starts_with("2020"), "ROLEKIT_NOW stamped the row: {at}");
+}
+
+#[test]
+fn f14_a_session_cannot_set_the_tick_clock() {
+    let b = Box_::sandbox();
+    let sid = ["00000001", "0000", "0000", "0000", "000000000001"].join("-");
+    let r = b.run_at(
+        common::T0,
+        &["tick", "--now", "2030-01-01T00:00:00Z"],
+        &[("ROLEKIT_SESSION", &sid)],
+    );
+    assert_eq!(r.code, 2, "{}", r.err);
+    assert!(r.err.contains("GEN-5"), "{}", r.err);
+}
+
+#[test]
+fn f13_tick_now_twice_is_exit_1() {
+    let b = Box_::sandbox();
+    let r = b.run(&[
+        "tick",
+        "--now",
+        "2026-01-31T12:00:00Z",
+        "--now",
+        "2026-01-31T13:00:00Z",
+    ]);
+    assert_eq!(r.code, 1, "{}", r.err);
+}

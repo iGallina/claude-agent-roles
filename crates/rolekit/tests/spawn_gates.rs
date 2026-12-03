@@ -85,6 +85,7 @@ fn drill_closed_pool_exits_zero() {
 #[test]
 fn cli_spawn_covers_all_gates_and_valid_spawn() {
     let s = Sandbox::new();
+    assert_eq!(s.run(&["init", "--sandbox"]).code, 0); // ROLEKIT_NOW counts on a sandbox home only
 
     // Seed pools via CLI.
     assert_eq!(
