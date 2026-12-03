@@ -48,6 +48,9 @@ fn run(args: &[String]) -> Res<i32> {
         _ => {}
     }
     let home = guard::check()?;
+    if crate::spawn::cli_cmd::handles(cmd) {
+        return crate::spawn::cli_cmd::dispatch(cmd, rest, &home);
+    }
     // The whole command line is checked before the roster or the store is read.
     let a = parse_cmd(cmd, rest)?;
     let roster = Roster::load(&home)?;
