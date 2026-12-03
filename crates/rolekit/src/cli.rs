@@ -35,6 +35,7 @@ enum DrillOwner {
     Spawn,
     Doctor,
     DeskExec,
+    Triage,
 }
 
 /// One table for every `rolekit drill <name>`.
@@ -46,6 +47,7 @@ const DRILLS: &[(&str, DrillOwner)] = &[
     ("closed-pool", DrillOwner::Spawn),
     ("adapter", DrillOwner::Doctor),
     ("desk-flood", DrillOwner::DeskExec),
+    ("bad-summarizer", DrillOwner::Triage),
 ];
 
 /// `rolekit tick [--now TIME]`: the monitor tick, then the ledger tick, at one clock.
@@ -108,6 +110,7 @@ fn drill(home: &std::path::Path, rest: &[String]) -> Res<i32> {
                 .unwrap_or_else(|| fail(USAGE, "usage: rolekit drill desk-flood [--steps 6-8]"))
                 .map(|()| OK)
         }
+        DrillOwner::Triage => crate::triage::cli::drill_bad_summarizer().map(|()| OK),
     }
 }
 
@@ -159,6 +162,12 @@ fn run(args: &[String]) -> Res<i32> {
     }
     if cmd == "tick" {
         return tick(&home, rest);
+    }
+    if let Some(result) = crate::receipt::cli::dispatch(cmd, rest, &home) {
+        return result;
+    }
+    if let Some(result) = crate::triage::cli::dispatch(cmd, rest, &home) {
+        return result;
     }
     if mon_cli::COMMANDS.contains(&cmd.as_str()) {
         return mon_cli::run(&home, cmd, rest);

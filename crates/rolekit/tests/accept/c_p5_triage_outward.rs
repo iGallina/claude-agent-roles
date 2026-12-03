@@ -3,7 +3,6 @@
 use crate::mod_c::Sandbox;
 
 #[test]
-#[ignore = "pending: triage"]
 fn out_01_new_revision_needs_new_approval() {
     // SPEC OUT-1 / plans/phase-5-desk-adapter.md: outward::new_revision_needs_new_approval.
     // Approval binds to payload hash and source-thread revision; new revision returns row to pending_approval.
@@ -57,7 +56,6 @@ fn out_01_new_revision_needs_new_approval() {
 }
 
 #[test]
-#[ignore = "pending: triage"]
 fn out_02_sent_needs_read_back() {
     // SPEC OUT-2 / plans/phase-5-desk-adapter.md: outward::sent_needs_read_back.
     // Code sets `sent` only after the probe reads back the permalink or message id.
@@ -114,7 +112,6 @@ fn out_02_sent_needs_read_back() {
 }
 
 #[test]
-#[ignore = "pending: triage"]
 fn out_03_uncertain_never_replays_on_ticks() {
     // SPEC OUT-3 / plans/phase-5-desk-adapter.md: drill adapter step 4.
     // Outward send with a probe that times out -> `uncertain`, 1 alarm, 3 more ticks send nothing.
@@ -183,7 +180,6 @@ fn out_03_uncertain_never_replays_on_ticks() {
 }
 
 #[test]
-#[ignore = "pending: triage"]
 fn tri_01_groups_by_task_role_kind_suppresses_closed_and_raw_view() {
     // SPEC TRI-1 / plans/phase-5-desk-adapter.md: triage::groups_and_raw_view.
     // Triage selects, groups by task, role and kind, suppresses closed items, routes; raw view always available.
@@ -205,7 +201,6 @@ fn tri_01_groups_by_task_role_kind_suppresses_closed_and_raw_view() {
 }
 
 #[test]
-#[ignore = "pending: triage"]
 fn tri_02_bad_summarizer_falls_back_to_raw_view_no_alarm() {
     // SPEC TRI-2 / plans/phase-5-desk-adapter.md: drill bad-summarizer step 1.
     // Malformed, empty, and instruction-carrying summary outputs each return complete raw grouped view with zero alarms.
@@ -234,7 +229,6 @@ fn tri_02_bad_summarizer_falls_back_to_raw_view_no_alarm() {
 }
 
 #[test]
-#[ignore = "pending: triage"]
 fn drill_p5_bad_summarizer() {
     // plans/phase-5-desk-adapter.md Drill 3: `rolekit drill bad-summarizer`.
     let s = Sandbox::new();
