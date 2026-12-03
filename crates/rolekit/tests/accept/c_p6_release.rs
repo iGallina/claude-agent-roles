@@ -207,7 +207,6 @@ fn rel_05_build_generates_protocol_and_prompts_from_roster() {
 }
 
 #[test]
-#[ignore = "pending: release"]
 fn rel_06_required_docs_exist_and_cover_limits() {
     // SPEC REL-6 / plans/phase-6-release.md: docs::required_files_exist.
     // Docs include runbook, adapter guide, Section 16 limits, and anonymized failure catalog.

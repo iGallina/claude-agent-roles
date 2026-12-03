@@ -5,7 +5,6 @@ fn replacement() -> String {
 }
 
 #[test]
-#[ignore = "pending: lifecycle"]
 fn lif_1_lse_3_replace_holder_drill() {
     let trace = replacement();
     assert!(trace.contains("ack as generation 1 exits 2"));
@@ -37,7 +36,6 @@ fn lif_1_session_cannot_rotate_or_archive() {
 }
 
 #[test]
-#[ignore = "pending: lifecycle"]
 fn lif_2_cold_rotation_delivers_pending_report() {
     let trace = replacement();
     for outcome in [
@@ -75,13 +73,11 @@ fn lif_4_concurrent_rotations_leave_one_active_lease() {
 }
 
 #[test]
-#[ignore = "pending: lifecycle"]
 fn lif_5_closer_preserves_active_holder() {
     assert!(replacement().contains("the closer archived nothing"));
 }
 
 #[test]
-#[ignore = "pending: lifecycle"]
 fn lif_6_archive_lists_both_children_first() {
     let trace = replacement();
     let archived = trace.find("pm+x is archived").expect("archived parent");
@@ -94,7 +90,6 @@ fn lif_6_archive_lists_both_children_first() {
 }
 
 #[test]
-#[ignore = "pending: lifecycle"]
 fn lif_7_missing_holder_raises_one_alarm_over_two_ticks() {
     use rolekit::runner::{Fake, Runner};
     let s = super::Sandbox::new();

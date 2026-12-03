@@ -66,7 +66,6 @@ impl Admission {
 }
 
 #[test]
-#[ignore = "pending: spawn"]
 fn spn_1_worker_cannot_spawn_worker() {
     Admission::new("worker+parent").refused("worker+child", "SPN-1");
 }
@@ -169,13 +168,11 @@ fn spn_8_parent_can_select_only_roles_in_may_spawn() {
 }
 
 #[test]
-#[ignore = "pending: spawn"]
 fn spn_1_to_7_spawn_gates_drill() {
     drill("spawn-gates");
 }
 
 #[test]
-#[ignore = "pending: spawn"]
 fn spn_4_closed_pool_drill() {
     drill("closed-pool");
 }

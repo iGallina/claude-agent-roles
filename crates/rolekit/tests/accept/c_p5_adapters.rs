@@ -136,7 +136,6 @@ fn adp_05_no_full_enforcement_claim_when_not_all_enforced() {
 }
 
 #[test]
-#[ignore = "pending: adapters"]
 fn dsk_32_doctor_reports_wide_store_file_mode_as_blocker() {
     // SPEC DSK-32 / plans/phase-5-desk-adapter.md: doctor::store_file_mode.
     // Aggregate store file must be readable only by operator; wider mode is a release blocker.

@@ -12,7 +12,6 @@ fn denied(output: Output) -> String {
 }
 
 #[test]
-#[ignore = "pending: spawn"]
 fn grd_1_check_is_repeatable_and_leaves_store_untouched() {
     let s = Sandbox::new();
     let before = s.sql(".dump");
@@ -48,7 +47,6 @@ fn grd_2_runtime_guard_opens_one_wait_for_parent() {
 }
 
 #[test]
-#[ignore = "pending: spawn"]
 fn grd_3_hook_denies_bare_create_and_names_admitted_command() {
     let s = Sandbox::new();
     let hook = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../hooks/deny-bare-spawn.py");
