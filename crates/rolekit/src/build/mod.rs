@@ -187,39 +187,93 @@ pub fn render_protocol(protocol: &str, roles: &[(String, Role)]) -> Res<String> 
     ))
 }
 
-/// Everything `build` owns under `root`: prompts and `PROTOCOL.md`.
+/// The six role sources and `PROTOCOL.md`, embedded so a binary builds with no checkout.
+const EMBEDDED: [(&str, &str); 6] = [
+    (
+        "account-manager",
+        include_str!("../../../../roles/account-manager.md"),
+    ),
+    (
+        "chief-of-staff",
+        include_str!("../../../../roles/chief-of-staff.md"),
+    ),
+    (
+        "personal-assistant",
+        include_str!("../../../../roles/personal-assistant.md"),
+    ),
+    (
+        "project-manager",
+        include_str!("../../../../roles/project-manager.md"),
+    ),
+    (
+        "researcher",
+        include_str!("../../../../roles/researcher.md"),
+    ),
+    (
+        "task-worker",
+        include_str!("../../../../roles/task-worker.md"),
+    ),
+];
+const EMBEDDED_PROTOCOL: &str = include_str!("../../../../PROTOCOL.md");
+
+fn embedded_roles() -> Res<Vec<(String, Role)>> {
+    EMBEDDED
+        .iter()
+        .map(|(n, t)| parse(t, &format!("roles/{n}.md")).map(|r| (n.to_string(), r)))
+        .collect()
+}
+
+/// Everything `build` owns, from a checkout at `root`: prompts and `PROTOCOL.md`.
 pub fn render_all(root: &Path) -> Res<BTreeMap<String, String>> {
     let roles = load_roles(&root.join("roles"))?;
-    let mut out = render_prompts(&roles);
     let p = std::fs::read_to_string(root.join("PROTOCOL.md"))
         .or_else(|e| fail(DRIFT, format!("PROTOCOL.md: {e}")))?;
-    out.insert("PROTOCOL.md".into(), render_protocol(&p, &roles)?);
+    render_from(&roles, &p)
+}
+
+/// The same output from the sources embedded in this binary.
+pub fn render_embedded() -> Res<BTreeMap<String, String>> {
+    render_from(&embedded_roles()?, EMBEDDED_PROTOCOL)
+}
+
+fn render_from(roles: &[(String, Role)], protocol: &str) -> Res<BTreeMap<String, String>> {
+    let mut out = render_prompts(roles);
+    out.insert("PROTOCOL.md".into(), render_protocol(protocol, roles)?);
     Ok(out)
 }
 
-/// `rolekit build [--check] [--root DIR]`. `--check` exits 1 when a committed file is stale.
+/// `rolekit build [--check] [--root DIR] [--out DIR]`. Sources: `--root`, else `./roles` when it
+/// exists, else the copy embedded in the binary. Output goes to `--out`, else the source checkout
+/// (else the current directory). `--check` exits 1 when a file there is stale.
 pub fn main(args: &[String]) -> Res<i32> {
     let mut check = false;
-    let mut root: Option<PathBuf> = None;
+    let (mut root, mut out): (Option<PathBuf>, Option<PathBuf>) = (None, None);
     let mut it = args.iter();
     while let Some(a) = it.next() {
-        match a.as_str() {
-            "--check" => check = true,
-            "--root" => match it.next() {
-                Some(v) => root = Some(v.into()),
-                None => return fail(USAGE, "--root needs a value"),
-            },
+        let slot = match a.as_str() {
+            "--check" => {
+                check = true;
+                continue;
+            }
+            "--root" => &mut root,
+            "--out" => &mut out,
             other => return fail(USAGE, format!("rolekit build: unknown argument {other:?}")),
+        };
+        match it.next() {
+            Some(v) => *slot = Some(v.into()),
+            None => return fail(USAGE, format!("{a} needs a value")),
         }
     }
-    let root = match root {
-        Some(r) => r,
-        None => std::env::current_dir().or_else(|e| fail(ERR, e.to_string()))?,
+    let cwd = std::env::current_dir().or_else(|e| fail(ERR, e.to_string()))?;
+    let (rendered, source) = match root {
+        Some(r) => (render_all(&r)?, r),
+        None if cwd.join("roles").is_dir() => (render_all(&cwd)?, cwd.clone()),
+        None => (render_embedded()?, cwd.clone()),
     };
-    let rendered = render_all(&root)?;
+    let dest = out.unwrap_or(source);
     let mut stale = vec![];
     for (rel, text) in &rendered {
-        let target = root.join(rel);
+        let target = dest.join(rel);
         if std::fs::read_to_string(&target).ok().as_deref() == Some(text) {
             continue;
         }
@@ -243,6 +297,31 @@ pub fn main(args: &[String]) -> Res<i32> {
         rendered.len() - stale.len()
     );
     Ok(OK)
+}
+
+/// `rolekit init --preset FILE [...]`: the preset is checked as a roster, `init` runs on the other
+/// arguments, then the preset becomes `<home>/roster.json`. `None` when `--preset` is absent.
+pub fn init_preset(
+    home: &Path,
+    rest: &[String],
+    init: impl FnOnce(&[String]) -> Res<i32>,
+) -> Res<Option<i32>> {
+    let Some(i) = rest.iter().position(|a| a == "--preset") else {
+        return Ok(None);
+    };
+    let Some(file) = rest.get(i + 1) else {
+        return fail(USAGE, "--preset needs a file");
+    };
+    let text =
+        std::fs::read_to_string(file).or_else(|e| fail(USAGE, format!("preset {file}: {e}")))?;
+    serde_json::from_str::<crate::state::Roster>(&text)
+        .or_else(|e| fail(DRIFT, format!("preset {file} is not a roster: {e}")))?;
+    let mut left = rest.to_vec();
+    left.drain(i..=i + 1);
+    let code = init(&left)?;
+    std::fs::write(home.join("roster.json"), text)
+        .or_else(|e| fail(ERR, format!("roster.json: {e}")))?;
+    Ok(Some(code))
 }
 
 #[cfg(test)]

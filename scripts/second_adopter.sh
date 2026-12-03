@@ -12,20 +12,16 @@ run() {
   if "$@" >/dev/null 2>&1; then echo "ok    $label"; else echo "FAIL  $label"; fail=1; fi
 }
 run "rolekit --version" "$BIN" --version
-ROLEKIT_HOME="$("$BIN" init --sandbox 2>/dev/null | tail -n 1)"
-if [ -z "$ROLEKIT_HOME" ] || [ ! -d "$ROLEKIT_HOME" ]; then
-  ROLEKIT_HOME="$(mktemp -d)"
-  echo "FAIL  init --sandbox (using a plain temp home)"; fail=1
-fi
+ROLEKIT_HOME="$(mktemp -d)"
 export ROLEKIT_HOME ROLEKIT_RUNNER=fake
+run "init --sandbox" "$BIN" init --sandbox
 run "solo preset loads (default roster)" "$BIN" list
-cp presets/six-roles.json "$ROLEKIT_HOME/roster.json"
-run "six-roles preset loads" "$BIN" list
-rm -f "$ROLEKIT_HOME/roster.json"
+run "six-roles preset loads" "$BIN" init --sandbox --preset presets/six-roles.json
+run "six-roles roster lists" "$BIN" list
 for d in blind-reader lost-reply door-replay replace-holder spawn-gates closed-pool desk-flood bad-summarizer; do
   run "drill $d" "$BIN" drill "$d"
 done
-run "adapter --fixture paseo" "$BIN" adapter --fixture paseo
+run "drill adapter --fixture paseo" "$BIN" drill adapter --fixture paseo
 run "doctor" "$BIN" doctor
 run "build --check" "$BIN" build --check
 run "python tests" python3 -m unittest discover -s tests
