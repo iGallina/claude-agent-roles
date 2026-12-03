@@ -120,7 +120,7 @@ mod tests {
     #[test]
     fn length_limit() {
         let seg = "a".repeat(31);
-        let ok = vec![seg.as_str(); 4].join("+"); // 4 * 31 + 3 = 127 bytes
+        let ok = [seg.as_str(); 4].join("+"); // 4 * 31 + 3 = 127 bytes
         assert!(is_role_key(&ok), "{}", ok.len());
         let long = format!("{ok}+bb"); // 130 bytes
         assert!(long.len() > 128);

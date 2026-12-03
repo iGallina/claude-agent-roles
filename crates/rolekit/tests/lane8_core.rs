@@ -225,3 +225,29 @@ fn f13_tick_now_twice_is_exit_1() {
     ]);
     assert_eq!(r.code, 1, "{}", r.err);
 }
+
+#[test]
+fn f01_interim_a_session_cannot_set_retire_or_sweep() {
+    let b = Box_::sandbox();
+    let id = set_holder(&b);
+    let s = [("ROLEKIT_SESSION", id.as_str())];
+    for args in [
+        vec![
+            "set",
+            "task-worker+other",
+            id.as_str(),
+            "--name",
+            "n",
+            "--desc",
+            "d",
+        ],
+        vec!["retire", KEY],
+        vec!["sweep"],
+    ] {
+        let r = b.run_at(common::T0, &args, &s);
+        assert_eq!(r.code, 2, "{args:?}: {}", r.err);
+        assert!(r.err.contains("GEN-6"), "{args:?}: {}", r.err);
+    }
+    // The operator still can.
+    assert_eq!(b.run(&["retire", KEY]).code, 0);
+}

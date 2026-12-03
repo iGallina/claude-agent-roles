@@ -228,6 +228,17 @@ fn run(args: &[String]) -> Res<i32> {
     }
     // The whole command line is checked before the roster or the store is read.
     let a = parse_cmd(cmd, rest)?;
+    // GEN-6, interim until the owner settles what identifies the operator (council Q1): the
+    // operator verbs of this module refuse a caller that carries `ROLEKIT_SESSION`.
+    if matches!(cmd.as_str(), "set" | "retire" | "sweep")
+        && std::env::var("ROLEKIT_SESSION").is_ok_and(|s| !s.is_empty())
+    {
+        return crate::error::refuse_why(
+            "GEN-6",
+            format!("`{cmd}` is an operator verb and the caller is a session"),
+            "run it without ROLEKIT_SESSION",
+        );
+    }
     let roster = Roster::load(&home)?;
     let runner = runner::from_env(&home)?;
     let ctx = Ctx {
