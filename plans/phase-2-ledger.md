@@ -21,7 +21,7 @@ In the same change, after each exit test passes:
 
 - the JSONL queue for each session id
 - `paseo-inbox.py` (shadow first)
-- session ids written in briefs
+- hard-coded session ids in briefs and scripts
 
 ## Dependencies
 

@@ -36,7 +36,7 @@ This table is the single source for every name that code shares. A builder MUST 
 | Monitor output | `ALARM <name> <state>`, `RECOVERED <name> <proof>` | One line of `tick` or `beat` stdout for each episode start and each episode end. |
 | Session labels | `role`, `spawned_by_role`, `scope` | The adapter attaches all three at `spawn`. |
 | Capability level | `enforced`, `detected`, `open` | One level for each verb: `spawn`, `send`, `report`, `rotate`, `archive`, `gate`. `enforced` = a harness hook denies a call that does not pass through `rolekit`. `detected` = `tick` finds the effect in one tick and raises one alarm. `open` = neither. |
-| Tables | `roster`, `leases`, `messages`, `monitors`, `pools`, `events`, `desk_items` | One SQLite file under `ROLEKIT_HOME`. Each row of each table except `roster` has a non-empty `scope`. |
+| Tables | `leases`, `messages`, `monitors`, `pools`, `events`, `desk_items` | One SQLite file under `ROLEKIT_HOME`. Each row of each table has a non-empty `scope`. |
 | Desk item | `key`, `scope`, `project`, `kind`, `state`, `title`, `description`, `options`, `door`, `priority`, `due_at`, `latest_safe_answer_at`, `assignee`, `reporter`, `labels`, `notes`, `est_minutes`, `links`, `dedupe_key`, `origin_order_id`, `filter_evidence`, `created_at`, `updated_at` | One row of `desk_items` (Phase 5, Section 12.6). `kind` is `decision` or `hands`. `filter_evidence` is `hands` or `owner-only`. |
 | Desk item `state` | `admitted`, `advisor_review`, `owner_queue`, `decided`, `awaiting_receipt`, `closed`, `withdrawn`, `superseded`, `expired` | Closed set. |
 | Desk counters | `reached_owner_7d`, `closed_by_owner_7d`, `defects`, `misses`, `hops_per_ask`, `two_way_reached_owner` | Printed by `rolekit status`. |
@@ -89,8 +89,8 @@ General requirements:
 
 | ID | Tag | Ph | Requirement |
 |---|---|---|---|
-| GEN-1 | CODE | 1 | When `ROLEKIT_HOME` is unset, every command MUST exit non-zero and MUST write no file. |
-| GEN-2 | CODE | 1 | A test or a drill MUST run only on a `ROLEKIT_HOME` that `rolekit init --sandbox` made, and only with the `fake` adapter. |
+| GEN-1 | CODE | 1 | When `ROLEKIT_HOME` is unset, every command except `help` and `version` MUST exit non-zero and MUST write no file. `build` MUST have `--out` or a `roles/` directory, and MUST NOT replace a file that has no generated-file note. |
+| GEN-2 | CODE | 1 | A test or a drill MUST run only on a `ROLEKIT_HOME` that `rolekit init --sandbox` made, and only with an offline adapter: `fake`, the `cli` adapter in the sandbox, or a `paseo` replay. A live daemon or a network adapter MUST be refused. |
 | GEN-3 | CODE | 1 | A command MUST exit `0` when accepted, `2` when a rule refuses it, and `1` on any other error. A refusal MUST print the requirement ID and the valid command. |
 | GEN-4 | CODE | 1 | The binary MUST embed its git SHA. `rolekit version` MUST print it. |
 | GEN-5 | CODE | 1 | The CLI clock MUST stamp every time field. `tick --now <time>` MUST replace the clock for that call. |
@@ -121,7 +121,7 @@ alnum     = %x61-7A / %x30-39 ; lowercase ASCII a-z, digits 0-9
 |---|---|---|
 | `monitors` | 1 | One row for each monitored source: deadline, state, episode, repeat counter. |
 | `events` | 1 | Append-only audit log. |
-| `roster` | 2 | Role types, `may_spawn` edges, thresholds, caps and the door table, loaded from a git-tracked file or a preset. |
+| roster file | 2 | A file, not a table: role types, `may_spawn` edges, thresholds and caps, loaded from a git-tracked file or a preset. |
 | `leases` | 2 | One row for each role key: holder, generation, state. |
 | `messages` | 2 | Envelopes: deliveries, receipts, outcomes, origin and decided records, outward sends. |
 | `pools` | 4 | Provider and account capacity: allowed scopes, `closed_until`, work-in-progress limit. |
@@ -130,7 +130,7 @@ alnum     = %x61-7A / %x30-39 ; lowercase ASCII a-z, digits 0-9
 | ID | Tag | Ph | Requirement |
 |---|---|---|---|
 | STO-1 | CODE | 1 | `rolekit` MUST keep one SQLite file in WAL mode under `ROLEKIT_HOME`. |
-| STO-2 | CODE | 1 | Each row of each table except `roster` MUST have a non-empty `scope`. |
+| STO-2 | CODE | 1 | Each row of each table MUST have a non-empty `scope`. |
 | STO-3 | CODE | 1 | Code MUST write one `events` row for each state transition, each refusal and each policy change. No command MAY change or delete an `events` row. |
 | STO-4 | CODE | 2 | Message content MUST stay in the file at `payload_path`. A store row MUST NOT hold payload text. |
 | STO-5 | CODE | 2 | A session id MUST exist only in `leases.holder_session_id`. Code MUST read it only when it calls the adapter. |
@@ -186,7 +186,7 @@ No program decides whether an arbitrary action is reversible. Code therefore dec
 | DOOR-6 | CODE | 2 | The effector `unknown` MUST give `one-way`. Code MUST increment `false_one_way` when the operator marks that result reversible. |
 | DOOR-7 | MODEL | 2 | A model MAY raise a door to `one-way` with `ask --raise`. Code MUST refuse (`2`) each input that lowers a door. |
 | DOOR-8 | CODE | 2 | When a `WAIT` row has no state change for `T` (default 15 minutes), `tick` MUST route it to the parent of `to_role` and print one alarm. |
-| DOOR-9 | CODE | 2 | The door table MUST be data in the roster, with one test for each row. |
+| DOOR-9 | CODE | 2 | The door table MUST be one JSON file that every guard loads, with one test for each row. |
 | DOOR-10 | MODEL | 2 | For a question with no effector, a model MAY select one topic from the closed owner-topic registry. A topic outside the registry MUST exit `2`. With no topic, the row waits for `reply_to_role` and MUST NOT become a desk item. |
 | DOOR-11 | CODE | 2 | `rolekit decided` MUST list each `decided` row with its `undo` until `override_until`. |
 | DOOR-12 | MODEL | 2 | After `WAIT`, the asker SHOULD record a state from which it can continue, and SHOULD take other work. The `WAIT` output MUST print this instruction on its second line. |

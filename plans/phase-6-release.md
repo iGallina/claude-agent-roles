@@ -29,7 +29,7 @@ The plan requires: a stranger runs each drill from the README with no account an
 The machine has no private file, no model key and no account. It has no network after the download of the binary or the source.
 
 1. Download or build `rolekit` from `README.md` alone.
-2. Run `rolekit init --sandbox`. `presets/solo.json` loads as the roster with no other file. Then load `presets/six-roles.json`.
+2. Set `ROLEKIT_HOME` to a fresh temporary directory. Run `rolekit init --sandbox`. `presets/solo.json` loads as the roster with no other file. Then load `presets/six-roles.json`.
 3. Run `cargo test` (from source) and each drill: `blind-reader`, `lost-reply`, `door-replay`, `replace-holder`, `spawn-gates`, `closed-pool`, `desk-flood`, `adapter --fixture paseo`, `bad-summarizer`. Each exits `0`.
 4. Run `rolekit doctor`. It prints the embedded SHA and the capability level of each verb.
 5. Run `python3 scripts/leak_scan.py`. It prints `leak-scan: 0 hits`.
