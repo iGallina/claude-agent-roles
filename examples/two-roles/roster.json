@@ -1,6 +1,35 @@
 {
   "roles": {
-    "project-manager": {"kind": "perennial", "area_required": true},
-    "task-worker": {"kind": "ephemeral"}
+    "project-manager": {
+      "kind": "perennial",
+      "area_required": true,
+      "provider": "default",
+      "pool": "default",
+      "scope": "default",
+      "may_spawn": [
+        "task-worker"
+      ]
+    },
+    "task-worker": {
+      "kind": "ephemeral",
+      "provider": "default",
+      "pool": "default",
+      "scope": "default",
+      "may_spawn": [],
+      "parent": "project-manager",
+      "unattended": true,
+      "permission_preset": "task-worker",
+      "allowed_two_way": [
+        "read",
+        "sandbox-test",
+        "report"
+      ]
+    }
+  },
+  "provider_model_map": {
+    "default": {
+      "options": [],
+      "models": []
+    }
   }
 }

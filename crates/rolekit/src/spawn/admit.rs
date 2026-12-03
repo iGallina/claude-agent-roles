@@ -1,7 +1,7 @@
 //! Spawn admission engine (SPN-1..8, ORG-1/2, LSE-1..3, STO-2..4).
 use crate::clock;
 use crate::error::{ERR, Res, fail};
-use crate::pools::{Pool, append_event, get_pool, increment_wip, list_pools};
+use crate::pools::{Pool, append_event, bind_pool, get_pool, list_pools};
 use crate::runner::Runner;
 use crate::spawn::spec::{
     LeaseRow, Origin, SpawnRoster, get_active_lease_by_role, get_active_lease_by_session,
@@ -23,6 +23,8 @@ pub struct SpawnRequest {
     pub pool: Option<String>,
     pub brief_text: String,
     pub operator_origin: Option<Origin>,
+    /// `--re <ROW>`: the order this spawn serves; its origin is the one the child carries (ORG-2).
+    pub re: Option<i64>,
     pub now_secs: i64,
     pub briefs_dir: PathBuf,
 }
@@ -203,6 +205,28 @@ fn select_pool(
     )))
 }
 
+/// The origin of row `row` when it is addressed to `role_key` (`None`: no such row for this caller).
+fn origin_of_row(conn: &Connection, row: i64, role_key: &str) -> Res<Option<Option<Origin>>> {
+    use rusqlite::OptionalExtension;
+    let raw: Option<Option<String>> = conn
+        .query_row(
+            "SELECT origin FROM messages WHERE id = ?1 AND to_role = ?2",
+            params![row, role_key],
+            |r| r.get(0),
+        )
+        .optional()
+        .or_else(|e| fail(ERR, format!("query origin of row failed: {e}")))?;
+    match raw {
+        None => Ok(None),
+        Some(None) => Ok(Some(None)),
+        Some(Some(text)) => {
+            Ok(Some(Some(serde_json::from_str(&text).or_else(|e| {
+                fail(ERR, format!("corrupt origin json in store: {e}"))
+            })?)))
+        }
+    }
+}
+
 fn render_brief(origin: Option<&Origin>, brief_text: &str) -> String {
     let mut out = String::new();
     if let Some(orig) = origin {
@@ -225,7 +249,28 @@ fn render_brief(origin: Option<&Origin>, brief_text: &str) -> String {
     out
 }
 
+/// One admission, one transaction: the lease check, the runner call, the lease insert and the pool
+/// count commit together or not at all, so two spawns of one key leave one session and one lease
+/// (SPN-6, LSE-1). A refusal commits its event row; an error rolls everything back.
 pub fn admit_spawn(
+    conn: &Connection,
+    runner: &dyn Runner,
+    roster: &SpawnRoster,
+    req: &SpawnRequest,
+) -> Res<Result<SpawnAccepted, SpawnRefusal>> {
+    if !conn.is_autocommit() {
+        return admit_inner(conn, runner, roster, req);
+    }
+    conn.execute_batch("BEGIN IMMEDIATE")
+        .or_else(|e| fail(ERR, format!("spawn transaction failed to start: {e}")))?;
+    let out = admit_inner(conn, runner, roster, req);
+    let end = if out.is_ok() { "COMMIT" } else { "ROLLBACK" };
+    conn.execute_batch(end)
+        .or_else(|e| fail(ERR, format!("spawn transaction {end} failed: {e}")))?;
+    out
+}
+
+fn admit_inner(
     conn: &Connection,
     runner: &dyn Runner,
     roster: &SpawnRoster,
@@ -265,7 +310,7 @@ pub fn admit_spawn(
     };
 
     // 2. Resolve caller from ROLEKIT_SESSION (GEN-6), enforce SPN-1 / SPN-8 / ORG-1 / LSE-3.
-    let (caller_role, scope, origin) = match &req.caller_session {
+    let (caller_role, scope, origin, sender_generation) = match &req.caller_session {
         Some(sid) if !sid.trim().is_empty() => {
             if req.operator_origin.is_some() {
                 return refuse(
@@ -361,8 +406,32 @@ pub fn admit_spawn(
                 }
                 _ => caller_lease.scope.clone(),
             };
-            let parent_origin = latest_origin_for_role(conn, &caller_lease.role_key)?;
-            (caller_lease.role_key, resolved_scope, parent_origin)
+            let parent_origin = match req.re {
+                Some(row) => match origin_of_row(conn, row, &caller_lease.role_key)? {
+                    Some(o) => o,
+                    None => {
+                        return refuse(
+                            conn,
+                            &caller_lease.scope,
+                            &caller_lease.role_key,
+                            &now_str,
+                            "ORG-2",
+                            format!(
+                                "row {row} is not addressed to {:?}, so it cannot be the order of this spawn",
+                                caller_lease.role_key
+                            ),
+                            "rolekit spawn --role <ROLE_KEY> --re <ROW_ID>",
+                        );
+                    }
+                },
+                None => latest_origin_for_role(conn, &caller_lease.role_key)?,
+            };
+            (
+                caller_lease.role_key,
+                resolved_scope,
+                parent_origin,
+                caller_lease.generation,
+            )
         }
         _ => {
             let resolved_scope = req
@@ -375,6 +444,7 @@ pub fn admit_spawn(
                 "operator".to_string(),
                 resolved_scope,
                 req.operator_origin.clone(),
+                0,
             )
         }
     };
@@ -408,25 +478,32 @@ pub fn admit_spawn(
         );
     }
 
-    // 4. SPN-5: Unattended role must carry a permission preset.
-    if target_spec.unattended
-        && target_spec
-            .permission_preset
-            .as_deref()
-            .unwrap_or("")
-            .trim()
-            .is_empty()
-    {
+    // 4. SPN-5: Unattended role must carry a permission preset that `presets generate` makes:
+    //    one for each role type of the roster (PRE-1).
+    let preset = target_spec
+        .permission_preset
+        .as_deref()
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    if target_spec.unattended && (preset.is_empty() || !roster.roles.contains_key(&preset)) {
         return refuse(
             conn,
             &scope,
             &caller_role,
             &now_str,
             "SPN-5",
-            format!(
-                "unattended role {:?} has no permission preset",
-                parsed_target.role_type
-            ),
+            if preset.is_empty() {
+                format!(
+                    "unattended role {:?} has no permission preset",
+                    parsed_target.role_type
+                )
+            } else {
+                format!(
+                    "unattended role {:?} names permission preset {preset:?}, which presets generate does not make",
+                    parsed_target.role_type
+                )
+            },
             "rolekit presets generate",
         );
     }
@@ -518,15 +595,28 @@ pub fn admit_spawn(
             caller_role,
             parsed_target.raw,
             scope,
-            generation,
+            sender_generation,
             origin_json,
             brief_path_str,
             now_str,
         ],
     )
     .or_else(|e| fail(ERR, format!("insert delegate envelope failed: {e}")))?;
+    // MSG-1: the brief reached the child, so the row carries its delivery record.
+    conn.execute(
+        "INSERT INTO message_records (message_id, record, role_key, generation, scope, at)
+         VALUES (?1, 'delivery', ?2, ?3, ?4, ?5)",
+        params![
+            conn.last_insert_rowid(),
+            parsed_target.raw,
+            generation,
+            scope,
+            now_str
+        ],
+    )
+    .or_else(|e| fail(ERR, format!("insert delivery record failed: {e}")))?;
 
-    increment_wip(conn, &pool.name, &now_str)?;
+    bind_pool(conn, &parsed_target.raw, &pool.name)?;
     append_event(
         conn,
         &scope,

@@ -107,6 +107,32 @@ pub struct Role {
 pub struct ProviderEntry {
     #[serde(default)]
     pub options: Vec<String>,
+    /// The models the provider lists: a name list, or a map of name to the options that model accepts.
+    #[serde(default)]
+    pub models: ModelList,
+}
+
+/// `models` of a provider entry: names only, or names with their own options.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(untagged)]
+pub enum ModelList {
+    Names(Vec<String>),
+    Map(BTreeMap<String, Vec<String>>),
+}
+
+impl Default for ModelList {
+    fn default() -> Self {
+        ModelList::Names(Vec::new())
+    }
+}
+
+impl ModelList {
+    pub fn into_map(&self) -> BTreeMap<String, Vec<String>> {
+        match self {
+            ModelList::Names(v) => v.iter().map(|n| (n.clone(), Vec::new())).collect(),
+            ModelList::Map(m) => m.clone(),
+        }
+    }
 }
 
 /// Caps of the `desk` section of `roster.json` (DSK caps); an absent field keeps the code default.
