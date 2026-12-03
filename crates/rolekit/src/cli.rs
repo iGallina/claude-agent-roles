@@ -20,6 +20,7 @@ const USAGE_TEXT: &str = "usage: rolekit <command>
   sweep                                drop archived or gone ephemeral entries
   report ask answer escalate delegate pending ack send deliver status drill   ledger verbs
   drill <name>                         blind-reader lost-reply replace-holder spawn-gates closed-pool adapter desk-flood
+  build [--check] [--root DIR]         generate role prompts and the PROTOCOL.md roster block
 key: <role> | <role>+<area> | <role>/<task name> (ephemeral roles)
   desk <view|audit-sample> --scope S   owner desk view or weekly audit sample
   drill desk-flood --steps 6-8          offline executor-lane drill
@@ -144,6 +145,10 @@ fn run(args: &[String]) -> Res<i32> {
             return Ok(OK);
         }
         _ => {}
+    }
+    // `build` reads the repository, never the store: no guard, no roster.
+    if cmd == "build" {
+        return crate::build::main(rest);
     }
     let home = guard::check()?;
     if cmd == "drill" {
