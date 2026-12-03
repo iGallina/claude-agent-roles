@@ -61,14 +61,12 @@ pub fn rotate_cold(d: &Deps, role_key: &str, generation: u64, healthy: bool) -> 
     } else {
         None
     };
-    let labels = vec![
-        format!("role={role_key}"),
-        format!(
-            "spawned_by_role={}",
-            old.spawned_by_role.clone().unwrap_or_default()
-        ),
-        format!("scope={}", old.scope),
-    ];
+    // A label with no value is not set: `spawned_by_role=` would read as a parent named "".
+    let mut labels = vec![format!("role={role_key}")];
+    if let Some(p) = old.spawned_by_role.as_deref().filter(|p| !p.is_empty()) {
+        labels.push(format!("spawned_by_role={p}"));
+    }
+    labels.push(format!("scope={}", old.scope));
     let session = match d.runner.spawn(&labels) {
         Ok(s) => s,
         Err(e) => {
@@ -76,25 +74,75 @@ pub fn rotate_cold(d: &Deps, role_key: &str, generation: u64, healthy: bool) -> 
             return Err(e);
         }
     };
-    let new = d.leases.finish_rotation(role_key, &session)?;
-    let open = d.msgs.open_for(role_key);
-    d.runner.send(
-        &session,
-        &brief(
-            &new,
-            d.state.read(role_key).as_deref(),
-            &open,
-            note.as_deref(),
-        ),
-    )?;
+    complete(d, &old, &session, note.as_deref())
+}
+
+/// The part of a rotation after the new session exists: bind it, brief it, deliver the open
+/// rows of the same scope, archive the old holder. A failure after `finish_rotation` does not
+/// undo the new lease: the old holder is still archived, a failed send leaves the row open for
+/// `deliver`, and a failed brief archives the new session so the next `tick` raises the alarm.
+fn complete(d: &Deps, old: &Lease, session: &str, note: Option<&str>) -> Res<Lease> {
+    let role_key = old.role_key.as_str();
+    let new = match d.leases.finish_rotation(role_key, session) {
+        Ok(n) => n,
+        Err(e) => {
+            let _ = d.runner.archive(session);
+            d.leases.abort_rotation(role_key);
+            return Err(e);
+        }
+    };
+    // MSG-6: a row of another scope stays with its own queue.
+    let open: Vec<Message> = d
+        .msgs
+        .open_for(role_key)
+        .into_iter()
+        .filter(|m| m.scope == new.scope)
+        .collect();
+    let sent = d.runner.send(
+        session,
+        &brief(&new, d.state.read(role_key).as_deref(), &open, note),
+    );
+    if let Err(e) = sent {
+        let _ = d.runner.archive(session);
+        let _ = d.runner.archive(&old.holder_session_id);
+        return Err(e);
+    }
     for m in &open {
-        d.runner.send(
-            &session,
-            &format!("ROW {} {} from {}", m.id, m.kind, m.from_role),
-        )?;
-        d.msgs.mark_delivered(m.id);
+        let text = format!("ROW {} {} from {}", m.id, m.kind, m.from_role);
+        match d.runner.send(session, &text) {
+            Ok(()) => d.msgs.mark_delivered(m, &new),
+            Err(e) => eprintln!("rolekit: rotate: row {} not delivered: {e}", m.id),
+        }
     }
     // The old session is archived, never sent to. A failed archive does not undo the rotation.
     let _ = d.runner.archive(&old.holder_session_id);
     Ok(new)
+}
+
+/// A rotation that a crash left in `rotating` (`LIF-4`). A live session that carries the role
+/// label and is not the old holder becomes the new holder; with none, the old holder stays.
+/// Returns the line for stdout.
+pub fn recover(d: &Deps, old: &Lease) -> Res<String> {
+    let key = old.role_key.as_str();
+    let found = d
+        .runner
+        .list(&[format!("role={key}")])?
+        .into_iter()
+        .find(|s| *s != old.holder_session_id);
+    match found {
+        Some(session) => {
+            let new = complete(d, old, &session, None)?;
+            Ok(format!(
+                "RECOVERED {key} generation {} (rotation finished)",
+                new.generation
+            ))
+        }
+        None => {
+            d.leases.abort_rotation(key);
+            Ok(format!(
+                "RECOVERED {key} generation {} (rotation aborted)",
+                old.generation
+            ))
+        }
+    }
 }

@@ -35,10 +35,11 @@ pub fn archive_role(d: &Deps, role_key: &str, out: &mut dyn FnMut(&str)) -> Res<
 pub fn closer(d: &Deps, candidates: &[String]) -> Res<Vec<String>> {
     let mut done = Vec::new();
     for s in candidates {
-        let holds = d
-            .leases
-            .find_by_session(s)
-            .is_some_and(|l| matches!(l.state, LeaseState::Active | LeaseState::Rotating));
+        let lease = d.leases.find_by_session(s);
+        // A store error reads as "no lease": it must never make an active holder look free.
+        d.leases.take_error()?;
+        let holds =
+            lease.is_some_and(|l| matches!(l.state, LeaseState::Active | LeaseState::Rotating));
         if !holds {
             d.runner.archive(s)?;
             done.push(s.clone());

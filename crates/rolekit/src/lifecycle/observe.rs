@@ -54,19 +54,113 @@ pub trait DoneWhen {
     fn exit_code(&self, command: &str) -> Res<i32>;
 }
 
-/// `sh -c <command>`.
-pub struct ShellDoneWhen;
+/// Seconds a `done_when` command may run before it counts as a failure.
+pub const DONE_WHEN_TIMEOUT_SECS: u64 = 60;
+/// Test override of the limit above.
+pub const DONE_WHEN_TIMEOUT_VAR: &str = "ROLEKIT_DONE_WHEN_TIMEOUT_SECS";
+
+/// `sh -c <command>` in `dir` (when given), with a time limit. A command over the limit is
+/// killed with its process group and counts as exit `124`.
+#[derive(Default)]
+pub struct ShellDoneWhen {
+    pub dir: Option<std::path::PathBuf>,
+}
+
+impl ShellDoneWhen {
+    pub fn in_dir(dir: &std::path::Path) -> ShellDoneWhen {
+        ShellDoneWhen {
+            dir: Some(dir.to_path_buf()),
+        }
+    }
+}
 
 impl DoneWhen for ShellDoneWhen {
     fn exit_code(&self, command: &str) -> Res<i32> {
-        match std::process::Command::new("sh")
-            .arg("-c")
+        use std::os::unix::process::CommandExt;
+        use std::process::Stdio;
+        let limit = std::env::var(DONE_WHEN_TIMEOUT_VAR)
+            .ok()
+            .and_then(|v| v.parse::<u64>().ok())
+            .unwrap_or(DONE_WHEN_TIMEOUT_SECS);
+        let mut c = std::process::Command::new("sh");
+        c.arg("-c")
             .arg(command)
-            .status()
-        {
-            Ok(s) => Ok(s.code().unwrap_or(1)),
-            Err(e) => fail(ERR, format!("done_when could not start: {e}")),
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .process_group(0);
+        if let Some(d) = &self.dir {
+            c.current_dir(d);
         }
+        let mut child = match c.spawn() {
+            Ok(ch) => ch,
+            Err(e) => return fail(ERR, format!("done_when could not start: {e}")),
+        };
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(limit);
+        loop {
+            match child.try_wait() {
+                Ok(Some(s)) => return Ok(s.code().unwrap_or(1)),
+                Ok(None) if std::time::Instant::now() < end => {
+                    std::thread::sleep(std::time::Duration::from_millis(20))
+                }
+                Ok(None) => {
+                    let _ = std::process::Command::new("kill")
+                        .args(["-KILL", &format!("-{}", child.id())])
+                        .status();
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Ok(124);
+                }
+                Err(e) => return fail(ERR, format!("done_when could not be read: {e}")),
+            }
+        }
+    }
+}
+
+/// Role state files and notes under the home (`LIF-2`, `LIF-3`): `state/<role_key>.md` and
+/// `notes/<role_key>/<generation>.md`. A read is bounded and never waits.
+pub struct FileInputs {
+    pub home: std::path::PathBuf,
+}
+
+/// Longest state file a cold start reads, in bytes.
+pub const STATE_MAX: u64 = 32 * 1024;
+
+fn read_bounded(path: &std::path::Path, max: u64) -> Option<String> {
+    use std::io::Read;
+    let mut buf = Vec::new();
+    std::fs::File::open(path)
+        .ok()?
+        .take(max)
+        .read_to_end(&mut buf)
+        .ok()?;
+    let text = String::from_utf8_lossy(&buf).trim_end().to_string();
+    (!text.is_empty()).then_some(text)
+}
+
+impl NoteSource for FileInputs {
+    fn note(&self, role_key: &str, generation: u64) -> Option<String> {
+        if !super::authority::valid_role_key(role_key) {
+            return None;
+        }
+        let p = self
+            .home
+            .join("notes")
+            .join(role_key)
+            .join(format!("{generation}.md"));
+        read_bounded(&p, super::rotate::NOTE_MAX as u64 * 2)
+    }
+}
+
+impl RoleState for FileInputs {
+    fn read(&self, role_key: &str) -> Option<String> {
+        if !super::authority::valid_role_key(role_key) {
+            return None;
+        }
+        read_bounded(
+            &self.home.join("state").join(format!("{role_key}.md")),
+            STATE_MAX,
+        )
     }
 }
 

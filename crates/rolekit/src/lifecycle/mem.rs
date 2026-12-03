@@ -153,6 +153,16 @@ impl LeaseStore for MemLeases {
         }
     }
 
+    fn stale_rotating(&self) -> Vec<Lease> {
+        self.rows
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|l| l.state == LeaseState::Rotating)
+            .cloned()
+            .collect()
+    }
+
     fn set_vacant(&self, role_key: &str, generation: u64) -> bool {
         let mut rows = self.rows.lock().unwrap();
         match rows.iter_mut().find(|l| {
@@ -223,13 +233,13 @@ impl MessageStore for MemMessages {
             .collect()
     }
 
-    fn mark_delivered(&self, id: u64) {
+    fn mark_delivered(&self, m: &Message, _to: &Lease) {
         if let Some(m) = self
             .rows
             .lock()
             .unwrap()
             .iter_mut()
-            .find(|m| m.id == id && m.status == MsgStatus::Queued)
+            .find(|r| r.id == m.id && r.status == MsgStatus::Queued)
         {
             m.status = MsgStatus::Delivered;
         }
@@ -247,11 +257,12 @@ impl MessageStore for MemMessages {
         }
     }
 
-    fn has_report_from(&self, from_role: &str) -> bool {
-        self.rows
-            .lock()
-            .unwrap()
-            .iter()
-            .any(|m| m.kind == "report" && m.from_role == from_role)
+    fn has_report_from(&self, from_role: &str, generation: u64) -> bool {
+        self.rows.lock().unwrap().iter().any(|m| {
+            m.kind == "report"
+                && m.from_role == from_role
+                && m.generation == generation
+                && m.report_state.as_deref() == Some("DONE")
+        })
     }
 }

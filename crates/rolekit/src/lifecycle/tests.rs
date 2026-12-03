@@ -120,6 +120,8 @@ impl World {
             generation: 1,
             status: MsgStatus::Queued,
             payload_path: format!("payloads/{from}.md"),
+            scope: "area-a".into(),
+            report_state: (kind == "report").then(|| "DONE".to_string()),
             origin: origin.map(String::from),
         })
     }
@@ -163,7 +165,7 @@ fn cold_rotation_starts_from_ledger_and_state_file_with_zero_calls_to_old() {
     let w = World::new();
     let a = w.bind("pm+x", None, Kind::Perennial, None);
     w.inputs.put_state("pm+x", "NEXT: finish the review");
-    let row = w.enqueue("report", "worker+one", "pm+x", Some("Ian: ship it"));
+    let row = w.enqueue("report", "worker+one", "pm+x", Some("owner: ship it"));
     w.obs.cannot_take_turn(&a);
     let r = tick(&w.deps(), &Policy::new(1000)).unwrap();
     assert_eq!(
@@ -179,7 +181,7 @@ fn cold_rotation_starts_from_ledger_and_state_file_with_zero_calls_to_old() {
     );
     let inbox = w.runner.inner.inbox(&lease.holder_session_id).join("\n");
     assert!(inbox.contains("NEXT: finish the review"), "{inbox}");
-    assert!(inbox.contains("ORIGIN Ian: ship it"), "{inbox}");
+    assert!(inbox.contains("ORIGIN owner: ship it"), "{inbox}");
     assert!(inbox.contains(&format!("ROW {} report", row.id)), "{inbox}");
     assert_eq!(w.msgs.get(row.id).unwrap().status, MsgStatus::Delivered);
     assert_eq!(w.runner.inner.inspect(&a).unwrap(), Agent::Archived);

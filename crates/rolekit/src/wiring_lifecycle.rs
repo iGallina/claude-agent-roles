@@ -3,6 +3,7 @@
 use crate::error::Res;
 use crate::ledger::db;
 use crate::lifecycle::model::*;
+use crate::lifecycle::observe::{FileInputs, ShellDoneWhen};
 use crate::state::{Kind, Roster};
 use rusqlite::{Connection, OptionalExtension, params};
 
@@ -18,7 +19,12 @@ pub struct SqlLeases<'a> {
     pub conn: &'a Connection,
     pub roster: &'a Roster,
     pub now: String,
+    /// First store error of a read that answered with an empty list (see `LeaseStore::take_error`).
+    err: std::cell::RefCell<Option<String>>,
 }
+
+/// A rotation that stays `rotating` this long, in seconds, is a crash leftover (`LIF-4`).
+pub const ROTATION_GRACE_SECS: i64 = 300;
 
 const COLS: &str = "role_key, generation, state, holder_session_id, spawned_by_role, reply_to_role, scope, done_when";
 
@@ -31,11 +37,41 @@ fn state_of(s: &str) -> LeaseState {
     }
 }
 
+impl<'a> SqlLeases<'a> {
+    pub fn new(conn: &'a Connection, roster: &'a Roster, now: String) -> SqlLeases<'a> {
+        SqlLeases {
+            conn,
+            roster,
+            now,
+            err: Default::default(),
+        }
+    }
+
+    fn fail_read(&self, e: rusqlite::Error) {
+        self.err.borrow_mut().get_or_insert(e.to_string());
+    }
+
+    /// One `events` row for a lease transition (STO-3), in the transaction of the caller.
+    fn event(&self, kind: &str, scope: &str, role_key: &str, detail: serde_json::Value) {
+        let detail = serde_json::json!({ "role_key": role_key, "detail": detail }).to_string();
+        if let Err(e) = self.conn.execute(
+            "INSERT INTO events (scope, kind, subject, detail_json, created_at) VALUES (?1, ?2, 'lease', ?3, ?4)",
+            params![scope, kind, detail, self.now],
+        ) {
+            eprintln!("rolekit: events append failed: {e}");
+        }
+    }
+}
+
 impl SqlLeases<'_> {
     fn query(&self, filter: &str, arg: &dyn rusqlite::ToSql) -> Vec<Lease> {
         let sql = format!("SELECT {COLS} FROM leases WHERE {filter}");
-        let Ok(mut st) = self.conn.prepare(&sql) else {
-            return vec![];
+        let mut st = match self.conn.prepare(&sql) {
+            Ok(st) => st,
+            Err(e) => {
+                self.fail_read(e);
+                return vec![];
+            }
         };
         let rows = st.query_map([arg], |r| {
             let key: String = r.get(0)?;
@@ -56,7 +92,21 @@ impl SqlLeases<'_> {
                 }),
             })
         });
-        rows.map(|it| it.flatten().collect()).unwrap_or_default()
+        match rows {
+            Ok(it) => it
+                .filter_map(|r| match r {
+                    Ok(l) => Some(l),
+                    Err(e) => {
+                        self.fail_read(e);
+                        None
+                    }
+                })
+                .collect(),
+            Err(e) => {
+                self.fail_read(e);
+                vec![]
+            }
+        }
     }
 
     fn cas(&self, key: &str, generation: u64, from: &str, to: &str) -> Res<bool> {
@@ -170,6 +220,12 @@ impl LeaseStore for SqlLeases<'_> {
                 ..old
             };
             self.insert(&new)?;
+            self.event(
+                "lease_rotated",
+                &new.scope,
+                role_key,
+                serde_json::json!({ "from_generation": old.generation, "to_generation": new.generation }),
+            );
             Ok(new)
         })
     }
@@ -180,9 +236,37 @@ impl LeaseStore for SqlLeases<'_> {
         }
     }
 
+    fn stale_rotating(&self) -> Vec<Lease> {
+        let before = crate::clock::parse_rfc3339(&self.now)
+            .map(|t| crate::clock::rfc3339(t - ROTATION_GRACE_SECS))
+            .unwrap_or_default();
+        self.query(
+            "state = 'rotating' AND updated_at <= ?1 ORDER BY role_key",
+            &before,
+        )
+    }
+
+    fn take_error(&self) -> Res<()> {
+        match self.err.borrow_mut().take() {
+            Some(e) => crate::error::fail(crate::error::ERR, format!("lease store: {e}")),
+            None => Ok(()),
+        }
+    }
+
     fn set_vacant(&self, role_key: &str, generation: u64) -> bool {
-        self.cas(role_key, generation, "active", "vacant")
-            .unwrap_or(false)
+        let changed = self
+            .cas(role_key, generation, "active", "vacant")
+            .unwrap_or(false);
+        if changed {
+            let scope = self.current(role_key).map(|l| l.scope).unwrap_or_default();
+            self.event(
+                "lease_vacant",
+                &scope,
+                role_key,
+                serde_json::json!({ "generation": generation }),
+            );
+        }
+        changed
     }
 
     fn retire(&self, role_key: &str, generation: u64) -> Res<Lease> {
@@ -193,7 +277,14 @@ impl LeaseStore for SqlLeases<'_> {
                 "rolekit archive --role <key>",
             );
         }
-        Ok(self.current(role_key).expect("row exists"))
+        let l = self.current(role_key).expect("row exists");
+        self.event(
+            "lease_archived",
+            &l.scope,
+            role_key,
+            serde_json::json!({ "generation": generation }),
+        );
+        Ok(l)
     }
 }
 
@@ -202,7 +293,7 @@ pub struct SqlMessages<'a> {
     pub now: String,
 }
 
-const MCOLS: &str = "id, kind, from_role, COALESCE(to_role, ''), generation, status, COALESCE(payload_path, ''), origin";
+const MCOLS: &str = "id, kind, from_role, COALESCE(to_role, ''), generation, status, COALESCE(payload_path, ''), origin, scope, report_state";
 
 impl SqlMessages<'_> {
     fn query(&self, filter: &str, arg: &dyn rusqlite::ToSql) -> Vec<Message> {
@@ -225,6 +316,8 @@ impl SqlMessages<'_> {
                 },
                 payload_path: r.get(6)?,
                 origin: r.get(7)?,
+                scope: r.get(8)?,
+                report_state: r.get(9)?,
             })
         });
         rows.map(|it| it.flatten().collect()).unwrap_or_default()
@@ -240,17 +333,20 @@ impl SqlMessages<'_> {
 
 impl MessageStore for SqlMessages<'_> {
     fn enqueue(&self, m: Message) -> Message {
-        let scope: String = self
-            .conn
-            .query_row(
-                "SELECT scope FROM leases WHERE role_key = ?1 ORDER BY generation DESC LIMIT 1",
-                [&m.to_role],
-                |r| r.get(0),
-            )
-            .optional()
-            .ok()
-            .flatten()
-            .unwrap_or_else(|| crate::wiring::SET_SCOPE.to_string());
+        let scope: String = if m.scope.is_empty() {
+            self.conn
+                .query_row(
+                    "SELECT scope FROM leases WHERE role_key = ?1 ORDER BY generation DESC LIMIT 1",
+                    [&m.to_role],
+                    |r| r.get(0),
+                )
+                .optional()
+                .ok()
+                .flatten()
+                .unwrap_or_else(|| crate::wiring::SET_SCOPE.to_string())
+        } else {
+            m.scope.clone()
+        };
         let status = match m.status {
             MsgStatus::Queued => "queued",
             MsgStatus::Delivered => "delivered",
@@ -258,12 +354,13 @@ impl MessageStore for SqlMessages<'_> {
             MsgStatus::Closed => "closed",
         };
         let _ = self.conn.execute(
-            "INSERT INTO messages (kind, from_role, to_role, scope, generation, origin, status, payload_path, created_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
-            params![m.kind, m.from_role, m.to_role, scope, m.generation as i64, m.origin, status, m.payload_path, self.now],
+            "INSERT INTO messages (kind, from_role, to_role, scope, generation, origin, status, payload_path, report_state, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+            params![m.kind, m.from_role, m.to_role, scope, m.generation as i64, m.origin, status, m.payload_path, m.report_state, self.now],
         );
         Message {
             id: self.conn.last_insert_rowid() as u64,
+            scope,
             ..m
         }
     }
@@ -279,18 +376,50 @@ impl MessageStore for SqlMessages<'_> {
         )
     }
 
-    fn mark_delivered(&self, id: u64) {
-        self.set_status(id, "delivered");
+    fn mark_delivered(&self, m: &Message, to: &Lease) {
+        // MSG-1: the delivery record names the generation that now holds the role. A row that
+        // rotation sends again moves its record to the new generation.
+        let done = self
+            .conn
+            .execute_batch("BEGIN IMMEDIATE")
+            .and_then(|_| {
+                self.conn.execute(
+                    "INSERT INTO message_records (message_id, record, role_key, generation, scope, at)
+                     VALUES (?1, 'delivery', ?2, ?3, ?4, ?5)
+                     ON CONFLICT(message_id, record) DO UPDATE SET role_key = excluded.role_key,
+                        generation = excluded.generation, scope = excluded.scope, at = excluded.at",
+                    params![m.id as i64, to.role_key, to.generation as i64, to.scope, self.now],
+                )?;
+                self.conn.execute(
+                    "UPDATE messages SET status = 'delivered' WHERE id = ?1 AND status IN ('queued','delivered')",
+                    [m.id as i64],
+                )?;
+                self.conn.execute_batch("COMMIT")
+            });
+        if let Err(e) = done {
+            let _ = self.conn.execute_batch("ROLLBACK");
+            eprintln!(
+                "rolekit: rotate: delivery record of row {} failed: {e}",
+                m.id
+            );
+        }
     }
 
     fn ack(&self, id: u64) {
         self.set_status(id, "acked");
     }
 
-    fn has_report_from(&self, from_role: &str) -> bool {
-        !self
-            .query("kind = 'report' AND from_role = ?1", &from_role)
-            .is_empty()
+    fn has_report_from(&self, from_role: &str, generation: u64) -> bool {
+        self.conn
+            .query_row(
+                "SELECT 1 FROM messages WHERE kind = 'report' AND from_role = ?1 AND generation = ?2 AND report_state = 'DONE' LIMIT 1",
+                params![from_role, generation as i64],
+                |_| Ok(()),
+            )
+            .optional()
+            .ok()
+            .flatten()
+            .is_some()
     }
 }
 
@@ -303,11 +432,18 @@ pub struct Observation<'a> {
 impl crate::lifecycle::observe::Observer for Observation<'_> {
     fn observe(&self, session: &str) -> Res<crate::lifecycle::observe::Obs> {
         let live = self.runner.inspect(session)? == crate::runner::Agent::Live;
+        // LIF-8: a live holder whose last turn failed cannot take a turn. An adapter with no
+        // event source returns none, and the holder reads healthy.
+        let failed = self.runner.observe(0).is_ok_and(|(events, _)| {
+            events.iter().any(
+                |e| matches!(e, crate::adapters::Obs::TurnFailure { session: s } if s == session),
+            )
+        });
         let context_used =
             crate::runner::Fake::persisted(self.home).map_or(0, |f| f.context_used(session));
         Ok(crate::lifecycle::observe::Obs {
             context_used,
-            can_take_turn: live,
+            can_take_turn: live && !failed,
         })
     }
 }
@@ -323,21 +459,6 @@ pub fn policy(roster: &Roster) -> crate::lifecycle::observe::Policy {
     p
 }
 
-/// No note and no role state file source is wired yet.
-pub struct NoInputs;
-
-impl crate::lifecycle::observe::NoteSource for NoInputs {
-    fn note(&self, _role_key: &str, _generation: u64) -> Option<String> {
-        None
-    }
-}
-
-impl crate::lifecycle::observe::RoleState for NoInputs {
-    fn read(&self, _role_key: &str) -> Option<String> {
-        None
-    }
-}
-
 /// The lifecycle part of `rolekit tick` over the store of `home`.
 pub fn tick(
     home: &std::path::Path,
@@ -346,23 +467,23 @@ pub fn tick(
 ) -> Res<Vec<String>> {
     let conn = crate::ledger::open(home)?;
     let roster = Roster::load(home)?;
-    let leases = SqlLeases {
-        conn: &conn,
-        roster: &roster,
-        now: now.to_string(),
-    };
+    let leases = SqlLeases::new(&conn, &roster, now.to_string());
     let msgs = SqlMessages {
         conn: &conn,
         now: now.to_string(),
     };
+    let inputs = FileInputs {
+        home: home.to_path_buf(),
+    };
+    let done = ShellDoneWhen::in_dir(home);
     let d = crate::lifecycle::rotate::Deps {
         leases: &leases,
         msgs: &msgs,
         runner,
         obs: &Observation { home, runner },
-        notes: &NoInputs,
-        state: &NoInputs,
-        done: &crate::lifecycle::observe::ShellDoneWhen,
+        notes: &inputs,
+        state: &inputs,
+        done: &done,
     };
     let r = crate::lifecycle::tick::tick(&d, &policy(&roster))?;
     for e in &r.errors {
@@ -394,20 +515,20 @@ pub fn run_verb(
     let conn = crate::ledger::open(home)?;
     let roster = Roster::load(home)?;
     let now = crate::clock::now()?;
-    let leases = SqlLeases {
-        conn: &conn,
-        roster: &roster,
-        now: now.clone(),
-    };
+    let leases = SqlLeases::new(&conn, &roster, now.clone());
     let msgs = SqlMessages { conn: &conn, now };
+    let inputs = FileInputs {
+        home: home.to_path_buf(),
+    };
+    let done = ShellDoneWhen::in_dir(home);
     let d = crate::lifecycle::rotate::Deps {
         leases: &leases,
         msgs: &msgs,
         runner,
         obs: &Observation { home, runner },
-        notes: &NoInputs,
-        state: &NoInputs,
-        done: &crate::lifecycle::observe::ShellDoneWhen,
+        notes: &inputs,
+        state: &inputs,
+        done: &done,
     };
     let caller = Caller::from_env();
     if cmd == "rotate" {
@@ -441,11 +562,7 @@ mod tests {
         let conn = crate::ledger::open_test_db();
         let dir = tempfile::tempdir().unwrap();
         let roster = Roster::load(dir.path()).unwrap();
-        let s = SqlLeases {
-            conn: &conn,
-            roster: &roster,
-            now: "2026-01-31T12:00:00Z".into(),
-        };
+        let s = SqlLeases::new(&conn, &roster, "2026-01-31T12:00:00Z".into());
         bind(&s, "pm+x", "a").unwrap();
         assert!(bind(&s, "pm+x", "b").is_err(), "LSE-1");
         assert!(s.begin_rotation("pm+x", 2).is_err(), "stale generation");
@@ -477,10 +594,12 @@ mod tests {
             generation: 1,
             status: MsgStatus::Queued,
             payload_path: "/p.md".into(),
+            scope: String::new(),
+            report_state: Some("DONE".into()),
             origin: None,
         });
         assert_eq!(m.open_for("pm+x").len(), 1);
-        assert!(m.has_report_from("worker+a"));
+        assert!(m.has_report_from("worker+a", 1));
         m.ack(row.id);
         assert!(m.open_for("pm+x").is_empty());
         assert_eq!(m.get(row.id).unwrap().status, MsgStatus::Acked);
