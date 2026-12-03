@@ -59,7 +59,7 @@ impl Sandbox {
     }
 }
 
-const WORKER: &str = "task-worker/fix-race";
+const WORKER: &str = "task-worker+fix-race";
 
 fn set_args<'a>(key: &'a str, id: &'a str) -> Vec<&'a str> {
     vec!["set", key, id, "--name", "Worker A", "--desc", "fix a race"]
@@ -100,11 +100,11 @@ fn unknown_role_is_exit_2_and_writes_nothing() {
 }
 
 #[test]
-fn a_second_holder_is_exit_3() {
+fn a_second_holder_is_exit_2() {
     let s = Sandbox::new();
     let (a, b) = (s.agent(&[]), s.agent(&[]));
     assert_eq!(s.run(&set_args(WORKER, &a)).code, 0);
-    assert_eq!(s.run(&set_args(WORKER, &b)).code, 3);
+    assert_eq!(s.run(&set_args(WORKER, &b)).code, 2);
 }
 
 #[test]
@@ -112,17 +112,16 @@ fn one_session_holds_one_key() {
     let s = Sandbox::new();
     let a = s.agent(&[]);
     assert_eq!(s.run(&set_args(WORKER, &a)).code, 0);
-    assert_eq!(s.run(&set_args("task-worker/other", &a)).code, 3);
+    assert_eq!(s.run(&set_args("task-worker+other", &a)).code, 2);
 }
 
 #[test]
 fn key_shape_follows_the_roster_kind() {
     let s = Sandbox::new();
     let a = s.agent(&[]);
-    assert_eq!(s.run(&set_args("task-worker", &a)).code, 5); // ephemeral needs /<task>
-    assert_eq!(s.run(&set_args("owner-desk/x", &a)).code, 5); // perennial takes no task
-    assert_eq!(s.run(&set_args("owner-desk+x", &a)).code, 5); // no area for this role
-    assert_eq!(s.run(&set_args("Owner-Desk", &a)).code, 5); // invalid key
+    assert_eq!(s.run(&set_args("task-worker", &a)).code, 2); // ephemeral needs +<task>
+    assert_eq!(s.run(&set_args("owner-desk+x", &a)).code, 2); // no area for this role
+    assert_eq!(s.run(&set_args("Owner-Desk", &a)).code, 2); // invalid key
 }
 
 #[test]
@@ -134,13 +133,13 @@ fn area_required_role_from_a_roster_file() {
     )
     .unwrap();
     let a = s.agent(&[]);
-    assert_eq!(s.run(&set_args("project-manager", &a)).code, 5);
+    assert_eq!(s.run(&set_args("project-manager", &a)).code, 2);
     assert_eq!(s.run(&set_args("project-manager+project-x", &a)).code, 0);
     assert_eq!(
         s.run(&["resolve", "project-manager+project-x"]).out,
         format!("{a}\n")
     );
-    assert_eq!(s.run(&["retire", "project-manager"]).code, 5); // would match every area
+    assert_eq!(s.run(&["retire", "project-manager"]).code, 2); // would match every area
 }
 
 #[test]
@@ -149,13 +148,13 @@ fn set_needs_a_live_full_id() {
     assert_eq!(
         s.run(&["set", WORKER, "abc", "--name", "n", "--desc", "d"])
             .code,
-        64
+        1
     );
     let gone = rolekit::runner::fake_id(77);
-    assert_eq!(s.run(&set_args(WORKER, &gone)).code, 4);
+    assert_eq!(s.run(&set_args(WORKER, &gone)).code, 1);
     let a = s.agent(&[]);
     Fake::persisted(s.home()).unwrap().archive(&a).unwrap();
-    assert_eq!(s.run(&set_args(WORKER, &a)).code, 4);
+    assert_eq!(s.run(&set_args(WORKER, &a)).code, 1);
 }
 
 #[test]
@@ -205,7 +204,7 @@ fn a_corrupt_store_is_reported_and_left_untouched() {
     let a = s.agent(&[]);
     std::fs::write(s.home().join("assignments.json"), "{not json").unwrap();
     let r = s.run(&set_args(WORKER, &a));
-    assert_eq!(r.code, 4);
+    assert_eq!(r.code, 1);
     assert!(r.err.contains("corrupt"));
     assert_eq!(
         std::fs::read_to_string(s.home().join("assignments.json")).unwrap(),
@@ -220,7 +219,7 @@ fn a_crash_between_temp_file_and_rename_keeps_the_old_state() {
     assert_eq!(s.run(&set_args(WORKER, &a)).code, 0);
     let before = std::fs::read_to_string(s.home().join("assignments.json")).unwrap();
     let r = s.run_env(
-        &set_args("task-worker/other", &b),
+        &set_args("task-worker+other", &b),
         &[("ROLEKIT_FAULT_AFTER_TEMP", "1")],
     );
     assert_eq!(r.code, 70);
@@ -234,7 +233,7 @@ fn a_crash_between_temp_file_and_rename_keeps_the_old_state() {
 fn only_the_fake_adapter_exists() {
     let s = Sandbox::new();
     let r = s.run_env(&["list"], &[("ROLEKIT_RUNNER", "paseo")]);
-    assert_eq!(r.code, 4);
+    assert_eq!(r.code, 1);
     assert!(r.err.contains("fake"));
 }
 
@@ -261,17 +260,17 @@ fn concurrent_sets_for_one_key_leave_one_holder() {
         .collect();
     assert_eq!(codes.iter().filter(|c| **c == 0).count(), 1, "{codes:?}");
     assert!(
-        codes.iter().filter(|c| **c != 0).all(|c| *c == 3),
+        codes.iter().filter(|c| **c != 0).all(|c| *c == 2),
         "{codes:?}"
     );
 }
 
 #[test]
-fn usage_errors_are_64() {
+fn usage_errors_are_1() {
     let s = Sandbox::new();
-    assert_eq!(s.run(&["resolve"]).code, 64);
-    assert_eq!(s.run(&["list", "--bogus"]).code, 64);
-    assert_eq!(s.run(&["frobnicate"]).code, 64);
+    assert_eq!(s.run(&["resolve"]).code, 1);
+    assert_eq!(s.run(&["list", "--bogus"]).code, 1);
+    assert_eq!(s.run(&["frobnicate"]).code, 1);
 }
 
 mod cli {

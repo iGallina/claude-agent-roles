@@ -55,7 +55,7 @@ fn pm_and_worker(b: &Box_) -> (String, String) {
 fn an_unknown_drill_lists_every_drill_name() {
     let b = Box_::sandbox();
     let r = b.run(&["drill", "nope"]);
-    assert_eq!(r.code, 64);
+    assert_eq!(r.code, 1);
     for name in [
         "blind-reader",
         "lost-reply",

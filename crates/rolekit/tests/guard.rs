@@ -14,7 +14,7 @@ fn rolekit(args: &[&str], home: Option<&std::path::Path>, user_home: &std::path:
 fn unset_home_refuses_and_writes_nothing() {
     let user = tempfile::tempdir().unwrap();
     let out = rolekit(&["list"], None, user.path());
-    assert_eq!(out.status.code(), Some(7));
+    assert_eq!(out.status.code(), Some(2));
     assert_eq!(std::fs::read_dir(user.path()).unwrap().count(), 0);
 }
 
@@ -27,7 +27,7 @@ fn default_homes_refuse_and_write_nothing() {
         user.path().join(".rolekit"),
     ] {
         let out = rolekit(&["list"], Some(&dir), user.path());
-        assert_eq!(out.status.code(), Some(7), "{}", dir.display());
+        assert_eq!(out.status.code(), Some(2), "{}", dir.display());
     }
     assert_eq!(std::fs::read_dir(user.path()).unwrap().count(), 0);
 }
@@ -49,8 +49,8 @@ fn a_valid_sandbox_passes_the_guard() {
     let user = tempfile::tempdir().unwrap();
     let sandbox = tempfile::tempdir().unwrap();
     let out = rolekit(&["nope"], Some(sandbox.path()), user.path());
-    // Past the guard: the command itself is unknown (64), not an isolation refusal (7).
-    assert_eq!(out.status.code(), Some(64));
+    // Past the guard: the command itself is unknown (1), not an isolation refusal (2).
+    assert_eq!(out.status.code(), Some(1));
 }
 
 mod guard {
