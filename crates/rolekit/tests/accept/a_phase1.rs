@@ -180,7 +180,6 @@ fn gen_3_exit_codes_0_2_1() {
 
 /// GEN-4: `rolekit version` prints the git SHA that the binary embeds.
 #[test]
-#[ignore = "pending: monitor"]
 fn gen_4_version_prints_sha() {
     let s = Sandbox::bare();
     let r = s.run(&["version"]);
@@ -324,7 +323,6 @@ fn key_3_refuses_session_id_shapes() {
 
 /// STO-1: one SQLite file under `ROLEKIT_HOME`, in WAL mode.
 #[test]
-#[ignore = "pending: monitor"]
 fn sto_1_one_wal_file() {
     let (s, _) = reader_a_ok();
     s.ok(&["tick", "--now", &t0_plus(901)]);
@@ -341,7 +339,6 @@ fn sto_1_one_wal_file() {
 
 /// STO-2: each row of each table except `roster` has a non-empty `scope`; an empty scope is refused.
 #[test]
-#[ignore = "pending: monitor"]
 fn sto_2_scope_not_empty() {
     let (s, _) = reader_a_ok();
     s.ok(&["tick", "--now", &t0_plus(901)]);
@@ -372,7 +369,6 @@ fn sto_2_scope_not_empty() {
 
 /// STO-3: one `events` row for each transition and each refusal; no command changes an old row.
 #[test]
-#[ignore = "pending: monitor"]
 fn sto_3_events_append_only() {
     let (s, _) = reader_a_ok();
     let before = s.sql("SELECT * FROM events ORDER BY id");
@@ -430,7 +426,6 @@ fn sto_3_events_append_only() {
 
 /// MON-1, drill step 3: `beat --ok --count 0` is healthy and keeps state `ok`, with no alarm.
 #[test]
-#[ignore = "pending: monitor"]
 fn mon_1_ok_count_0_is_healthy() {
     let (s, r) = reader_a_ok();
     let m = s.monitor("reader-a");
@@ -444,7 +439,6 @@ fn mon_1_ok_count_0_is_healthy() {
 
 /// MON-2, drill steps 3 and 6: an empty read and a failed read are different records.
 #[test]
-#[ignore = "pending: monitor"]
 fn mon_2_empty_read_and_failed_read_differ() {
     let (s, _) = reader_a_ok();
     assert_eq!(s.monitor("reader-a")["last_beat_kind"], "ok");
@@ -457,7 +451,6 @@ fn mon_2_empty_read_and_failed_read_differ() {
 
 /// MON-3, drill step 4: the first tick after the deadline sets `late` and prints exactly one alarm.
 #[test]
-#[ignore = "pending: monitor"]
 fn mon_3_first_tick_after_deadline_alarms_once() {
     let (s, _) = reader_a_ok();
     let r = s.ok(&["tick", "--now", &t0_plus(899)]);
@@ -477,7 +470,6 @@ fn mon_3_first_tick_after_deadline_alarms_once() {
 /// MON-4, drill steps 5 and 6: a later tick or fail beat in the episode prints no alarm, wakes no
 /// model and increments `repeat_count`.
 #[test]
-#[ignore = "pending: monitor"]
 fn mon_4_repeat_in_episode_is_silent_and_counted() {
     let (s, _) = reader_a_late();
     let r = s.ok(&["tick", "--now", &t0_plus(1201)]);
@@ -493,7 +485,6 @@ fn mon_4_repeat_in_episode_is_silent_and_counted() {
 
 /// MON-5, drill step 6: the first fail beat sets `failing` and prints exactly one alarm.
 #[test]
-#[ignore = "pending: monitor"]
 fn mon_5_first_fail_alarms_once() {
     let s = Sandbox::new();
     let runs = reader_b_failing(&s);
@@ -512,7 +503,6 @@ fn mon_5_first_fail_alarms_once() {
 
 /// MON-6, drill step 7: an ok beat in an episode closes it and prints one `RECOVERED` line.
 #[test]
-#[ignore = "pending: monitor"]
 fn mon_6_ok_beat_closes_episode() {
     let s = Sandbox::new();
     reader_b_failing(&s);
@@ -542,7 +532,6 @@ fn mon_6_ok_beat_closes_episode() {
 
 /// MON-7, drill step 9: `--needs-hands` sets the state, stores the step, and stops alarms and wakes.
 #[test]
-#[ignore = "pending: monitor"]
 fn mon_7_needs_hands_stops_retries_and_wakes() {
     let s = Sandbox::new();
     reader_b_failing(&s);
@@ -570,7 +559,6 @@ fn mon_7_needs_hands_stops_retries_and_wakes() {
 
 /// MON-8, drill step 8: after `require-canary`, only `--ok --canary` closes the episode and clears it.
 #[test]
-#[ignore = "pending: monitor"]
 fn mon_8_canary_required_until_canary_beat() {
     let (s, _) = reader_a_late();
     s.ok(&["monitor", "require-canary", "reader-a"]);
@@ -645,7 +633,6 @@ fn run_1_fake_observe() {
 /// `ROLEKIT_SESSION`. Black box: `delegate` spawns a child through the fake adapter; the child
 /// session carries the three labels and `whoami` from that session resolves its role key.
 #[test]
-#[ignore = "pending: ledger"]
 fn run_2_spawn_labels_and_session() {
     let s = Sandbox::new();
     s.ledger_roster();
