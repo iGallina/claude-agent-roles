@@ -413,6 +413,7 @@ fn set(ctx: &Ctx, roster: &Roster, a: Args) -> Res<()> {
     };
     let (key, kind) = checked_key(roster, raw)?;
     let skey = key.to_string();
+    crate::wiring::refuse_live_lease(&ctx.home, ctx.runner, &skey, id)?;
     let (store, mut st) = locked_state(ctx)?;
 
     if let Some(other) = st.key_of(id)

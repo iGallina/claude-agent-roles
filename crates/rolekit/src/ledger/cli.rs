@@ -1,7 +1,7 @@
 //! Command line of the ledger verbs. A session verb takes no receiver, no stamp and no origin: any
 //! other flag exits `2` (VRB-1, VRB-2, ORG-1). Registered from `cli.rs` with `dispatch`.
 use super::caller::{self, Caller};
-use super::traits::{AllowAll, AskSpec, RosterView, TestDoor};
+use super::traits::{AskSpec, RosterView, TestDoor};
 use super::{Ledger, addr, deliver, drill, open, refuse, status, verbs};
 use crate::clock;
 use crate::error::{DRIFT, ERR, Fail, OK, Res, fail};
@@ -142,12 +142,13 @@ fn run(cmd: &str, rest: &[String], home: &Path, runner: &dyn Runner) -> Res<i32>
     let conn = open(home)?;
     let roster = FileRoster::load(home)?;
     let events = crate::wiring::DbEvents { conn: &conn };
+    let admission = crate::wiring::RosterAdmission(crate::state::Roster::load(home)?);
     let l = Ledger {
         conn: &conn,
         now: clock::now_secs()?,
         roster: &roster,
         door: &TestDoor,
-        admission: &AllowAll,
+        admission: &admission,
         events: &events,
         runner,
     };
@@ -247,12 +248,13 @@ pub fn tick(home: &Path, runner: &dyn Runner, now: i64) -> Res<Vec<String>> {
     let conn = open(home)?;
     let roster = FileRoster::load(home)?;
     let events = crate::wiring::DbEvents { conn: &conn };
+    let admission = crate::wiring::RosterAdmission(crate::state::Roster::load(home)?);
     let l = Ledger {
         conn: &conn,
         now,
         roster: &roster,
         door: &TestDoor,
-        admission: &AllowAll,
+        admission: &admission,
         events: &events,
         runner,
     };

@@ -131,3 +131,87 @@ fn retire_retires_the_lease_that_set_bound() {
         .unwrap();
     assert_eq!(state, "retired");
 }
+
+#[test]
+fn delegate_without_a_may_spawn_edge_is_refused_and_starts_nothing() {
+    let b = Box_::sandbox();
+    let (_pm, w) = pm_and_worker(&b);
+    let brief = b.path().join("brief2.md");
+    std::fs::write(&brief, "do it").unwrap();
+    let r = b.run_at(
+        T0,
+        &[
+            "delegate",
+            "--role",
+            "worker+b",
+            "--payload",
+            brief.to_str().unwrap(),
+        ],
+        &[("ROLEKIT_RUNNER", "fake"), ("ROLEKIT_SESSION", &w)],
+    );
+    assert_eq!(r.code, 2, "SPN-1: {}", r.err);
+    assert!(r.err.contains("SPN-1"), "{}", r.err);
+    let started = Fake::persisted(b.path())
+        .unwrap()
+        .list(&["role=worker+b".into()])
+        .unwrap();
+    assert!(started.is_empty(), "{started:?}");
+}
+
+#[test]
+fn set_refuses_a_key_whose_lease_holder_is_live() {
+    let b = Box_::sandbox();
+    std::fs::write(
+        b.path().join("roster.json"),
+        r#"{"roles":{"am":{"kind":"perennial","may_spawn":["pm"]},
+                     "pm":{"kind":"perennial","parent":"am","may_spawn":[]}}}"#,
+    )
+    .unwrap();
+    let fake = Fake::persisted(b.path()).unwrap();
+    let am = fake.spawn(&["role=am+x".into()]).unwrap();
+    let r = b.run_at(
+        T0,
+        &["set", "am+x", &am, "--name", "am", "--desc", "d"],
+        FAKE,
+    );
+    assert_eq!(r.code, 0, "{}", r.err);
+    let brief = b.path().join("brief.md");
+    std::fs::write(&brief, "do it").unwrap();
+    let r = b.run_at(
+        T0,
+        &[
+            "delegate",
+            "--role",
+            "pm+y",
+            "--payload",
+            brief.to_str().unwrap(),
+        ],
+        &[("ROLEKIT_RUNNER", "fake"), ("ROLEKIT_SESSION", &am)],
+    );
+    assert_eq!(r.code, 0, "{}", r.err);
+    let y = Fake::persisted(b.path())
+        .unwrap()
+        .list(&["role=pm+y".into()])
+        .unwrap()
+        .pop()
+        .unwrap();
+    let other = Fake::persisted(b.path())
+        .unwrap()
+        .spawn(&["role=other".into()])
+        .unwrap();
+    let r = b.run_at(
+        T0,
+        &["set", "pm+y", &other, "--name", "p", "--desc", "d"],
+        FAKE,
+    );
+    assert_eq!(r.code, 3, "LSE-1: {}", r.err);
+    let holder: String = b
+        .db()
+        .query_row(
+            "SELECT holder_session_id FROM leases WHERE role_key = 'pm+y' AND state = 'active'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(holder, y);
+}
