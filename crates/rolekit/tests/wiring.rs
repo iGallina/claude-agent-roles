@@ -19,19 +19,33 @@ fn pm_and_worker(b: &Box_) -> (String, String) {
     roster(b);
     let fake = Fake::persisted(b.path()).unwrap();
     let pm = fake.spawn(&["role=pm+x".into()]).unwrap();
-    let r = b.run_at(T0, &["set", "pm+x", &pm, "--name", "pm", "--desc", "d"], FAKE);
+    let r = b.run_at(
+        T0,
+        &["set", "pm+x", &pm, "--name", "pm", "--desc", "d"],
+        FAKE,
+    );
     assert_eq!(r.code, 0, "{}", r.err);
     let brief = b.path().join("brief.md");
     std::fs::write(&brief, "do it").unwrap();
     let r = b.run_at(
         T0,
-        &["delegate", "--role", "worker+a", "--payload", brief.to_str().unwrap()],
+        &[
+            "delegate",
+            "--role",
+            "worker+a",
+            "--payload",
+            brief.to_str().unwrap(),
+        ],
         &[("ROLEKIT_RUNNER", "fake"), ("ROLEKIT_SESSION", &pm)],
     );
     assert_eq!(r.code, 0, "{}", r.err);
     let w = Fake::persisted(b.path())
         .unwrap()
-        .list(&["role=worker+a".into(), "spawned_by_role=pm+x".into(), "scope=default".into()])
+        .list(&[
+            "role=worker+a".into(),
+            "spawned_by_role=pm+x".into(),
+            "scope=default".into(),
+        ])
         .unwrap();
     assert_eq!(w.len(), 1);
     (pm, w[0].clone())
@@ -42,7 +56,13 @@ fn an_unknown_drill_lists_every_drill_name() {
     let b = Box_::sandbox();
     let r = b.run(&["drill", "nope"]);
     assert_eq!(r.code, 64);
-    for name in ["blind-reader", "lost-reply", "replace-holder", "spawn-gates", "adapter"] {
+    for name in [
+        "blind-reader",
+        "lost-reply",
+        "replace-holder",
+        "spawn-gates",
+        "adapter",
+    ] {
         assert!(r.err.contains(name), "{}", r.err);
     }
 }
@@ -78,7 +98,15 @@ fn ledger_events_land_in_the_events_table() {
     std::fs::write(&p, "x").unwrap();
     let r = b.run_at(
         T0,
-        &["send", "--to-role", "pm+y", "--payload", p.to_str().unwrap(), "--scope", "default"],
+        &[
+            "send",
+            "--to-role",
+            "pm+y",
+            "--payload",
+            p.to_str().unwrap(),
+            "--scope",
+            "default",
+        ],
         FAKE,
     );
     assert_eq!(r.code, 0, "{}", r.err);

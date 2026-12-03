@@ -147,9 +147,15 @@ impl LeaseStore for SqlLeases<'_> {
 
     fn finish_rotation(&self, role_key: &str, session: &str) -> Res<Lease> {
         self.tx(|| {
-            let Some(old) = self.current(role_key).filter(|l| l.state == LeaseState::Rotating)
+            let Some(old) = self
+                .current(role_key)
+                .filter(|l| l.state == LeaseState::Rotating)
             else {
-                return refuse("LIF-4", &format!("{role_key} is not rotating"), "rolekit tick");
+                return refuse(
+                    "LIF-4",
+                    &format!("{role_key} is not rotating"),
+                    "rolekit tick",
+                );
             };
             self.cas(role_key, old.generation, "rotating", "retired")?;
             let new = Lease {
@@ -191,8 +197,7 @@ pub struct SqlMessages<'a> {
     pub now: String,
 }
 
-const MCOLS: &str =
-    "id, kind, from_role, COALESCE(to_role, ''), generation, status, COALESCE(payload_path, ''), origin";
+const MCOLS: &str = "id, kind, from_role, COALESCE(to_role, ''), generation, status, COALESCE(payload_path, ''), origin";
 
 impl SqlMessages<'_> {
     fn query(&self, filter: &str, arg: &dyn rusqlite::ToSql) -> Vec<Message> {
@@ -313,11 +318,22 @@ impl crate::lifecycle::observe::RoleState for NoInputs {
 }
 
 /// The lifecycle part of `rolekit tick` over the store of `home`.
-pub fn tick(home: &std::path::Path, runner: &dyn crate::runner::Runner, now: &str) -> Res<Vec<String>> {
+pub fn tick(
+    home: &std::path::Path,
+    runner: &dyn crate::runner::Runner,
+    now: &str,
+) -> Res<Vec<String>> {
     let conn = crate::ledger::open(home)?;
     let roster = Roster::load(home)?;
-    let leases = SqlLeases { conn: &conn, roster: &roster, now: now.to_string() };
-    let msgs = SqlMessages { conn: &conn, now: now.to_string() };
+    let leases = SqlLeases {
+        conn: &conn,
+        roster: &roster,
+        now: now.to_string(),
+    };
+    let msgs = SqlMessages {
+        conn: &conn,
+        now: now.to_string(),
+    };
     let d = crate::lifecycle::rotate::Deps {
         leases: &leases,
         msgs: &msgs,
@@ -355,7 +371,11 @@ mod tests {
         let conn = crate::ledger::open_test_db();
         let dir = tempfile::tempdir().unwrap();
         let roster = Roster::load(dir.path()).unwrap();
-        let s = SqlLeases { conn: &conn, roster: &roster, now: "2026-01-31T12:00:00Z".into() };
+        let s = SqlLeases {
+            conn: &conn,
+            roster: &roster,
+            now: "2026-01-31T12:00:00Z".into(),
+        };
         bind(&s, "pm+x", "a").unwrap();
         assert!(bind(&s, "pm+x", "b").is_err(), "LSE-1");
         assert!(s.begin_rotation("pm+x", 2).is_err(), "stale generation");
@@ -365,14 +385,20 @@ mod tests {
         let states: Vec<LeaseState> = s.all().into_iter().map(|l| l.state).collect();
         assert_eq!(states, vec![LeaseState::Retired, LeaseState::Active]);
         assert!(s.set_vacant("pm+x", 2));
-        assert!(!s.set_vacant("pm+x", 2), "only the first caller changes the row");
+        assert!(
+            !s.set_vacant("pm+x", 2),
+            "only the first caller changes the row"
+        );
         assert_eq!(crate::leases::active(&conn, "pm+x").unwrap(), None);
     }
 
     #[test]
     fn messages_open_for_a_role_and_ack() {
         let conn = crate::ledger::open_test_db();
-        let m = SqlMessages { conn: &conn, now: "2026-01-31T12:00:00Z".into() };
+        let m = SqlMessages {
+            conn: &conn,
+            now: "2026-01-31T12:00:00Z".into(),
+        };
         let row = m.enqueue(Message {
             id: 0,
             kind: "report".into(),
