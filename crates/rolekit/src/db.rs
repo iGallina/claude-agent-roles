@@ -20,6 +20,7 @@ pub const MIGRATIONS: &[(&str, &str)] = &[
     ("lifecycle", "ALTER TABLE leases ADD COLUMN done_when TEXT;"),
     ("desk-exec", include_str!("desk/exec.sql")),
     ("desk-core", crate::desk::cli::MIGRATION),
+    ("door-origin", include_str!("door_origin.sql")),
 ];
 
 const MIGRATION_LOG: &str = "CREATE TABLE IF NOT EXISTS schema_migrations (area TEXT PRIMARY KEY, applied_at TEXT NOT NULL);";

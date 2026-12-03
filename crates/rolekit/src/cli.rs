@@ -18,8 +18,8 @@ const USAGE_TEXT: &str = "usage: rolekit <command>
   list [--all] [--json]                entries with live status
   whoami                               the caller's key (from ROLEKIT_SESSION)
   sweep                                drop archived or gone ephemeral entries
-  report ask answer escalate delegate pending ack send deliver status drill   ledger verbs
-  drill <name>                         blind-reader lost-reply replace-holder spawn-gates closed-pool adapter desk-flood
+  report ask answer escalate delegate pending ack send deliver status drill decided approval door   ledger verbs
+  drill <name>                         blind-reader lost-reply replace-holder spawn-gates closed-pool adapter desk-flood door-replay
   build [--check] [--root DIR]         generate role prompts and the PROTOCOL.md roster block
 key: <role> | <role>+<area> (ephemeral roles: <role>+<task name>)
   desk <view|audit-sample> --scope S   owner desk view or weekly audit sample
@@ -35,6 +35,7 @@ enum DrillOwner {
     Spawn,
     Doctor,
     DeskExec,
+    DoorOrigin,
 }
 
 /// One table for every `rolekit drill <name>`.
@@ -46,6 +47,7 @@ const DRILLS: &[(&str, DrillOwner)] = &[
     ("closed-pool", DrillOwner::Spawn),
     ("adapter", DrillOwner::Doctor),
     ("desk-flood", DrillOwner::DeskExec),
+    ("door-replay", DrillOwner::DoorOrigin),
 ];
 
 /// `rolekit tick [--now TIME]`: the monitor tick, then the ledger tick, at one clock.
@@ -94,6 +96,10 @@ fn status(home: &std::path::Path, rest: &[String]) -> Res<i32> {
     };
     print!("{}", crate::doctor::render_status(&c, &d));
     println!("inflow_ceiling {ceiling}");
+    println!(
+        "false_one_way {}",
+        crate::origin::false_one_way(&crate::ledger::open(home)?)?
+    );
     Ok(OK)
 }
 
@@ -112,6 +118,7 @@ fn drill(home: &std::path::Path, rest: &[String]) -> Res<i32> {
         }
         DrillOwner::Lifecycle => crate::lifecycle::drill::run(rest).map(|()| OK),
         DrillOwner::Spawn => crate::spawn::cli_cmd::dispatch("drill", rest, home),
+        DrillOwner::DoorOrigin => crate::door_cli::drill(rest),
         DrillOwner::Doctor => {
             crate::doctor::dispatch("drill", rest, home).expect("doctor owns drill")
         }

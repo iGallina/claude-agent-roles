@@ -149,11 +149,12 @@ fn payload(path: &str) -> Res<&str> {
     Ok(path)
 }
 
-/// The newest row delivered or acked to the caller's role: the parent of what the caller sends next.
+/// The newest open row addressed to the caller's role (a delegate row is the brief of a child that
+/// starts before `deliver` runs): the parent of what the caller sends next.
 fn current_parent(l: &Ledger, lease: &Lease) -> Res<Option<(i64, Option<String>)>> {
     l.conn
         .query_row(
-            "SELECT id, origin FROM messages WHERE to_role = ?1 AND status IN ('delivered','acked') ORDER BY id DESC LIMIT 1",
+            "SELECT id, origin FROM messages WHERE to_role = ?1 AND status IN ('queued','delivered','acked') ORDER BY id DESC LIMIT 1",
             [&lease.role_key],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )

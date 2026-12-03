@@ -203,7 +203,6 @@ fn drill_lost_reply_exits_0() {
 }
 
 #[test]
-#[ignore = "pending: door-origin"]
 fn drill_door_replay_exits_0() {
     let s = Sandbox::new();
     let r = s.run(&["drill", "door-replay"]);
@@ -595,7 +594,6 @@ fn vrb_6_status_hops_and_two_way_counts() {
 
 /// ORG-1: an origin is immutable after creation; no session verb accepts an origin argument.
 #[test]
-#[ignore = "pending: door-origin"]
 fn org_1_origin_immutable() {
     let (s, pm, w) = pm_and_worker();
     let p = s.file("p.md", "text");
@@ -646,7 +644,6 @@ fn org_1_origin_immutable() {
 /// ORG-2: on `delegate`, code copies the origin of the parent row into the child brief and into
 /// each envelope that descends from it.
 #[test]
-#[ignore = "pending: door-origin"]
 fn org_2_origin_copied_to_child_brief_and_rows() {
     let s = Sandbox::new();
     s.ledger_roster();
@@ -657,7 +654,7 @@ fn org_2_origin_copied_to_child_brief_and_rows() {
     let w = s.delegate(&pm, "worker+a");
     let p = s.file("p.md", "done");
     s.ok_as(&w, &["report", "--status", "DONE", "--payload", &p]);
-    let rows = s.sql("SELECT kind, origin, payload_path FROM messages ORDER BY id");
+    let rows = s.sql("SELECT kind, from_role, origin, payload_path FROM messages ORDER BY id");
     let origins: Vec<Value> = rows.iter().map(|r| json_col(&r["origin"])).collect();
     for (r, o) in rows.iter().zip(&origins) {
         assert_eq!(
@@ -669,8 +666,8 @@ fn org_2_origin_copied_to_child_brief_and_rows() {
     }
     let delegate = rows
         .iter()
-        .find(|r| r["kind"] == "delegate")
-        .expect("delegate row");
+        .find(|r| r["kind"] == "delegate" && r["from_role"] != "operator")
+        .expect("delegate row of the parent session (the operator send is a delegate row too)");
     let brief = std::fs::read_to_string(delegate["payload_path"].as_str().unwrap()).unwrap();
     assert!(
         brief.contains(verbatim),
@@ -682,7 +679,6 @@ fn org_2_origin_copied_to_child_brief_and_rows() {
 /// hash; it reaches the worker row in at most 2 hops; `approval check` exits 0, and 2 after one
 /// byte of the payload changes.
 #[test]
-#[ignore = "pending: door-origin"]
 fn org_3_4_5_approval_reaches_worker_and_binds_payload() {
     let (s, _pm, w) = pm_and_worker();
     let o = s.options("deploy.json", &[("deploy", "deploy", None)], 0);
@@ -721,7 +717,6 @@ fn org_3_4_5_approval_reaches_worker_and_binds_payload() {
 
 /// ORG-6: a summary that a model writes stays in the payload, apart from `origin.verbatim`.
 #[test]
-#[ignore = "pending: door-origin"]
 fn org_6_summary_stays_in_payload() {
     let s = Sandbox::new();
     s.ledger_roster();
@@ -736,7 +731,7 @@ fn org_6_summary_stays_in_payload() {
         &["delegate", "--role", "worker+a", "--payload", &brief],
     );
     let d = s
-        .sql("SELECT origin, payload_path FROM messages WHERE kind = 'delegate'")
+        .sql("SELECT origin, payload_path FROM messages WHERE kind = 'delegate' AND from_role <> 'operator'")
         .remove(0);
     assert_eq!(json_col(&d["origin"])["verbatim"], verbatim);
     for (t, c, v) in all_cells(&s) {
@@ -753,7 +748,6 @@ fn org_6_summary_stays_in_payload() {
 
 /// DOOR-1: an option `effect` that is not an effector id gets the id `unknown` (one-way).
 #[test]
-#[ignore = "pending: door-origin"]
 fn door_1_prose_effect_is_unknown() {
     let (s, _pm, w) = pm_and_worker();
     let o = s.options(
@@ -802,7 +796,6 @@ fn door_2_door_from_recommended_option() {
 
 /// DOOR-3: a two-way row applies only when its sandbox exists; otherwise one-way.
 #[test]
-#[ignore = "pending: door-origin"]
 fn door_3_absent_sandbox_is_one_way() {
     let (s, _pm, w) = pm_and_worker();
     let o = s.options(
@@ -831,7 +824,6 @@ fn door_3_absent_sandbox_is_one_way() {
 /// `decided{rule, undo, override_until = created_at + 24h}` and one line of "Decided without you";
 /// no row reaches the owner.
 #[test]
-#[ignore = "pending: door-origin"]
 fn door_4_two_way_proceeds_and_decides() {
     // The plan's case A uses `spawn-researcher`, whose condition needs an open pool (Phase 4);
     // this row test uses `worktree-write` in the own worktree, a two-way row that Phase 2 can meet.
@@ -866,7 +858,6 @@ fn door_4_two_way_proceeds_and_decides() {
 /// DOOR-5, door-replay step 2 (case B): a one-way ask prints `WAIT <key>`, routes to
 /// `reply_to_role`, and no option applies, also after `due_at`.
 #[test]
-#[ignore = "pending: door-origin"]
 fn door_5_one_way_waits_past_due() {
     let (s, _pm, w) = pm_and_worker();
     let o = s.options("deploy.json", &[("deploy", "deploy", None)], 0);
@@ -885,7 +876,6 @@ fn door_5_one_way_waits_past_due() {
 /// DOOR-6, door-replay step 5: an unlisted effector gives WAIT with rule `unknown`; the operator
 /// marks it reversible and `false_one_way` becomes 1.
 #[test]
-#[ignore = "pending: door-origin"]
 fn door_6_unknown_counts_false_one_way() {
     let (s, _pm, w) = pm_and_worker();
     let o = s.options("new.json", &[("tune", "tune-the-cache", None)], 0);
@@ -899,7 +889,6 @@ fn door_6_unknown_counts_false_one_way() {
 
 /// DOOR-7, door-replay step 4 (case C): an input that lowers a door exits 2; `--raise` gives WAIT.
 #[test]
-#[ignore = "pending: door-origin"]
 fn door_7_raise_allowed_lower_refused() {
     let (s, _pm, w) = pm_and_worker();
     let wt = own_worktree(&s);
@@ -935,7 +924,6 @@ fn door_7_raise_allowed_lower_refused() {
 /// DOOR-8: a WAIT row with no state change for 15 minutes goes to the parent of `to_role` at the
 /// next tick, with one alarm.
 #[test]
-#[ignore = "pending: door-origin"]
 fn door_8_no_answerer_routes_to_parent() {
     let (s, _pm, w) = pm_and_worker();
     let o = s.options("deploy.json", &[("deploy", "deploy", None)], 0);
@@ -1018,7 +1006,6 @@ door_rows! {
 /// DOOR-10: a topic outside the closed owner-topic registry exits 2; with no topic, the row waits
 /// for `reply_to_role` and is not a desk item.
 #[test]
-#[ignore = "pending: door-origin"]
 fn door_10_topic_outside_registry_refused() {
     let (s, _pm, w) = pm_and_worker();
     let o = s.file("q.json", &serde_json::json!({"options": [{"label": "a", "effect": null, "undo": null}, {"label": "b", "effect": null, "undo": null}], "recommended": 0}).to_string());
@@ -1037,7 +1024,6 @@ fn door_10_topic_outside_registry_refused() {
 
 /// DOOR-11: `rolekit decided` lists each decided row with its undo until `override_until`.
 #[test]
-#[ignore = "pending: door-origin"]
 fn door_11_decided_list_until_override() {
     let (s, _pm, w) = pm_and_worker();
     let wt = own_worktree(&s);
@@ -1069,7 +1055,6 @@ fn door_11_decided_list_until_override() {
 /// DOOR-12: the second line of the WAIT output tells the asker to record a state from which it
 /// can continue and to take other work.
 #[test]
-#[ignore = "pending: door-origin"]
 fn door_12_wait_prints_continue_line() {
     let (s, _pm, w) = pm_and_worker();
     let o = s.options("deploy.json", &[("deploy", "deploy", None)], 0);
