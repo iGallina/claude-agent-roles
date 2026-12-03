@@ -9,19 +9,36 @@ pub const HOME_VAR: &str = "ROLEKIT_HOME";
 /// Pure form: `rolekit_home` is the value of `ROLEKIT_HOME`, `user_home` the value of `HOME`.
 /// Returns the accepted home. Exit code `ISOLATION` for every refusal.
 pub fn check_with(rolekit_home: Option<OsString>, user_home: Option<OsString>) -> Res<PathBuf> {
-    let refuse = |why: String| fail(ISOLATION, format!("isolation guard: {why}. Set {HOME_VAR} to a sandbox directory (rolekit init --sandbox)"));
+    let refuse = |why: String| {
+        fail(
+            ISOLATION,
+            format!(
+                "isolation guard: {why}. Set {HOME_VAR} to a sandbox directory (rolekit init --sandbox)"
+            ),
+        )
+    };
     let Some(raw) = rolekit_home.filter(|v| !v.is_empty()) else {
         return refuse(format!("{HOME_VAR} is unset"));
     };
     let home = PathBuf::from(raw);
     if !home.is_absolute() {
-        return refuse(format!("{HOME_VAR} must be an absolute path, got {}", home.display()));
+        return refuse(format!(
+            "{HOME_VAR} must be an absolute path, got {}",
+            home.display()
+        ));
     }
-    if let Some(user) = user_home.filter(|v| !v.is_empty()).map(PathBuf::from).filter(|u| u.is_absolute()) {
+    if let Some(user) = user_home
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .filter(|u| u.is_absolute())
+    {
         let mine = resolve(&home);
         for real in [user.clone(), user.join(".paseo"), user.join(".rolekit")] {
             if mine == resolve(&real) {
-                return refuse(format!("{HOME_VAR} is the real home directory {}", real.display()));
+                return refuse(format!(
+                    "{HOME_VAR} is the real home directory {}",
+                    real.display()
+                ));
             }
         }
     }
@@ -81,13 +98,28 @@ mod tests {
 
     #[test]
     fn relative_is_refused() {
-        assert_eq!(run(Some("tmp/x"), Some("/srv/u1")).unwrap_err().code, ISOLATION);
+        assert_eq!(
+            run(Some("tmp/x"), Some("/srv/u1")).unwrap_err().code,
+            ISOLATION
+        );
     }
 
     #[test]
     fn default_homes_are_refused() {
-        for p in ["/srv/u1/.paseo", "/srv/u1/.rolekit", "/srv/u1", "/srv/u1/", "/srv/u1/.paseo/", "/srv/u1/./.paseo", "/srv/u1/a/../.rolekit"] {
-            assert_eq!(run(Some(p), Some("/srv/u1")).unwrap_err().code, ISOLATION, "{p}");
+        for p in [
+            "/srv/u1/.paseo",
+            "/srv/u1/.rolekit",
+            "/srv/u1",
+            "/srv/u1/",
+            "/srv/u1/.paseo/",
+            "/srv/u1/./.paseo",
+            "/srv/u1/a/../.rolekit",
+        ] {
+            assert_eq!(
+                run(Some(p), Some("/srv/u1")).unwrap_err().code,
+                ISOLATION,
+                "{p}"
+            );
         }
     }
 

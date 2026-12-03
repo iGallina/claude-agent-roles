@@ -12,7 +12,10 @@ fn bad(s: &str) {
 #[test]
 fn plain_role() {
     let k = ok("chief-of-staff");
-    assert_eq!((k.role.as_str(), k.area, k.task), ("chief-of-staff", None, None));
+    assert_eq!(
+        (k.role.as_str(), k.area, k.task),
+        ("chief-of-staff", None, None)
+    );
 }
 
 #[test]
@@ -24,23 +27,53 @@ fn role_with_area() {
 
 #[test]
 fn plus_is_allowed_inside_the_area() {
-    assert_eq!(ok("project-manager+team-x+sub-y").area.as_deref(), Some("team-x+sub-y"));
+    assert_eq!(
+        ok("project-manager+team-x+sub-y").area.as_deref(),
+        Some("team-x+sub-y")
+    );
 }
 
 /// Valid and invalid keys (the `role:`/`area:` prefixes are not part of the key: the key itself is `<role>+<area>`).
 #[test]
 fn valid_cases() {
-    for s in ["project-manager", "project-manager+project-x", "account-manager+client-b+team-x",
-        "chief-of-staff", "a1+x.y-z", "1abc", "project-manager+team-x"] {
+    for s in [
+        "project-manager",
+        "project-manager+project-x",
+        "account-manager+client-b+team-x",
+        "chief-of-staff",
+        "a1+x.y-z",
+        "1abc",
+        "project-manager+team-x",
+    ] {
         ok(s);
     }
-    assert_eq!(ok("account-manager+client-b+team-x").area.as_deref(), Some("client-b+team-x"));
+    assert_eq!(
+        ok("account-manager+client-b+team-x").area.as_deref(),
+        Some("client-b+team-x")
+    );
 }
 
 #[test]
 fn invalid_cases() {
-    for s in ["pm+", "+x", "Project-Manager", "ROLE", "pm+finance ", "p/m+x", "é", "pm+a++b", "pm+a+",
-        "pm+-a", "pm+a+-b", "pm+.a", "pm+a+_b", "pm+Finance", "pm +x", "pm\n", "pm+x:y"] {
+    for s in [
+        "pm+",
+        "+x",
+        "Project-Manager",
+        "ROLE",
+        "pm+finance ",
+        "p/m+x",
+        "é",
+        "pm+a++b",
+        "pm+a+",
+        "pm+-a",
+        "pm+a+-b",
+        "pm+.a",
+        "pm+a+_b",
+        "pm+Finance",
+        "pm +x",
+        "pm\n",
+        "pm+x:y",
+    ] {
         bad(s);
     }
 }
@@ -55,10 +88,32 @@ fn ephemeral_task_key() {
 #[test]
 fn rejects_bad_keys() {
     for s in [
-        "", "+", "+area", "role+", "role+ ", "role+bad area", "Role", "role+Area", "role/Task",
-        "role/", "/task", "role/two words", "ro le", " role", "role ", "role\n", "role+area\n",
-        "role+area\t", "role+a/b", "role/a+b", "role//x", "-role", "role_x", "role+area!",
-        "role+@", "role\0",
+        "",
+        "+",
+        "+area",
+        "role+",
+        "role+ ",
+        "role+bad area",
+        "Role",
+        "role+Area",
+        "role/Task",
+        "role/",
+        "/task",
+        "role/two words",
+        "ro le",
+        " role",
+        "role ",
+        "role\n",
+        "role+area\n",
+        "role+area\t",
+        "role+a/b",
+        "role/a+b",
+        "role//x",
+        "-role",
+        "role_x",
+        "role+area!",
+        "role+@",
+        "role\0",
     ] {
         bad(s);
     }
@@ -79,5 +134,8 @@ fn first_plus_splits_role_from_area() {
     assert_eq!(k.area.as_deref(), Some("client-b+team-x"));
     assert_eq!(k.task, None);
     assert_eq!(k.to_string(), "account-manager+client-b+team-x");
-    assert_eq!(k.labels(), vec!["role=account-manager", "area=client-b+team-x"]);
+    assert_eq!(
+        k.labels(),
+        vec!["role=account-manager", "area=client-b+team-x"]
+    );
 }

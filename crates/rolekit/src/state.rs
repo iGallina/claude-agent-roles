@@ -41,7 +41,11 @@ impl State {
     pub fn retire(&mut self, key: &str, at: &str) -> bool {
         match self.entries.remove(key) {
             Some(entry) => {
-                self.history.push(Retired { key: key.into(), entry, retired_at: at.into() });
+                self.history.push(Retired {
+                    key: key.into(),
+                    entry,
+                    retired_at: at.into(),
+                });
                 true
             }
             None => false,
@@ -49,7 +53,10 @@ impl State {
     }
 
     pub fn key_of(&self, id: &str) -> Option<&str> {
-        self.entries.iter().find(|(_, e)| e.id == id).map(|(k, _)| k.as_str())
+        self.entries
+            .iter()
+            .find(|(_, e)| e.id == id)
+            .map(|(k, _)| k.as_str())
     }
 }
 
@@ -77,9 +84,17 @@ impl Roster {
         let p = home.join("roster.json");
         let (text, from) = match std::fs::read_to_string(&p) {
             Ok(t) => (t, p.display().to_string()),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => (SOLO.to_string(), "presets/solo.json".into()),
-            Err(e) => return fail(DRIFT, format!("roster.json unreadable at {}: {e}", p.display())),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                (SOLO.to_string(), "presets/solo.json".into())
+            }
+            Err(e) => {
+                return fail(
+                    DRIFT,
+                    format!("roster.json unreadable at {}: {e}", p.display()),
+                );
+            }
         };
-        serde_json::from_str(&text).or_else(|e| fail(DRIFT, format!("roster invalid ({from}): {e}")))
+        serde_json::from_str(&text)
+            .or_else(|e| fail(DRIFT, format!("roster invalid ({from}): {e}")))
     }
 }

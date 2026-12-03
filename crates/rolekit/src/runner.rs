@@ -44,6 +44,9 @@ struct Rec {
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct World {
     next: u64,
+    /// Calls that start model work: `spawn` and `send`.
+    #[serde(default)]
+    wakes: u64,
     agents: BTreeMap<String, Rec>,
 }
 
@@ -60,28 +63,60 @@ pub fn fake_id(n: u64) -> String {
 
 impl Fake {
     pub fn in_memory() -> Fake {
-        Fake { world: Mutex::new(World::default()), path: None }
+        Fake {
+            world: Mutex::new(World::default()),
+            path: None,
+        }
     }
 
     pub fn persisted(home: &std::path::Path) -> Res<Fake> {
         let path = home.join(FAKE_FILE);
         let world = match std::fs::read_to_string(&path) {
-            Ok(t) => serde_json::from_str(&t).or_else(|e| fail(DRIFT, format!("{} is corrupt: {e}", path.display())))?,
+            Ok(t) => serde_json::from_str(&t)
+                .or_else(|e| fail(DRIFT, format!("{} is corrupt: {e}", path.display())))?,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => World::default(),
             Err(e) => return fail(DRIFT, format!("{} unreadable: {e}", path.display())),
         };
-        Ok(Fake { world: Mutex::new(world), path: Some(home.to_path_buf()) })
+        Ok(Fake {
+            world: Mutex::new(world),
+            path: Some(home.to_path_buf()),
+        })
+    }
+
+    /// Count of model wakes so far: each `spawn` and each `send`. A monitor never wakes a model.
+    pub fn wakes(&self) -> u64 {
+        self.world.lock().unwrap().wakes
+    }
+
+    /// The environment variable the adapter sets in a session at `spawn`: `ROLEKIT_SESSION=<id>`.
+    pub fn session_env(&self, id: &str) -> Option<(String, String)> {
+        self.world
+            .lock()
+            .unwrap()
+            .agents
+            .contains_key(id)
+            .then(|| ("ROLEKIT_SESSION".to_string(), id.to_string()))
     }
 
     /// Messages that `send` delivered to `id`, oldest first.
     pub fn inbox(&self, id: &str) -> Vec<String> {
-        self.world.lock().unwrap().agents.get(id).map(|r| r.inbox.clone()).unwrap_or_default()
+        self.world
+            .lock()
+            .unwrap()
+            .agents
+            .get(id)
+            .map(|r| r.inbox.clone())
+            .unwrap_or_default()
     }
 
     fn save(&self, w: &World) -> Res<()> {
         let Some(dir) = &self.path else { return Ok(()) };
         std::fs::create_dir_all(dir).or_else(|e| fail(DRIFT, format!("{}: {e}", dir.display())))?;
-        write_atomic(dir, FAKE_FILE, &serde_json::to_vec_pretty(w).expect("world serializes"))
+        write_atomic(
+            dir,
+            FAKE_FILE,
+            &serde_json::to_vec_pretty(w).expect("world serializes"),
+        )
     }
 
     fn live<'a>(w: &'a mut World, id: &str) -> Res<&'a mut Rec> {
@@ -97,14 +132,22 @@ impl Runner for Fake {
     fn spawn(&self, labels: &[String]) -> Res<String> {
         let mut w = self.world.lock().unwrap();
         w.next += 1;
+        w.wakes += 1;
         let id = fake_id(w.next);
-        w.agents.insert(id.clone(), Rec { labels: labels.to_vec(), ..Rec::default() });
+        w.agents.insert(
+            id.clone(),
+            Rec {
+                labels: labels.to_vec(),
+                ..Rec::default()
+            },
+        );
         self.save(&w)?;
         Ok(id)
     }
 
     fn send(&self, id: &str, text: &str) -> Res<()> {
         let mut w = self.world.lock().unwrap();
+        w.wakes += 1;
         Fake::live(&mut w, id)?.inbox.push(text.to_string());
         self.save(&w)
     }
@@ -152,7 +195,10 @@ impl Runner for Fake {
 pub fn from_env(home: &std::path::Path) -> Res<Box<dyn Runner>> {
     match std::env::var(RUNNER_VAR).as_deref() {
         Ok("fake") | Err(_) => Ok(Box::new(Fake::persisted(home)?)),
-        Ok(other) => fail(DRIFT, format!("{RUNNER_VAR}={other:?}: only the fake adapter exists in this build")),
+        Ok(other) => fail(
+            DRIFT,
+            format!("{RUNNER_VAR}={other:?}: only the fake adapter exists in this build"),
+        ),
     }
 }
 
@@ -184,7 +230,10 @@ mod tests {
         let f = Fake::in_memory();
         let a = f.spawn(&l(&["role=pm", "area=x"])).unwrap();
         let b = f.spawn(&l(&["role=pm", "area=y"])).unwrap();
-        assert_eq!(f.list(&l(&["role=pm"])).unwrap(), vec![a.clone(), b.clone()]);
+        assert_eq!(
+            f.list(&l(&["role=pm"])).unwrap(),
+            vec![a.clone(), b.clone()]
+        );
         assert_eq!(f.list(&l(&["role=pm", "area=y"])).unwrap(), vec![b.clone()]);
         f.archive(&b).unwrap();
         assert_eq!(f.list(&l(&["role=pm"])).unwrap(), vec![a]);
@@ -210,7 +259,10 @@ mod tests {
         let a = f.spawn(&l(&["role=pm"])).unwrap();
         f.labels(&a, &l(&["role=pm-retired", "area=x"])).unwrap();
         assert!(f.list(&l(&["role=pm"])).unwrap().is_empty());
-        assert_eq!(f.list(&l(&["role=pm-retired", "area=x"])).unwrap(), vec![a.clone()]);
+        assert_eq!(
+            f.list(&l(&["role=pm-retired", "area=x"])).unwrap(),
+            vec![a.clone()]
+        );
         f.archive(&a).unwrap();
         assert!(f.labels(&a, &l(&["role=z"])).is_err());
     }
@@ -218,7 +270,10 @@ mod tests {
     #[test]
     fn a_persisted_fake_survives_a_new_process() {
         let d = tempfile::tempdir().unwrap();
-        let id = Fake::persisted(d.path()).unwrap().spawn(&l(&["role=a"])).unwrap();
+        let id = Fake::persisted(d.path())
+            .unwrap()
+            .spawn(&l(&["role=a"]))
+            .unwrap();
         let again = Fake::persisted(d.path()).unwrap();
         assert_eq!(again.inspect(&id).unwrap(), Agent::Live);
         assert_eq!(again.spawn(&[]).unwrap(), fake_id(2));
