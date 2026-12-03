@@ -114,11 +114,11 @@ fn f66_cli_runner_spawn_creates_live_child_with_rolekit_session_and_lease() {
     let conn = rolekit::db::open(home.path()).unwrap();
     let holder: String = conn
         .query_row(
-            "SELECT holder_session_id FROM leases WHERE role_key = 'worker+x' AND state = 'active'",
+            "SELECT holder_session_id FROM leases WHERE role_key = 'task-worker+x' AND state = 'active'",
             [],
             |r| r.get(0),
         )
-        .expect("F-66: active lease for worker+x must exist");
+        .expect("F-66: active lease for task-worker+x must exist");
     assert_eq!(holder, child_sid);
 
     // Clean up child via archive so no background process lingers.
