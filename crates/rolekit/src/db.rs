@@ -18,6 +18,7 @@ pub const MIGRATIONS: &[(&str, &str)] = &[
     ("pools", crate::pools::SCHEMA_SQL),
     // Lifecycle (Phase 3): the `done_when` command of an ephemeral brief (LIF-8).
     ("lifecycle", "ALTER TABLE leases ADD COLUMN done_when TEXT;"),
+    ("desk-exec-jobs", include_str!("desk/exec_v2.sql")),
     ("desk-exec", include_str!("desk/exec.sql")),
 ];
 
