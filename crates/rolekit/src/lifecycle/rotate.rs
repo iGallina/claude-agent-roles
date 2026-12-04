@@ -61,31 +61,19 @@ fn open_rows(d: &Deps, lease: &Lease) -> Vec<Message> {
         .collect()
 }
 
-/// MSG-2: the delivery id of `ledger::deliver` (`<row>-g<generation>`).
-fn delivery_id(m: &Message, generation: u64) -> String {
-    format!("{}-g{generation}", m.id)
+/// The text of `rolekit deliver` for one row: `ledger::deliver::text`, the one copy.
+pub fn deliver_text(m: &Message, generation: u64) -> String {
+    crate::ledger::deliver::text(
+        m.id as i64,
+        &m.kind,
+        &m.from_role,
+        (!m.payload_path.is_empty()).then_some(m.payload_path.as_str()),
+        generation as i64,
+    )
 }
 
-/// The text of `rolekit deliver` for one row (same fields, same order).
-pub fn deliver_text(m: &Message, generation: u64) -> String {
-    let mut t = format!(
-        "rolekit row {} delivery={} kind={} from={}",
-        m.id,
-        delivery_id(m, generation),
-        m.kind,
-        m.from_role
-    );
-    if !m.payload_path.is_empty() {
-        t.push_str(&format!(" payload={}", m.payload_path));
-    }
-    if m.kind == "ask" {
-        t.push_str(&format!(
-            " reply: rolekit answer --id {} --payload <PATH>",
-            m.id
-        ));
-    }
-    t.push_str(&format!(" then: rolekit ack --id {}", m.id));
-    t
+fn delivery_id(m: &Message, generation: u64) -> String {
+    crate::ledger::deliver::delivery_id(m.id as i64, generation as i64)
 }
 
 /// Rotate `role_key` from `generation`. `healthy` allows the old holder's note; a holder that

@@ -211,7 +211,7 @@ fn f64_spawn_refuses_a_key_in_rotation() {
         .unwrap();
     let r = b.run(&["spawn", "--role", "task-worker+x"]);
     assert_eq!(r.code, 2, "{}{}", r.out, r.err);
-    assert!(r.out.contains("LSE-1"), "{}{}", r.out, r.err);
+    assert!(r.err.contains("LSE-1"), "{}{}", r.out, r.err);
     assert_eq!(live(b.path()), vec![holder], "no second session");
 }
 
@@ -241,7 +241,7 @@ fn f63c_unattended_role_with_a_roster_role_as_preset_is_refused() {
     });
     let r = b.run(&["spawn", "--role", "task-worker+x"]);
     assert_eq!(r.code, 2, "{}{}", r.out, r.err);
-    assert!(r.out.contains("SPN-5"), "{}{}", r.out, r.err);
+    assert!(r.err.contains("SPN-5"), "{}{}", r.out, r.err);
 }
 
 // F-06: the pool binding of a spawned key carries a scope.

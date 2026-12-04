@@ -36,28 +36,31 @@ fn candidates(l: &Ledger) -> Res<Vec<Msg>> {
 
 /// The delivery id: stable for one row and one holder generation. A restart after a crash sends
 /// the same text, so an adapter that keeps the id drops the repeat (MSG-2).
-fn delivery_id(m: &Msg, generation: i64) -> String {
-    format!("{}-g{generation}", m.id)
+pub(crate) fn delivery_id(id: i64, generation: i64) -> String {
+    format!("{id}-g{generation}")
 }
 
-fn text(m: &Msg, generation: i64) -> String {
+/// The text of `rolekit deliver` for one row: the one copy, shared with cold rotation.
+pub(crate) fn text(
+    id: i64,
+    kind: &str,
+    from_role: &str,
+    payload_path: Option<&str>,
+    generation: i64,
+) -> String {
     let mut t = format!(
-        "rolekit row {} delivery={} kind={} from={}",
-        m.id,
-        delivery_id(m, generation),
-        m.kind,
-        m.from_role
+        "rolekit row {id} delivery={} kind={kind} from={from_role}",
+        delivery_id(id, generation),
     );
-    if let Some(p) = &m.payload_path {
+    if let Some(p) = payload_path {
         t.push_str(&format!(" payload={p}"));
     }
-    if m.kind == "ask" {
+    if kind == "ask" {
         t.push_str(&format!(
-            " reply: rolekit answer --id {} --payload <PATH>",
-            m.id
+            " reply: rolekit answer --id {id} --payload <PATH>"
         ));
     }
-    t.push_str(&format!(" then: rolekit ack --id {}", m.id));
+    t.push_str(&format!(" then: rolekit ack --id {id}"));
     t
 }
 
@@ -154,8 +157,14 @@ pub fn deliver(l: &Ledger) -> Res<Delivery> {
             }
             if let Err(e) = l.runner.send_with_id(
                 session,
-                &text(&m, lease.generation),
-                &delivery_id(&m, lease.generation),
+                &text(
+                    m.id,
+                    &m.kind,
+                    &m.from_role,
+                    m.payload_path.as_deref(),
+                    lease.generation,
+                ),
+                &delivery_id(m.id, lease.generation),
             ) {
                 out.failed
                     .push(format!("row {}: adapter send failed: {}", m.id, e.msg));

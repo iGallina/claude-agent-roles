@@ -250,7 +250,7 @@ fn cmd_spawn(rest: &[String], home: &Path) -> Res<i32> {
             Ok(OK)
         }
         Err(refusal) => {
-            println!("{}", refusal.format_line());
+            eprintln!("{}", refusal.format_line());
             Ok(REFUSED)
         }
     }

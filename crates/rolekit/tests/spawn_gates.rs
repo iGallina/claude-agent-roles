@@ -164,8 +164,8 @@ fn cli_spawn_covers_all_gates_and_valid_spawn() {
         "--pool",
         "pool-client-b",
     ]);
-    assert_eq!(r_scope.code, 2, "{}", r_scope.out);
-    assert!(r_scope.out.contains("SPN-2"), "{}", r_scope.out);
+    assert_eq!(r_scope.code, 2, "{}", r_scope.err);
+    assert!(r_scope.err.contains("SPN-2"), "{}", r_scope.err);
 
     // SPN-4: close pool-a until T -> exit 2 and stdout has `closed until <T>`.
     assert_eq!(
@@ -182,12 +182,12 @@ fn cli_spawn_covers_all_gates_and_valid_spawn() {
         "--pool",
         "pool-a",
     ]);
-    assert_eq!(r_closed.code, 2, "{}", r_closed.out);
-    assert!(r_closed.out.contains("SPN-4"), "{}", r_closed.out);
+    assert_eq!(r_closed.code, 2, "{}", r_closed.err);
+    assert!(r_closed.err.contains("SPN-4"), "{}", r_closed.err);
     assert!(
-        r_closed.out.contains("closed until 2026-01-31T18:00:00Z"),
+        r_closed.err.contains("closed until 2026-01-31T18:00:00Z"),
         "{}",
-        r_closed.out
+        r_closed.err
     );
 
     // Reopen pool-a; spawn worker+ok as operator with origin file -> exit 0.
@@ -239,16 +239,16 @@ fn cli_spawn_covers_all_gates_and_valid_spawn() {
         "--pool",
         "pool-a",
     ]);
-    assert_eq!(r_wip.code, 2, "{}", r_wip.out);
-    assert!(r_wip.out.contains("SPN-6"), "{}", r_wip.out);
+    assert_eq!(r_wip.code, 2, "{}", r_wip.err);
+    assert!(r_wip.err.contains("SPN-6"), "{}", r_wip.err);
 
     // KEY-3: UUID-shaped session id as role key -> exit 2.
     let uuid_like = fake_id(42);
     let r_uuid = s.run(&[
         "spawn", "--role", &uuid_like, "--scope", "client-a", "--pool", "pool-a",
     ]);
-    assert_eq!(r_uuid.code, 2, "{}", r_uuid.out);
-    assert!(r_uuid.out.contains("KEY-3"), "{}", r_uuid.out);
+    assert_eq!(r_uuid.code, 2, "{}", r_uuid.err);
+    assert!(r_uuid.err.contains("KEY-3"), "{}", r_uuid.err);
 
     // ORG-1: session passing --origin must exit 2.
     let fake = Fake::persisted(s.home()).unwrap();
@@ -277,8 +277,8 @@ fn cli_spawn_covers_all_gates_and_valid_spawn() {
         ],
         &[("ROLEKIT_SESSION", &pm_sid)],
     );
-    assert_eq!(r_org1.code, 2, "{}", r_org1.out);
-    assert!(r_org1.out.contains("ORG-1"), "{}", r_org1.out);
+    assert_eq!(r_org1.code, 2, "{}", r_org1.err);
+    assert!(r_org1.err.contains("ORG-1"), "{}", r_org1.err);
 }
 
 #[test]

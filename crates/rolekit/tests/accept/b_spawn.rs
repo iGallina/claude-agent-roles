@@ -51,11 +51,12 @@ impl Admission {
         let before = std::fs::read(&path).unwrap();
         let out = self.spawn(role);
         assert_eq!(out.status.code(), Some(2), "{out:?}");
-        let stdout = String::from_utf8(out.stdout).unwrap();
-        assert!(
-            format!("{stdout}{}", String::from_utf8_lossy(&out.stderr)).contains(requirement),
-            "{requirement}: {stdout}"
+        let stdout = format!(
+            "{}{}",
+            String::from_utf8(out.stdout).unwrap(),
+            String::from_utf8_lossy(&out.stderr)
         );
+        assert!(stdout.contains(requirement), "{requirement}: {stdout}");
         assert_eq!(
             std::fs::read(path).unwrap(),
             before,

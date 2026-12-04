@@ -61,8 +61,8 @@ fn f62_role_model_listed_in_the_map_is_admitted() {
     assert_eq!(r.code, 0, "{}{}", r.out, r.err);
     roster(&b, base_roster("zz", json!(["m1"]), "worker"));
     let r = spawn(&b, "worker+y");
-    assert_eq!(r.code, 2, "{}", r.out);
-    assert!(r.out.contains("SPN-3"), "{}", r.out);
+    assert_eq!(r.code, 2, "{}", r.err);
+    assert!(r.err.contains("SPN-3"), "{}", r.err);
 }
 
 #[test]
@@ -124,7 +124,7 @@ fn f63_unattended_role_with_unknown_preset_is_refused() {
     roster(&b, base_roster("", json!([]), "ghost"));
     let r = spawn(&b, "worker+x");
     assert_eq!(r.code, 2, "{}{}", r.out, r.err);
-    assert!(r.out.contains("SPN-5"), "{}", r.out);
+    assert!(r.err.contains("SPN-5"), "{}", r.err);
 }
 
 #[test]
@@ -373,8 +373,8 @@ fn f04_pool_transitions_write_events_and_refusals_print_valid() {
     let r = spawn(&b, "worker+x");
     assert_eq!(r.code, 2);
     assert!(
-        r.out.contains("SPN-5") && r.out.contains(". Valid: rolekit "),
+        r.err.contains("SPN-5") && r.err.contains(". Valid: rolekit "),
         "{}",
-        r.out
+        r.err
     );
 }
