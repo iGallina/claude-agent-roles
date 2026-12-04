@@ -73,7 +73,8 @@ pub fn apply_migration(conn: &Connection) -> Res<()> {
     crate::db::migrate(conn)
 }
 
-/// Opens the store file under `home` and applies the fragment.
+/// Opens the store file under `home` and applies the fragment. The store is made when it is
+/// missing: a verb of a session or the operator `send` start a store on a home that has none.
 pub fn open(home: &Path) -> Res<Connection> {
     std::fs::create_dir_all(home).map_err(|e| Fail {
         code: ERR,
@@ -83,6 +84,21 @@ pub fn open(home: &Path) -> Res<Connection> {
     crate::db::private(&home.join(DB_FILE))?;
     apply_migration(&conn)?;
     Ok(conn)
+}
+
+/// `open` for a read command (`list`, `resolve`, `whoami`): `rolekit init` makes the store, a read
+/// never makes one (same refusal as `db::open`, exit 1; N-03).
+pub fn open_existing(home: &Path) -> Res<Connection> {
+    if !home.join(DB_FILE).exists() {
+        return Err(Fail {
+            code: ERR,
+            msg: format!(
+                "no store at {}: run rolekit init",
+                home.join(DB_FILE).display()
+            ),
+        });
+    }
+    open(home)
 }
 
 /// In-memory store for tests.

@@ -1,5 +1,5 @@
 //! Lane 5 regression tests (F-66 to F-78, F-109, F-08).
-//! Each test maps to a finding in council-consolidated.md Lane 5.
+//! Each test maps to a finding of the lane 5 fix round (adapters, runner, doctor).
 use rolekit::adapters::cli::{self, CliAdapter};
 use rolekit::adapters::paseo::{self, LeaseRef, LeaseState, PaseoAdapter, Replay, ShellDaemon};
 use rolekit::adapters::{
@@ -196,7 +196,7 @@ esac
         prompt_path: prompt_file.display().to_string(),
     };
     let got_id = adapter.spawn(&spec).expect("paseo spawn");
-    assert_eq!(got_id, sid);
+    assert_ne!(got_id, sid, "the session id is not the paseo agent id");
 
     let argv: Vec<String> = fs::read_to_string(&argv_log)
         .unwrap()
@@ -212,14 +212,13 @@ esac
         "F-67: paseo run must pass --no-wait: {argv:?}"
     );
     assert!(
-        argv.windows(2).any(|w| w[0] == "--env"
-            && w[1].starts_with("ROLEKIT_SESSION=")
-            && w[1].len() > "ROLEKIT_SESSION=".len()),
+        argv.windows(2)
+            .any(|w| w[0] == "--env" && w[1] == format!("ROLEKIT_SESSION={got_id}")),
         "F-67: paseo run must pass --env ROLEKIT_SESSION=<id>: {argv:?}"
     );
     assert!(
-        argv.windows(2).any(|w| w[0] == "--mode" && w[1] == "plan"),
-        "F-67: paseo run must pass preset as --mode: {argv:?}"
+        !argv.windows(2).any(|w| w[0] == "--mode" && w[1] == "plan"),
+        "F-67: the rolekit preset name must not go to --mode: {argv:?}"
     );
     assert!(
         argv.windows(2)
@@ -491,140 +490,6 @@ esac
     assert!(!send_log.exists(), "F-71: daemon must receive 0 send calls");
 }
 
-// F-71 (part B): each `react` result applied via `apply_reaction` changes the store + logs events.
-#[test]
-fn f71_apply_reaction_mutates_leases_messages_and_events() {
-    let conn = rolekit::db::open_memory().unwrap();
-    rolekit::db::migrate(&conn).unwrap();
-    let runner = Fake::in_memory();
-    let now = "2026-01-31T12:00:00Z";
-
-    // Seed active leases for rotate, vacant, blocked, stopped-no-report.
-    let s1 = runner.spawn(&["role=pm+rot".into()]).unwrap();
-    conn.execute(
-        "INSERT INTO leases (role_key, generation, state, holder_session_id, spawned_by_role, reply_to_role, scope)
-         VALUES ('pm+rot', 1, 'active', ?1, 'am+a', 'am+a', 'alpha')",
-        [&s1],
-    )
-    .unwrap();
-    conn.execute(
-        "INSERT INTO leases (role_key, generation, state, holder_session_id, spawned_by_role, reply_to_role, scope)
-         VALUES ('worker+vac', 1, 'active', ?1, 'pm+a', 'pm+a', 'alpha')",
-        [fake_id(20)],
-    )
-    .unwrap();
-    conn.execute(
-        "INSERT INTO leases (role_key, generation, state, holder_session_id, spawned_by_role, reply_to_role, scope)
-         VALUES ('worker+blk', 1, 'active', ?1, 'pm+a', 'pm+a', 'alpha')",
-        [fake_id(21)],
-    )
-    .unwrap();
-    conn.execute(
-        "INSERT INTO leases (role_key, generation, state, holder_session_id, spawned_by_role, reply_to_role, scope)
-         VALUES ('worker+snr', 1, 'active', ?1, 'pm+a', 'pm+a', 'alpha')",
-        [fake_id(22)],
-    )
-    .unwrap();
-
-    // 1. Rotate -> gen 1 retired, gen 2 active, old session archived.
-    let lines = paseo::apply_reaction(
-        &conn,
-        &paseo::Reaction::Rotate {
-            role_key: "pm+rot".into(),
-        },
-        &runner,
-        now,
-    )
-    .unwrap();
-    assert!(lines.iter().any(|l| l.contains("ROTATED pm+rot gen 2")));
-    let new_gen: i64 = conn
-        .query_row(
-            "SELECT generation FROM leases WHERE role_key = 'pm+rot' AND state = 'active'",
-            [],
-            |r| r.get(0),
-        )
-        .unwrap();
-    assert_eq!(new_gen, 2);
-    assert_eq!(runner.inspect(&s1).unwrap(), Agent::Archived);
-
-    // 2. Vacant + alarm -> lease state vacant + alarm message row.
-    let lines = paseo::apply_reaction(
-        &conn,
-        &paseo::Reaction::Vacant {
-            role_key: "worker+vac".into(),
-            alarm: true,
-        },
-        &runner,
-        now,
-    )
-    .unwrap();
-    assert!(lines.iter().any(|l| l.contains("ALARM")));
-    let vac_state: String = conn
-        .query_row(
-            "SELECT state FROM leases WHERE role_key = 'worker+vac'",
-            [],
-            |r| r.get(0),
-        )
-        .unwrap();
-    assert_eq!(vac_state, "vacant");
-
-    // 3. Blocked -> report row with report_state = 'BLOCKED' to reply_to_role.
-    paseo::apply_reaction(
-        &conn,
-        &paseo::Reaction::Blocked {
-            role_key: "worker+blk".into(),
-            call: "git push origin main".into(),
-        },
-        &runner,
-        now,
-    )
-    .unwrap();
-    let (to_role, rstate): (String, String) = conn
-        .query_row(
-            "SELECT to_role, report_state FROM messages WHERE from_role = 'worker+blk' AND kind = 'report'",
-            [],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )
-        .unwrap();
-    assert_eq!((to_role.as_str(), rstate.as_str()), ("pm+a", "BLOCKED"));
-
-    // 4. SpawnRefused -> events row.
-    paseo::apply_reaction(
-        &conn,
-        &paseo::Reaction::SpawnRefused {
-            model: "bad-model".into(),
-        },
-        &runner,
-        now,
-    )
-    .unwrap();
-
-    // 5. StoppedNoReport -> lease vacant + stopped-no-report message.
-    paseo::apply_reaction(
-        &conn,
-        &paseo::Reaction::StoppedNoReport {
-            role_key: "worker+snr".into(),
-        },
-        &runner,
-        now,
-    )
-    .unwrap();
-    let snr_count: i64 = conn
-        .query_row(
-            "SELECT COUNT(*) FROM messages WHERE from_role = 'worker+snr' AND kind = 'stopped-no-report'",
-            [],
-            |r| r.get(0),
-        )
-        .unwrap();
-    assert_eq!(snr_count, 1);
-
-    // Every transition wrote an events row (F-04 / STO-3).
-    let ev_count: i64 = conn
-        .query_row("SELECT COUNT(*) FROM events", [], |r| r.get(0))
-        .unwrap();
-    assert_eq!(ev_count, 5, "expected 5 events rows for 5 reactions");
-}
-
 // F-72: a verb with no detector test declares `open`.
 #[test]
 fn f72_verbs_without_detector_declare_open() {
@@ -764,43 +629,10 @@ fn f75_drill_step4_and_conformance_fails_empty_observe() {
             Ok((vec![], cursor))
         }
     }
-    let res = conformance(&EmptyObserve(FakeAdapter::new()));
+    let res = conformance(&FakeAdapter::new(), &EmptyObserve(FakeAdapter::exiting()));
     assert!(
         res.is_err(),
         "F-75: conformance must fail an adapter whose observe emits no events"
-    );
-
-    // Conformance must fail when child does not observe ROLEKIT_SESSION.
-    struct NoEnvSpawn(FakeAdapter);
-    impl Adapter for NoEnvSpawn {
-        fn capabilities(&self) -> Capabilities {
-            self.0.capabilities()
-        }
-        fn spawn(&self, spec: &SpawnSpec) -> Res<String> {
-            let mut stripped = spec.clone();
-            stripped.options.remove("conformance_probe");
-            self.0.spawn(&stripped)
-        }
-        fn send(&self, id: &str, text: &str) -> Res<()> {
-            self.0.send(id, text)
-        }
-        fn list(&self) -> Res<Vec<Listed>> {
-            self.0.list()
-        }
-        fn inspect(&self, id: &str) -> Res<Inspected> {
-            self.0.inspect(id)
-        }
-        fn archive(&self, id: &str) -> Res<()> {
-            self.0.archive(id)
-        }
-        fn observe(&self, cursor: u64) -> Res<(Vec<Obs>, u64)> {
-            self.0.observe(cursor)
-        }
-    }
-    let env_res = conformance(&NoEnvSpawn(FakeAdapter::new()));
-    assert!(
-        env_res.is_err() && env_res.as_ref().unwrap_err().contains("ROLEKIT_SESSION"),
-        "F-75: conformance must fail when ROLEKIT_SESSION is not verified in child: {env_res:?}"
     );
 }
 

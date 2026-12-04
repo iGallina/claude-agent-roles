@@ -19,6 +19,30 @@ pub fn check_turn(
     }
 }
 
+/// DSK-31 (F-95): an answer body is client text. The store holds a pointer; the text lives in a
+/// private file of the scope next to the store. An in-memory store has no home and keeps the text.
+fn seal(db: &Connection, scope: &str, body: &str) -> Res<String> {
+    use crate::desk_executor::boundary::{Scope, ScopedStore};
+    match db.path().map(std::path::Path::new).and_then(|p| p.parent()) {
+        Some(home) if !home.as_os_str().is_empty() => {
+            ScopedStore::open(home, Scope::new(scope)?)?.put_text(&[body])
+        }
+        _ => Ok(body.to_string()),
+    }
+}
+
+fn unseal(db: &Connection, scope: &str, stored: String) -> Res<String> {
+    use crate::desk_executor::boundary::{Scope, ScopedStore};
+    let Some(home) = db.path().map(std::path::Path::new).and_then(|p| p.parent()) else {
+        return Ok(stored);
+    };
+    if home.as_os_str().is_empty() || !stored.starts_with("@payload:") {
+        return Ok(stored);
+    }
+    let texts = ScopedStore::open(home, Scope::new(scope)?)?.get_text(&stored)?;
+    Ok(texts.into_iter().next().unwrap_or_default())
+}
+
 /// Roles are durable waiter addresses. A holder rotation does not change this key.
 pub fn add_waiter(db: &Connection, scope: &str, key: &str, role: &str) -> Res<()> {
     let changed = sql(db.execute(
@@ -175,6 +199,8 @@ pub fn queue_answer(
     owner_override: bool,
 ) -> Res<()> {
     let revision = i64::from(owner_override);
+    let body = seal(db, scope, body)?;
+    let body = body.as_str();
     let recorded: Option<String> = sql(db
         .query_row(
             "SELECT body FROM desk_chat_answer WHERE scope=?1 AND key=?2 AND revision=?3",
@@ -228,6 +254,15 @@ fn envelopes(db: &Connection, scope: &str, key: &str, revision: i64, body: &str)
     let at = crate::clock::rfc3339(crate::clock::now_secs()?);
     let origin =
         serde_json::json!({"desk_key": key, "revision": revision, "answer": body}).to_string();
+    // KEY-4: the answer comes from the owner-facing role of the roster, not from `operator`.
+    let owner = db
+        .path()
+        .map(std::path::Path::new)
+        .and_then(|p| p.parent())
+        .and_then(|home| std::fs::read(home.join("roster.json")).ok())
+        .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
+        .and_then(|v| v["desk"]["owner_role"].as_str().map(String::from))
+        .unwrap_or_else(|| "cos".to_string());
     for role in roles
         .iter()
         .filter(|r| *r != "operator" && crate::ledger::addr::is_role_key(r))
@@ -235,8 +270,8 @@ fn envelopes(db: &Connection, scope: &str, key: &str, revision: i64, body: &str)
         sql(db.execute(
             "INSERT OR IGNORE INTO messages (idempotency_key, kind, from_role, to_role, scope, generation,
                                              origin, status, created_at)
-             VALUES (?1, 'answer', 'operator', ?2, ?3, 0, ?4, 'queued', ?5)",
-            params![format!("desk-answer:{scope}:{key}:{revision}:{role}"), role, scope, origin, at],
+             VALUES (?1, 'answer', ?6, ?2, ?3, 0, ?4, 'queued', ?5)",
+            params![format!("desk-answer:{scope}:{key}:{revision}:{role}"), role, scope, origin, at, owner],
         ))?;
     }
     Ok(())
@@ -264,7 +299,11 @@ pub fn pending_answers(db: &Connection, scope: &str, role: &str) -> Res<Vec<Answ
             body: row.get(2)?,
         })
     }))?;
-    sql(rows.collect())
+    let mut answers: Vec<Answer> = sql(rows.collect())?;
+    for a in &mut answers {
+        a.body = unseal(db, scope, std::mem::take(&mut a.body))?;
+    }
+    Ok(answers)
 }
 
 pub fn acknowledge(db: &Connection, scope: &str, role: &str, answer: &Answer) -> Res<()> {
@@ -302,7 +341,7 @@ pub fn close_if_moot(db: &mut Connection, scope: &str, key: &str, now: i64) -> R
 }
 
 #[cfg(test)]
-mod tests {
+mod desk {
     use super::*;
 
     #[test]

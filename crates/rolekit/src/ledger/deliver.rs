@@ -36,28 +36,31 @@ fn candidates(l: &Ledger) -> Res<Vec<Msg>> {
 
 /// The delivery id: stable for one row and one holder generation. A restart after a crash sends
 /// the same text, so an adapter that keeps the id drops the repeat (MSG-2).
-fn delivery_id(m: &Msg, generation: i64) -> String {
-    format!("{}-g{generation}", m.id)
+pub(crate) fn delivery_id(id: i64, generation: i64) -> String {
+    format!("{id}-g{generation}")
 }
 
-fn text(m: &Msg, generation: i64) -> String {
+/// The text of `rolekit deliver` for one row: the one copy, shared with cold rotation.
+pub(crate) fn text(
+    id: i64,
+    kind: &str,
+    from_role: &str,
+    payload_path: Option<&str>,
+    generation: i64,
+) -> String {
     let mut t = format!(
-        "rolekit row {} delivery={} kind={} from={}",
-        m.id,
-        delivery_id(m, generation),
-        m.kind,
-        m.from_role
+        "rolekit row {id} delivery={} kind={kind} from={from_role}",
+        delivery_id(id, generation),
     );
-    if let Some(p) = &m.payload_path {
+    if let Some(p) = payload_path {
         t.push_str(&format!(" payload={p}"));
     }
-    if m.kind == "ask" {
+    if kind == "ask" {
         t.push_str(&format!(
-            " reply: rolekit answer --id {} --payload <PATH>",
-            m.id
+            " reply: rolekit answer --id {id} --payload <PATH>"
         ));
     }
-    t.push_str(&format!(" then: rolekit ack --id {}", m.id));
+    t.push_str(&format!(" then: rolekit ack --id {id}"));
     t
 }
 
@@ -119,15 +122,30 @@ pub fn deliver(l: &Ledger) -> Res<Delivery> {
             out.refused.push(f.msg);
             continue;
         }
-        let session = lease
-            .holder_session_id
-            .as_deref()
-            .expect("an active lease has a holder");
+        // Test-only fault (LSE-4): a retire between the lease read and the claim.
+        if crate::clock::sandbox_env("ROLEKIT_FAULT_RETIRE_BEFORE_CLAIM")
+            .is_some_and(|v| v == to.as_str())
+        {
+            leases::retire(l.conn, &to, &l.now_text())?;
+        }
+        let lease_generation = lease.generation;
         // MSG-2: claim the row under the write lock, send, then commit. A second `deliver` waits for
         // the lock and finds the row delivered; a crash before the commit rolls back and the
         // restart sends the same delivery id.
         l.conn.execute_batch("BEGIN IMMEDIATE").map_err(db)?;
         let step = (|| -> Res<bool> {
+            // LSE-4: the holder is read again under the lock; a retire or a rebind since the first
+            // read means this pass sends nothing, and the next `deliver` finds the new holder.
+            let Some(lease) = leases::active(l.conn, &to)? else {
+                return Ok(false);
+            };
+            if lease.generation != lease_generation {
+                return Ok(false);
+            }
+            let session = lease
+                .holder_session_id
+                .as_deref()
+                .expect("an active lease has a holder");
             let again = get_status(l, m.id)?;
             let fresh = match again.as_str() {
                 "queued" => true,
@@ -139,15 +157,21 @@ pub fn deliver(l: &Ledger) -> Res<Delivery> {
             }
             if let Err(e) = l.runner.send_with_id(
                 session,
-                &text(&m, lease.generation),
-                &delivery_id(&m, lease.generation),
+                &text(
+                    m.id,
+                    &m.kind,
+                    &m.from_role,
+                    m.payload_path.as_deref(),
+                    lease.generation,
+                ),
+                &delivery_id(m.id, lease.generation),
             ) {
                 out.failed
                     .push(format!("row {}: adapter send failed: {}", m.id, e.msg));
                 return Ok(false);
             }
             // Test-only fault (MSG-2): a crash after the adapter send, before the delivery commit.
-            if std::env::var_os("ROLEKIT_FAULT_BEFORE_DELIVERY_COMMIT").is_some() {
+            if crate::clock::sandbox_env("ROLEKIT_FAULT_BEFORE_DELIVERY_COMMIT").is_some() {
                 eprintln!("rolekit: injected fault before the delivery commit");
                 std::process::exit(70);
             }

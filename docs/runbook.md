@@ -8,20 +8,27 @@ Summary: the steps an operator runs to install `rolekit`, load a roster, run the
 
 1. Download the tagged binary for your platform from the release page, or build from source: `cargo build --release -p rolekit`. The binary is `target/release/rolekit`.
 2. Put it on `PATH`. Run `rolekit --version`. It prints `rolekit <version>`.
-3. Run `rolekit doctor`. A tagged release prints its tag. A working tree prints a SHA with a dirty mark, and the fleet must not run it (`REL-4`).
 
-## 2. Load a roster
+## 2. Sandbox first
+
+```sh
+ROLEKIT_HOME="$(mktemp -d)"; export ROLEKIT_HOME
+rolekit init --sandbox
+rolekit doctor
+rolekit pool upsert default --provider default --scope default --wip-limit 2
+rolekit spawn --role task-worker+x
+```
+
+`rolekit init --sandbox` makes a temporary home and marks it. `rolekit doctor` prints a tag on a tagged release, or a SHA with a dirty mark on a working tree (the fleet must not run a working tree, `REL-4`). `init` seeds no pool, so register one with `pool upsert` before `spawn`. Tests and drills run only in a sandbox home, with an offline adapter (`GEN-2`). With `ROLEKIT_HOME` unset, every command except `help`, `version` and `build` exits non-zero (`GEN-1`).
+
+## 3. Load a roster
 
 | Preset | File | Roles |
 |---|---|---|
 | `solo` (default) | `presets/solo.json` | `owner-desk`, `task-worker`, `researcher` |
 | `six-roles` | `presets/six-roles.json` | the six roles of the README |
 
-With no `roster.json` in `ROLEKIT_HOME`, `rolekit` loads `solo`. To use another roster, copy it to `$ROLEKIT_HOME/roster.json`. A private roster stays outside this repository.
-
-## 3. Sandbox first
-
-`ROLEKIT_HOME="$(mktemp -d)"; export ROLEKIT_HOME`, then `rolekit init --sandbox`, makes a temporary home and marks it. Tests and drills run only there, with the `fake` adapter (`GEN-2`). With `ROLEKIT_HOME` unset, every command exits non-zero.
+With no `roster.json` in `ROLEKIT_HOME`, `rolekit` loads `solo`. To use another roster, pass `--preset <file>` to `init` or copy the file to `$ROLEKIT_HOME/roster.json`. A private roster stays outside this repository.
 
 ## 4. Run the drills
 
@@ -35,7 +42,7 @@ Each exits `0` offline.
 | `rolekit drill replace-holder` | 3 | A holder that cannot take a turn is replaced with no call to it. |
 | `rolekit drill spawn-gates` | 4 | One admission path for each spawn. |
 | `rolekit drill closed-pool` | 4 | A closed pool refuses a spawn and says when it reopens. |
-| `rolekit drill desk-flood` | 5 | The executor lane (steps 6 to 8) keeps its caps and its recovery items. |
+| `rolekit drill desk-flood` | 5 | 1 000 creates from 20 roles and the executor lane (steps 1 to 8) keep caps, dedupe and recovery items. |
 | `rolekit drill adapter --fixture paseo` | 5 | The `paseo` adapter replays recorded observations with no daemon. |
 | `rolekit drill bad-summarizer` | 5 | Bad summary output shows the raw view and raises no alarm. |
 

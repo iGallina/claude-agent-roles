@@ -407,7 +407,12 @@ pub fn check_runner_prompts(
             && age > threshold_secs
             && overdue.as_ref().is_none_or(|(a, _)| age > *a)
         {
-            let call = fake_prompt_call(home, &lease.session_id)
+            // F-46: the detail only has a later age; the call the observation named stays the call.
+            let call = overdue
+                .take()
+                .map(|(_, observed)| observed)
+                .filter(|c| !c.trim().is_empty())
+                .or_else(|| fake_prompt_call(home, &lease.session_id))
                 .unwrap_or_else(|| "permission-prompt".to_string());
             overdue = Some((age, call));
         }

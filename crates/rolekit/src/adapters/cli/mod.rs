@@ -240,32 +240,15 @@ impl Adapter for CliAdapter {
             std::fs::write(&inbox, b"")
                 .or_else(|e| fail(DRIFT, format!("{}: {e}", inbox.display())))?;
 
-            let conformance_exit = spec
-                .options
-                .get("conformance_trigger")
-                .is_some_and(|v| v == "exit_no_report");
-            let mut command = if conformance_exit {
-                let probe = spec
-                    .options
-                    .get("conformance_probe")
-                    .cloned()
-                    .unwrap_or_default();
-                let mut c = Command::new("sh");
-                c.args([
-                    "-c",
-                    "if [ -n \"$1\" ]; then printf %s \"$ROLEKIT_SESSION\" > \"$1\"; fi",
-                    "--",
-                    &probe,
-                ]);
-                c
-            } else {
-                let mut c = Command::new(&self.cmd[0]);
-                c.args(&self.cmd[1..]);
-                c
-            };
+            let mut command = Command::new(&self.cmd[0]);
+            command.args(&self.cmd[1..]);
             let child = command
                 .env("ROLEKIT_SESSION", &id)
                 .env("ROLEKIT_INBOX", &inbox)
+                .env("ROLEKIT_PROVIDER", &spec.provider)
+                .env("ROLEKIT_MODEL", &spec.model)
+                .env("ROLEKIT_PRESET", &spec.preset)
+                .env("ROLEKIT_PROMPT_PATH", &spec.prompt_path)
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
@@ -487,7 +470,9 @@ mod tests {
     #[test]
     fn cli_passes_conformance() {
         let d = tempfile::tempdir().unwrap();
-        assert_eq!(conformance(&adapter(d.path())), Ok(()));
+        let x = tempfile::tempdir().unwrap();
+        let exiter = CliAdapter::new(x.path(), vec!["true".into()]).unwrap();
+        assert_eq!(conformance(&adapter(d.path()), &exiter), Ok(()));
     }
 
     #[test]

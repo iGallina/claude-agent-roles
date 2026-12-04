@@ -37,9 +37,10 @@ impl Run {
             self.code, self.out, self.err
         );
         let all = self.combined();
+        // F-09: a refusal names its requirement id; any other message is not the refusal asked for.
         assert!(
-            all.contains(req_id) || !self.err.trim().is_empty(),
-            "{ctx}: expected requirement ID {req_id} or refusal diagnostic, got:\n{all}"
+            all.contains(req_id),
+            "{ctx}: expected requirement ID {req_id}, got:\n{all}"
         );
     }
 }

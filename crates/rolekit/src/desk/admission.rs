@@ -222,7 +222,7 @@ impl DeskStore {
                 return Err(self.refuse(r, "DSK-3", msg, now));
             }
         }
-        let hit = caps::check(self, &r.caller_role, &r.project, None, now);
+        let hit = caps::check(self, &r.scope, &r.caller_role, &r.project, None, now);
         let key = r.external_key.clone().unwrap_or_else(|| {
             let k = format!("DESK-{}", self.next_n);
             self.next_n += 1;

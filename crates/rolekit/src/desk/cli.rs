@@ -46,6 +46,20 @@ fn load_config(home: &Path) -> Res<(DeskRoster, Caps)> {
         Ok(text) => {
             let v: Value = serde_json::from_str(&text)
                 .or_else(|e| fail(ERR, format!("{}: {e}", path.display())))?;
+            // A10 (D6): an ephemeral role type never creates desk items; only the owner-facing
+            // chain speaks to the owner.
+            let creators = v["desk"]["creators"].as_array().into_iter().flatten();
+            for name in creators.filter_map(Value::as_str) {
+                if v["roles"][name]["kind"] == "ephemeral" {
+                    return fail(
+                        ERR,
+                        format!(
+                            "{}: desk.creators names `{name}`, an ephemeral role; valid: perennial roles only",
+                            path.display()
+                        ),
+                    );
+                }
+            }
             match v.get("desk") {
                 Some(d) => serde_json::from_value(d.clone())
                     .or_else(|e| fail(ERR, format!("{}: desk: {e}", path.display())))?,
@@ -97,7 +111,7 @@ fn load(conn: &Connection, home: &Path) -> Res<DeskStore> {
         {
             s.next_n = s.next_n.max(n + 1);
         }
-        s.items.push(item);
+        s.items.push(with_text(home, &item)?);
     }
     Ok(s)
 }
@@ -107,33 +121,91 @@ fn scope_store(home: &Path, scope: &str) -> Res<crate::desk_executor::boundary::
     ScopedStore::open(home, Scope::new(scope)?)
 }
 
-/// DSK-31 (F-95): the row of the aggregate store holds a pointer in place of the client text
-/// (`title`, `description`, `notes`); the text lives in a private file of the scope.
+fn json_of(i: &DeskItem) -> String {
+    serde_json::to_string(i).unwrap_or_default()
+}
+
+/// A pointer `put_text` made: `@payload:<64 hex>.json`.
+fn is_pointer(title: &str) -> bool {
+    title
+        .strip_prefix("@payload:")
+        .and_then(|n| n.strip_suffix(".json"))
+        .is_some_and(|hex| hex.len() == 64 && hex.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
+/// DSK-31 (F-95): the row of the aggregate store holds a pointer in place of every client text of
+/// the item (title, description, notes, option labels, labels, links, outcome); the texts live in
+/// a private file of the scope. An item is always sealed: a title that starts with `@payload:`
+/// is client text like any other.
 fn scoped(home: &Path, i: &DeskItem) -> Res<DeskItem> {
-    if i.title.starts_with("@payload:") {
-        return Ok(i.clone());
+    fn json<T: serde::Serialize>(v: &T) -> String {
+        serde_json::to_string(v).unwrap_or_default()
     }
-    let pointer = scope_store(home, &i.scope)?.put_text(&[&i.title, &i.description, &i.notes])?;
+    let labels: Vec<&str> = i.options.iter().map(|o| o.label.as_str()).collect();
+    let bundle = [
+        i.title.clone(),
+        i.description.clone(),
+        i.notes.clone(),
+        json(&i.labels),
+        json(&i.links),
+        json(&labels),
+        json(&i.outcome),
+    ];
+    let refs: Vec<&str> = bundle.iter().map(String::as_str).collect();
+    let pointer = scope_store(home, &i.scope)?.put_text(&refs)?;
+    let mut options = i.options.clone();
+    for o in &mut options {
+        o.label.clear();
+    }
     Ok(DeskItem {
         title: pointer,
         description: String::new(),
         notes: String::new(),
+        labels: Vec::new(),
+        links: Vec::new(),
+        options,
+        outcome: None,
         ..i.clone()
     })
 }
 
-/// The client text of an item, read through its scope (DSK-31).
+/// The client text of a stored item, read back through its scope (DSK-31).
 fn with_text(home: &Path, i: &DeskItem) -> Res<DeskItem> {
-    if !i.title.starts_with("@payload:") {
+    if !is_pointer(&i.title) {
         return Ok(i.clone());
     }
-    let mut t = scope_store(home, &i.scope)?.get_text(&i.title)?.into_iter();
-    Ok(DeskItem {
-        title: t.next().unwrap_or_default(),
-        description: t.next().unwrap_or_default(),
-        notes: t.next().unwrap_or_default(),
-        ..i.clone()
-    })
+    // A pointer names its content by hash: a cached read never goes stale.
+    thread_local! {
+        static TEXTS: std::cell::RefCell<std::collections::HashMap<(String, String), Vec<String>>> =
+            std::cell::RefCell::new(std::collections::HashMap::new());
+    }
+    let cache_key = (home.display().to_string() + "/" + &i.scope, i.title.clone());
+    let cached = TEXTS.with(|c| c.borrow().get(&cache_key).cloned());
+    let t = match cached {
+        Some(t) => t,
+        None => {
+            let t = scope_store(home, &i.scope)?.get_text(&i.title)?;
+            TEXTS.with(|c| c.borrow_mut().insert(cache_key, t.clone()));
+            t
+        }
+    };
+    let at = |n: usize| t.get(n).cloned().unwrap_or_default();
+    let mut out = i.clone();
+    out.title = at(0);
+    out.description = at(1);
+    out.notes = at(2);
+    if t.len() >= 7 {
+        out.labels = serde_json::from_str(&at(3)).unwrap_or_default();
+        out.links = serde_json::from_str(&at(4)).unwrap_or_default();
+        let labels: Vec<String> = serde_json::from_str(&at(5)).unwrap_or_default();
+        for (o, l) in out.options.iter_mut().zip(labels) {
+            o.label = l;
+        }
+        if let Ok(Some(o)) = serde_json::from_str::<Option<String>>(&at(6)) {
+            out.outcome = Some(o);
+        }
+    }
+    Ok(out)
 }
 
 /// `detail_json` of a desk event: the text, plus the requirement id that a refusal names.
@@ -151,8 +223,17 @@ fn event_detail(detail: &str) -> String {
 }
 
 /// Writes the items back and appends the events that the command raised (STO-3).
-fn save(conn: &Connection, home: &Path, s: &DeskStore) -> Res<()> {
+fn save(
+    conn: &Connection,
+    home: &Path,
+    s: &DeskStore,
+    before: &std::collections::HashMap<String, String>,
+) -> Res<()> {
     for i in &s.items {
+        // An item that the command did not change keeps its stored row (and costs no file write).
+        if before.get(&i.key).is_some_and(|b| *b == json_of(i)) {
+            continue;
+        }
         let data =
             serde_json::to_string(&scoped(home, i)?).or_else(|e| fail(ERR, e.to_string()))?;
         conn.execute(
@@ -199,8 +280,13 @@ pub(super) fn with_desk<T>(
     conn.execute_batch("BEGIN IMMEDIATE").map_err(db_fail)?;
     let run = (|| {
         let mut s = load(&conn, home)?;
+        let before: std::collections::HashMap<String, String> = s
+            .items
+            .iter()
+            .map(|i| (i.key.clone(), json_of(i)))
+            .collect();
         let out = f(&mut s, &conn)?;
-        save(&conn, home, &s)?;
+        save(&conn, home, &s, &before)?;
         Ok(out)
     })();
     match run {
@@ -274,8 +360,8 @@ fn trigger_recorded(conn: &Connection, scope: &str, id: &str, waiter: &str) -> R
     };
     let live = conn
         .query_row(
-            "SELECT EXISTS(SELECT 1 FROM leases WHERE role_key=?1 AND state='active')",
-            [waiter],
+            "SELECT EXISTS(SELECT 1 FROM leases WHERE role_key=?1 AND scope=?2 AND state='active')",
+            params![waiter, scope],
             |r| r.get(0),
         )
         .map_err(db_fail)?;
@@ -378,7 +464,8 @@ fn parse_request(p: &Value, caller_role: &str) -> Res<CreateRequest> {
     } else {
         "decision"
     };
-    if p.get("kind").is_some() && text(p, "kind") != kind_name {
+    // A hands claim that names no registered step keeps its own refusal (DSK-12).
+    if p.get("kind").is_some() && text(p, "kind") != kind_name && claimed != Some(Evidence::Hands) {
         supplied.push("kind".into());
     }
     let trigger = p.get("trigger").map(|t| Trigger {
@@ -613,12 +700,8 @@ fn list(home: &Path, rest: &[String]) -> Res<i32> {
             .filter(|i| fixed.as_deref().is_none_or(|x| i.scope == x))
             .filter(|i| all || i.state.is_open())
             .collect();
-        let items: Vec<DeskItem> = items
-            .into_iter()
-            .map(|i| with_text(home, i))
-            .collect::<Res<_>>()?;
         if has(rest, "--json") {
-            let v: Vec<Value> = items.iter().map(item_json).collect();
+            let v: Vec<Value> = items.iter().map(|i| item_json(i)).collect();
             println!("{}", json!({ "items": v }));
         } else {
             for i in &items {
@@ -683,6 +766,8 @@ fn record_lookup(home: &Path, rest: &[String]) -> Res<i32> {
             "usage: rolekit desk record-lookup --subject S [--scope S]",
         );
     };
+    // F-89a (D7): a session cannot write the lookup proof of its own item; the operator records it.
+    operator_only("record-lookup")?;
     let now = clock::now_secs()?;
     with_desk(home, |_, conn| {
         let scope = match (caller(conn)?, flag(rest, "--scope")) {
@@ -886,6 +971,15 @@ pub fn mark_reached(home: &Path, scope: &str, keys: &[String], now: i64) -> Res<
 /// `rolekit desk override --key KEY --answer TEXT`: the owner overrides a closed item (DSK-14,
 /// DSK-23). The item counts as a miss when it closed without the owner; each waiter gets the new
 /// answer once.
+/// Marks a closed item as overridden by the owner (the DSK-14 miss) and nothing else: the caller
+/// ran the inverse, queued the answer and wrote the event.
+pub fn mark_override(home: &Path, key: &str, now: i64) -> Res<()> {
+    with_desk(home, |s, _| {
+        s.owner_override(key, now);
+        Ok(())
+    })
+}
+
 pub fn owner_override(home: &Path, key: &str, answer: &str, now: i64) -> Res<()> {
     with_desk(home, |s, conn| {
         let Some(item) = s.get(key).cloned() else {

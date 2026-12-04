@@ -43,6 +43,22 @@ pub struct Bind<'a> {
 /// Binds a session to a role key: `generation` + 1, state `active`. A role key with an `active`
 /// lease refuses (LSE-1): retire it first. Runs in one write transaction (LSE-2).
 pub fn bind(conn: &Connection, b: &Bind, at: &str) -> Res<Lease> {
+    check_bind(b)?;
+    conn.execute_batch("BEGIN IMMEDIATE").map_err(db)?;
+    let out = bind_inner(conn, b, at);
+    conn.execute_batch(if out.is_ok() { "COMMIT" } else { "ROLLBACK" })
+        .map_err(db)?;
+    out
+}
+
+/// `bind` for a caller that already holds the write transaction (`delegate` joins the row, the
+/// session start and the lease in one).
+pub fn bind_in(conn: &Connection, b: &Bind, at: &str) -> Res<Lease> {
+    check_bind(b)?;
+    bind_inner(conn, b, at)
+}
+
+fn check_bind(b: &Bind) -> Res<()> {
     addr::parse(b.role_key)?;
     for r in [b.spawned_by_role, b.reply_to_role].into_iter().flatten() {
         addr::parse(r)?;
@@ -50,11 +66,17 @@ pub fn bind(conn: &Connection, b: &Bind, at: &str) -> Res<Lease> {
     if b.scope.is_empty() {
         return Err(refuse("STO-2", "a lease needs a non-empty scope"));
     }
-    conn.execute_batch("BEGIN IMMEDIATE").map_err(db)?;
-    let out = bind_inner(conn, b, at);
-    conn.execute_batch(if out.is_ok() { "COMMIT" } else { "ROLLBACK" })
-        .map_err(db)?;
-    out
+    Ok(())
+}
+
+/// STO-3: one `events` row for each lease transition, written here so that no caller can skip it.
+fn event(conn: &Connection, scope: &str, kind: &str, detail: &str, at: &str) {
+    if let Err(e) = conn.execute(
+        "INSERT INTO events (scope, kind, subject, detail_json, created_at) VALUES (?1, ?2, 'ledger', ?3, ?4)",
+        params![scope, kind, serde_json::json!({ "detail": detail }).to_string(), at],
+    ) {
+        eprintln!("rolekit: events append failed: {e}");
+    }
 }
 
 fn bind_inner(conn: &Connection, b: &Bind, at: &str) -> Res<Lease> {
@@ -102,6 +124,13 @@ fn bind_inner(conn: &Connection, b: &Bind, at: &str) -> Res<Lease> {
         params![b.role_key, generation, b.session_id, b.spawned_by_role, b.reply_to_role, b.scope, at],
     )
     .map_err(db)?;
+    event(
+        conn,
+        b.scope,
+        "lease_bound",
+        &format!("{} generation {generation}", b.role_key),
+        at,
+    );
     Ok(Lease {
         id: conn.last_insert_rowid(),
         role_key: b.role_key.into(),
@@ -159,13 +188,34 @@ pub fn active_children(conn: &Connection) -> Res<Vec<Lease>> {
 }
 
 fn set_state(conn: &Connection, role_key: &str, from: &str, to: &str, at: &str) -> Res<bool> {
+    let scope: Option<String> = conn
+        .query_row(
+            "SELECT scope FROM leases WHERE role_key = ?1 AND state = ?2",
+            params![role_key, from],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(db)?;
     let n = conn
         .execute(
             "UPDATE leases SET state = ?3, updated_at = ?4 WHERE role_key = ?1 AND state = ?2",
             params![role_key, from, to, at],
         )
         .map_err(db)?;
+    if let (true, Some(scope)) = (n > 0, scope) {
+        event(conn, &scope, &format!("lease_{to}"), role_key, at);
+    }
     Ok(n > 0)
+}
+
+/// The newest lease of `role_key` is `rotating`: the key is held until the rotation ends (LSE-1).
+pub fn is_rotating(conn: &Connection, role_key: &str) -> Res<bool> {
+    conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM leases WHERE role_key = ?1 AND state = 'rotating')",
+        [role_key],
+        |r| r.get(0),
+    )
+    .map_err(db)
 }
 
 /// `active` to `retired`. Returns whether a lease was active.

@@ -1,7 +1,7 @@
 // Included into `lifecycle` so the plan's names (`lifecycle::note_never_delays_rotation`) resolve.
 use crate::error::{Fail, Res, fail};
 use crate::lifecycle::archive::{archive_role, closer};
-use crate::lifecycle::authority::{Caller, ack_cmd, archive_cmd, rotate_cmd, valid_role_key};
+use crate::lifecycle::authority::{Caller, archive_cmd, rotate_cmd, valid_role_key};
 use crate::lifecycle::mem::{MemLeases, MemMessages};
 use crate::lifecycle::observe::{FakeDone, FakeObserver, MemInputs, Policy};
 use crate::lifecycle::rotate::{Deps, NOTE_MAX, rotate_cold};
@@ -182,7 +182,13 @@ fn cold_rotation_starts_from_ledger_and_state_file_with_zero_calls_to_old() {
     let inbox = w.runner.inner.inbox(&lease.holder_session_id).join("\n");
     assert!(inbox.contains("NEXT: finish the review"), "{inbox}");
     assert!(inbox.contains("ORIGIN owner: ship it"), "{inbox}");
-    assert!(inbox.contains(&format!("ROW {} report", row.id)), "{inbox}");
+    assert!(
+        inbox.contains(&format!(
+            "rolekit row {} delivery={}-g2 kind=report",
+            row.id, row.id
+        )),
+        "{inbox}"
+    );
     assert_eq!(w.msgs.get(row.id).unwrap().status, MsgStatus::Delivered);
     assert_eq!(w.runner.inner.inspect(&a).unwrap(), Agent::Archived);
 }
@@ -271,31 +277,11 @@ fn a_session_caller_cannot_rotate_or_archive() {
     assert_eq!(w.runner.inner.inspect(&a).unwrap(), Agent::Live);
     let e = rotate_cmd(&w.deps(), &me, "pm+x").unwrap_err();
     assert!(
-        e.msg.starts_with("LIF-1:") && e.msg.contains("valid:"),
+        e.msg.starts_with("refused LIF-1:") && e.msg.contains("Valid:"),
         "{}",
         e.msg
     );
     assert!(rotate_cmd(&w.deps(), &Caller::Operator, "pm+x").is_ok());
-}
-
-#[test]
-fn a_stale_ack_is_refused_and_changes_no_row() {
-    let w = World::new();
-    let a = w.bind("pm+x", None, Kind::Perennial, None);
-    let row = w.enqueue("report", "worker+one", "pm+x", None);
-    w.obs.cannot_take_turn(&a);
-    tick(&w.deps(), &Policy::new(1000)).unwrap();
-    assert_eq!(w.msgs.get(row.id).unwrap().status, MsgStatus::Delivered);
-    assert_eq!(code(ack_cmd(&w.deps(), &Caller::Session(a), row.id)), 2);
-    assert_eq!(w.msgs.get(row.id).unwrap().status, MsgStatus::Delivered);
-    let b = w.leases.current("pm+x").unwrap().holder_session_id;
-    assert_eq!(
-        ack_cmd(&w.deps(), &Caller::Session(b), row.id)
-            .unwrap()
-            .status,
-        MsgStatus::Acked
-    );
-    assert_eq!(code(ack_cmd(&w.deps(), &Caller::Operator, row.id)), 2);
 }
 
 #[test]

@@ -168,8 +168,10 @@ pub fn set_owner_required(
     sql(tx.commit())
 }
 
+// F-08: the module name is part of the plan test name `advisor::<name>`.
 #[cfg(test)]
-mod tests {
+#[allow(clippy::module_inception)]
+mod advisor {
     use super::*;
 
     #[test]

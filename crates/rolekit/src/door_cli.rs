@@ -45,7 +45,11 @@ fn need<'a>(f: &'a BTreeMap<String, String>, k: &str) -> Res<&'a str> {
 pub fn run(l: &Ledger, who: &Caller, cmd: &str, rest: &[String]) -> Res<i32> {
     match (cmd, rest.split_first()) {
         ("decided", None) => {
-            for line in origin::decided_lines(l.conn, l.now)? {
+            let scope = match who {
+                Caller::Session(lease) => Some(lease.scope.as_str()),
+                Caller::Operator => None,
+            };
+            for line in origin::decided_lines(l.conn, l.now, scope)? {
                 println!("{line}");
             }
         }
@@ -162,7 +166,7 @@ fn door_replay() -> Res<Vec<String>> {
     };
 
     // 1. Case A: a two-way effect proceeds with no owner touch, and is decided for 24 hours.
-    let before = origin::decided_lines(&conn, T0)?.len();
+    let before = origin::decided_lines(&conn, T0, None)?.len();
     let (a, line, _, _) = ask(&l, "spawn-researcher", None, false, None)?;
     check(line == "PROCEED", "step 1: PROCEED")?;
     let decided: serde_json::Value =
@@ -173,7 +177,7 @@ fn door_replay() -> Res<Vec<String>> {
         "step 1: decided record with override_until = created_at + 24h",
     )?;
     check(
-        origin::decided_lines(&conn, T0)?.len() == before + 1,
+        origin::decided_lines(&conn, T0, None)?.len() == before + 1,
         "step 1: one new line in the decided list",
     )?;
     check(

@@ -180,14 +180,24 @@ fn f17_example_keys_are_valid_role_keys() {
 #[test]
 fn f18_adapter_guide_claims_no_more_than_the_runner_selects() {
     let g = read("docs/adapter-guide.md");
+    for runner in [
+        "ROLEKIT_RUNNER=fake",
+        "ROLEKIT_RUNNER=cli",
+        "ROLEKIT_RUNNER=paseo",
+    ] {
+        assert!(
+            g.contains(runner),
+            "adapter-guide.md must document {runner}"
+        );
+    }
     assert!(
-        !g.contains("Select one with `ROLEKIT_RUNNER=<name>`"),
-        "ROLEKIT_RUNNER selects `fake` only in this build"
+        !g.contains("the live fleet does not select them yet"),
+        "ROLEKIT_RUNNER selects fake, cli and paseo"
     );
     let r = read("docs/runbook.md");
     assert!(
-        !r.contains("1 000 creates"),
-        "desk-flood runs the executor steps 6-8"
+        r.contains("1 000 creates") && r.contains("steps 1 to 8"),
+        "desk-flood runs steps 1 to 8 including 1 000 creates"
     );
 }
 
@@ -199,6 +209,63 @@ fn f20_second_adopter_runs_both_conformance_drills() {
             s.contains(&format!("drill adapter --conformance {a}"))
                 || s.contains(&format!("--conformance {a}")),
             "second_adopter.sh misses conformance {a}"
+        );
+    }
+}
+
+mod build {
+    use super::*;
+
+    /// REL-5 (F-08): `cargo test build::protocol_and_prompts_from_roster` selects this test.
+    #[test]
+    fn protocol_and_prompts_from_roster() {
+        let out_dir = tempfile::tempdir().unwrap();
+        let out = Command::new(env!("CARGO_BIN_EXE_rolekit"))
+            .args(["build", "--out", out_dir.path().to_str().unwrap()])
+            .current_dir(root())
+            .env_remove("ROLEKIT_HOME")
+            .output()
+            .expect("run rolekit build --out");
+        assert_eq!(
+            out.status.code(),
+            Some(0),
+            "REL-5: rolekit build --out failed:\n{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(out_dir.path().join("PROTOCOL.md").is_file());
+        for role in [
+            "chief-of-staff",
+            "account-manager",
+            "project-manager",
+            "personal-assistant",
+            "task-worker",
+            "researcher",
+        ] {
+            assert!(
+                out_dir
+                    .path()
+                    .join(format!(".claude/agents/{role}.md"))
+                    .is_file(),
+                "missing .claude/agents/{role}.md"
+            );
+            assert!(
+                out_dir.path().join(format!("paseo/{role}.md")).is_file(),
+                "missing paseo/{role}.md"
+            );
+        }
+        let check = Command::new(env!("CARGO_BIN_EXE_rolekit"))
+            .args(["build", "--check"])
+            .current_dir(root())
+            .env_remove("ROLEKIT_HOME")
+            .output()
+            .expect("run rolekit build --check");
+        assert_eq!(
+            check.status.code(),
+            Some(0),
+            "REL-5: rolekit build --check failed:\n{}{}",
+            String::from_utf8_lossy(&check.stdout),
+            String::from_utf8_lossy(&check.stderr)
         );
     }
 }

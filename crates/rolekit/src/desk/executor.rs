@@ -264,7 +264,16 @@ pub fn override_answer(
         return fail(NONE, "desk execution does not exist");
     };
     match state.as_str() {
-        "recovery" => return Ok(Override::Recovery),
+        // A recovery that the owner answered has ended: a new override tries the inverse again (F-94).
+        "recovery"
+            if sql(tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM desk_recovery WHERE scope=?1 AND key=?2)",
+                params![scope, key],
+                |row| row.get::<_, bool>(0),
+            ))? =>
+        {
+            return Ok(Override::Recovery);
+        }
         "undone" => {
             chat::queue_answer(&tx, scope, &key, answer, true)?;
             return Ok(Override::Delivered);
@@ -379,7 +388,10 @@ fn open_recovery_item(db: &Connection, scope: &str, key: &str) -> Res<()> {
     };
     let data = encode_state(&item)?;
     let added = sql(db.execute(
-        "INSERT OR IGNORE INTO desk_items (key, scope, dedupe_key, state, data) VALUES (?1,?2,?3,'Admitted',?4)",
+        // A second failed inverse reopens the closed recovery item of the key (F-94).
+        "INSERT INTO desk_items (key, scope, dedupe_key, state, data) VALUES (?1,?2,?3,'Admitted',?4)
+         ON CONFLICT(key) DO UPDATE SET state='Admitted', data=?4
+         WHERE desk_items.scope=?2 AND lower(desk_items.state)='closed'",
         params![rk, scope, item.dedupe_key, data],
     ))?;
     if added == 1 {
@@ -417,7 +429,7 @@ pub fn dispatch(command: &str, args: &[String], home: &Path) -> Option<Res<()>> 
             .collect::<Vec<_>>()
             .as_slice(),
     ) {
-        ("doctor", []) => boundary::doctor_store(home).err().map(Err),
+        // F-70: `doctor` reports the store mode in its own report (DSK-32); no early refusal here.
         ("drill", ["desk-flood"]) => {
             Some(crate::desk::flood::run(home).and_then(|()| run_drill(home)))
         }
@@ -501,6 +513,7 @@ fn run_drill(home: &Path) -> Res<()> {
             created_at: 0,
             est_minutes: None,
             owner_visible: true,
+            priority: None,
         })?;
         stores.push(store);
     }
@@ -569,7 +582,7 @@ fn run_drill(home: &Path) -> Res<()> {
 }
 
 #[cfg(test)]
-mod tests {
+mod executor {
     use super::*;
 
     fn fixture() -> (Connection, Registry) {

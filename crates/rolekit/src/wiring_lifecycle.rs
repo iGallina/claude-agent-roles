@@ -394,6 +394,15 @@ impl MessageStore for SqlMessages<'_> {
                     "UPDATE messages SET status = 'delivered' WHERE id = ?1 AND status IN ('queued','delivered')",
                     [m.id as i64],
                 )?;
+                // STO-3 (F-04): one `delivered` event, as `rolekit deliver` writes it.
+                self.conn.execute(
+                    "INSERT INTO events (scope, kind, subject, detail_json, created_at) VALUES (?1, 'delivered', 'ledger', ?2, ?3)",
+                    params![
+                        to.scope,
+                        serde_json::json!({ "detail": format!("row {} to {}", m.id, to.role_key) }).to_string(),
+                        self.now
+                    ],
+                )?;
                 self.conn.execute_batch("COMMIT")
             });
         if let Err(e) = done {
@@ -423,7 +432,7 @@ impl MessageStore for SqlMessages<'_> {
     }
 }
 
-/// Turn health and context from the fake adapter's world file; any other session reads healthy.
+/// Turn health and context size from the runner (`inspect_detail`, N-09).
 pub struct Observation<'a> {
     pub home: &'a std::path::Path,
     pub runner: &'a dyn crate::runner::Runner,
@@ -431,7 +440,9 @@ pub struct Observation<'a> {
 
 impl crate::lifecycle::observe::Observer for Observation<'_> {
     fn observe(&self, session: &str) -> Res<crate::lifecycle::observe::Obs> {
-        let live = self.runner.inspect(session)? == crate::runner::Agent::Live;
+        // N-09: the context size and the turn health come from the runner (`inspect_detail`).
+        let detail = self.runner.inspect_detail(session)?;
+        let live = detail.state == crate::runner::Agent::Live;
         // LIF-8: a live holder whose last turn failed cannot take a turn. An adapter with no
         // event source returns none, and the holder reads healthy.
         let failed = self.runner.observe(0).is_ok_and(|(events, _)| {
@@ -439,11 +450,9 @@ impl crate::lifecycle::observe::Observer for Observation<'_> {
                 |e| matches!(e, crate::adapters::Obs::TurnFailure { session: s } if s == session),
             )
         });
-        let context_used =
-            crate::runner::Fake::persisted(self.home).map_or(0, |f| f.context_used(session));
         Ok(crate::lifecycle::observe::Obs {
-            context_used,
-            can_take_turn: live && !failed,
+            context_used: detail.context_size,
+            can_take_turn: live && detail.turn_healthy && !failed,
         })
     }
 }

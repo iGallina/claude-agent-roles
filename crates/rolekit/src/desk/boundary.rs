@@ -40,14 +40,6 @@ pub fn check_store_mode(path: &Path) -> Res<()> {
     Ok(())
 }
 
-pub(super) fn doctor_store(home: &Path) -> Res<()> {
-    let path = home.join("rolekit.db");
-    match fs::symlink_metadata(&path) {
-        Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
-        _ => check_store_mode(&path),
-    }
-}
-
 fn io(error: std::io::Error) -> Fail {
     Fail {
         code: DRIFT,
@@ -124,6 +116,7 @@ impl ScopedStore {
             created_at: row.created_at,
             est_minutes: row.est_minutes,
             owner_visible: row.owner_visible,
+            priority: None,
         };
         view::save(&db, self.scope(), &stored)
     }
@@ -136,8 +129,10 @@ impl ScopedStore {
         let name = format!("{:x}.json", Sha256::digest(&payload));
         let dir = self.base.join("payloads");
         directory(&dir)?;
-        let _lock = crate::store::Store::locked(&self.base)?;
-        write_atomic(&dir, &name, &payload)?;
+        if !dir.join(&name).exists() {
+            let _lock = crate::store::Store::locked(&self.base)?;
+            write_atomic(&dir, &name, &payload)?;
+        }
         Ok(format!("@payload:{name}"))
     }
 
@@ -197,7 +192,7 @@ pub fn reader_scope(home: &Path, session: Option<&str>, requested: Option<&str>)
         })?);
     };
     if !crate::key::is_agent_id(session) {
-        return fail(NONE, "desk reader needs an active lease");
+        return fail(NONE, "LSE-3: desk reader needs an active lease");
     }
     let path = home.join("rolekit.db");
     check_store_mode(&path)?;
@@ -210,10 +205,13 @@ pub fn reader_scope(home: &Path, session: Option<&str>, requested: Option<&str>)
         [session], |row| row.get(0),
     ).optional())?;
     let Some(scope) = selected else {
-        return fail(NONE, "desk reader needs an active lease");
+        return fail(NONE, "LSE-3: desk reader needs an active lease");
     };
     if requested.is_some_and(|requested| requested != scope) {
-        return fail(NONE, "desk scope does not match the active lease");
+        return fail(
+            NONE,
+            "DSK-31, DSK-33: desk scope does not match the active lease",
+        );
     }
     Scope::new(&scope)
 }
@@ -234,14 +232,8 @@ mod tests {
                 .msg
                 .contains("release blocker")
         );
-        assert!(
-            super::super::dispatch("doctor", &[], home.path())
-                .unwrap()
-                .is_err()
-        );
         std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
         check_store_mode(&file).unwrap();
-        assert!(super::super::dispatch("doctor", &[], home.path()).is_none());
         assert!(Scope::new("../other").is_err());
     }
 }

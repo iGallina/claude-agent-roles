@@ -34,8 +34,6 @@ pub fn bind_on_set_scoped(home: &Path, role_key: &str, session_id: &str, scope: 
         },
         &at,
     )?;
-    use crate::ledger::traits::EventSink;
-    DbEvents { conn: &conn }.record("lease_bound", scope, &format!("{role_key} by set"));
     Ok(())
 }
 
@@ -45,32 +43,69 @@ pub fn retire_lease(home: &Path, role_key: &str) -> Res<()> {
         return Ok(());
     }
     let conn = crate::ledger::open(home)?;
-    if leases::retire(&conn, role_key, &clock::now()?)? {
-        use crate::ledger::traits::EventSink;
-        DbEvents { conn: &conn }.record("lease_retired", "default", role_key);
-    }
+    leases::retire(&conn, role_key, &clock::now()?)?;
     Ok(())
 }
 
-/// `delegate`: when the child role key has no `active` lease, start a session for it with the
-/// labels `role`, `spawned_by_role`, `scope` (SPN-7) and bind its lease, `reply_to_role` = the
-/// parent. The ledger row was enqueued first; `deliver` gives it to this holder.
+/// `delegate`: when the child role key has no `active` lease, start a session for it from a full
+/// spawn spec (role, the provider of its pool, model, options, preset, the labels `role`,
+/// `spawned_by_role`, `scope` (SPN-7), and the brief), take its pool slot and bind its lease,
+/// `reply_to_role` = the parent. The caller holds the write transaction: the row, the session, the
+/// pool slot and the lease commit together. The row was enqueued first; `deliver` gives it to this
+/// holder.
 pub fn spawn_child(
     conn: &rusqlite::Connection,
     runner: &dyn crate::runner::Runner,
+    roster: &crate::spawn::spec::SpawnRoster,
     parent: &leases::Lease,
     child: &str,
+    brief: &str,
 ) -> Res<Option<String>> {
     if leases::active(conn, child)?.is_some() {
         return Ok(None);
     }
+    let pool = crate::ledger::verbs::pool_for(conn, clock::now_secs()?, &parent.scope)?;
+    let role = roster
+        .roles
+        .get(crate::ledger::addr::role_type(child))
+        .cloned();
     let labels = vec![
         format!("role={child}"),
         format!("spawned_by_role={}", parent.role_key),
         format!("scope={}", parent.scope),
     ];
-    let sid = runner.spawn(&labels)?;
-    leases::bind(
+    let spec = crate::adapters::SpawnSpec {
+        role: child.to_string(),
+        provider: pool
+            .as_ref()
+            .map(|p| p.provider.clone())
+            .or_else(|| role.as_ref().map(|r| r.provider.clone()))
+            .unwrap_or_default(),
+        model: role.as_ref().map(|r| r.model.clone()).unwrap_or_default(),
+        options: role
+            .as_ref()
+            .map(|r| {
+                r.options
+                    .iter()
+                    .map(|(k, v)| {
+                        let text = match v {
+                            serde_json::Value::String(t) => t.clone(),
+                            other => other.to_string(),
+                        };
+                        (k.clone(), text)
+                    })
+                    .collect()
+            })
+            .unwrap_or_default(),
+        preset: role
+            .as_ref()
+            .and_then(|r| r.permission_preset.clone())
+            .unwrap_or_default(),
+        labels,
+        prompt_path: brief.to_string(),
+    };
+    let sid = runner.spawn_spec(&spec)?;
+    let bound = leases::bind_in(
         conn,
         &leases::Bind {
             role_key: child,
@@ -80,13 +115,16 @@ pub fn spawn_child(
             scope: &parent.scope,
         },
         &clock::now()?,
-    )?;
-    use crate::ledger::traits::EventSink;
-    DbEvents { conn }.record(
-        "lease_bound",
-        &parent.scope,
-        &format!("{child} by delegate"),
-    );
+    )
+    .and_then(|_| match &pool {
+        Some(p) => crate::pools::bind_pool(conn, child, &p.name, &parent.scope),
+        None => Ok(()),
+    });
+    if let Err(e) = bound {
+        // The transaction rolls back; the session that started must not outlive it.
+        let _ = runner.archive(&sid);
+        return Err(e);
+    }
     Ok(Some(sid))
 }
 

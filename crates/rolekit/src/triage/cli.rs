@@ -66,7 +66,7 @@ impl Router for EventRouter<'_> {
 /// A session reads the rows of its own scope only; the operator reads every scope (STO-2).
 fn read_groups(conn: &Connection, scope: Option<&str>) -> Res<Vec<Group>> {
     let mut statement = conn.prepare(
-        "SELECT id, COALESCE(CAST(parent_id AS TEXT), CAST(id AS TEXT)), from_role, kind, status, created_at, scope FROM messages WHERE status <> 'closed' AND (?1 IS NULL OR scope = ?1) ORDER BY id",
+        "SELECT id, COALESCE(CAST(parent_id AS TEXT), 'top-level'), from_role, kind, status, created_at, scope FROM messages WHERE status <> 'closed' AND (?1 IS NULL OR scope = ?1) ORDER BY id",
     ).map_err(|e| crate::error::Fail { code: ERR, msg: format!("triage query: {e}") })?;
     let rows = statement
         .query_map([scope], |row| {

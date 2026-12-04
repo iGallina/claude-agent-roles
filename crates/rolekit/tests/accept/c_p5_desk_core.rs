@@ -51,12 +51,16 @@ fn dsk_01_only_authorized_creator_may_create_desk_item() {
         "client-a",
     ]);
     worker.assert_ok("DSK-1: spawn non-creator worker");
-    // `spawn` prints `spawned <role> session=<id> ...`; the test needs the id only.
-    let worker_id = worker
-        .out
-        .split_whitespace()
-        .find_map(|w| w.strip_prefix("session="))
-        .expect("DSK-1: spawn prints session=<id>");
+    // The session id lives on the active lease, not in the spawn output.
+    let worker_id = rusqlite::Connection::open(s.home().join("rolekit.db"))
+        .unwrap()
+        .query_row(
+            "SELECT holder_session_id FROM leases WHERE role_key = ?1 AND state = 'active'",
+            ["task-worker+fix-a"],
+            |r| r.get::<_, String>(0),
+        )
+        .expect("DSK-1: an active lease holds the spawned session");
+    let worker_id = worker_id.as_str();
 
     let payload = write_create_payload(
         &s,
@@ -554,15 +558,15 @@ fn dsk_39_money_or_external_due_date_never_expires() {
 
     let normal = s.write_file(
         "dsk39-normal.json",
-        r#"{"origin_order_id":"ord-39a","scope":"client-a","project":"proj-a","decision_kind":"strategy","subject":"normal-1","epoch":"ep-1","title":"Regular item","description":"Can expire","options":[{"label":"Yes","effect":"strategy-change","undo":null}],"recommended":0,"filter_evidence":"owner-only","evidence_ref":"strategy-change","source_rev":"rev-1","expires_at":"2026-02-01T12:00:00Z"}"#,
+        r#"{"origin_order_id":"ord-39a","scope":"client-a","project":"proj-a","decision_kind":"strategy","subject":"normal-1","epoch":"ep-1","title":"Regular item","description":"Can expire","options":[{"label":"Yes","effect":"strategy-change","undo":null}],"recommended":0,"filter_evidence":"owner-only","evidence_ref":"strategy-change","source_rev":"rev-1"}"#,
     );
     let money = s.write_file(
         "dsk39-money.json",
-        r#"{"origin_order_id":"ord-39b","scope":"client-a","project":"proj-a","decision_kind":"spend","subject":"money-1","epoch":"ep-1","title":"Invoice approval","description":"Has money","options":[{"label":"Pay","effect":"spend","undo":null}],"recommended":0,"filter_evidence":"owner-only","evidence_ref":"spend","has_money":true,"source_rev":"rev-1","expires_at":"2026-02-01T12:00:00Z"}"#,
+        r#"{"origin_order_id":"ord-39b","scope":"client-a","project":"proj-a","decision_kind":"spend","subject":"money-1","epoch":"ep-1","title":"Invoice approval","description":"Has money","options":[{"label":"Pay","effect":"spend","undo":null}],"recommended":0,"filter_evidence":"owner-only","evidence_ref":"spend","source_rev":"rev-1"}"#,
     );
     let ext_due = s.write_file(
         "dsk39-ext.json",
-        r#"{"origin_order_id":"ord-39c","scope":"client-a","project":"proj-a","decision_kind":"outward","subject":"ext-1","epoch":"ep-1","title":"Filing deadline","description":"External due date","options":[{"label":"Send","effect":"outward-send","undo":null}],"recommended":0,"filter_evidence":"owner-only","evidence_ref":"outward-send","external_due_at":"2026-02-02T12:00:00Z","source_rev":"rev-1","expires_at":"2026-02-01T12:00:00Z"}"#,
+        r#"{"origin_order_id":"ord-39c","scope":"client-a","project":"proj-a","decision_kind":"outward","subject":"ext-1","epoch":"ep-1","title":"Filing deadline","description":"External due date","options":[{"label":"Send","effect":"outward-send","undo":null}],"recommended":0,"filter_evidence":"owner-only","evidence_ref":"outward-send","external_due_at":"2026-02-02T12:00:00Z","source_rev":"rev-1"}"#,
     );
 
     let k_norm = s.run(&["desk", "create", "--payload", normal.to_str().unwrap()]);
@@ -572,8 +576,8 @@ fn dsk_39_money_or_external_due_date_never_expires() {
     let k_ext = s.run(&["desk", "create", "--payload", ext_due.to_str().unwrap()]);
     k_ext.assert_ok("DSK-39: create external-due");
 
-    s.set_now("2026-02-15T12:00:00Z");
-    s.run(&["tick", "--now", "2026-02-15T12:00:00Z"])
+    s.set_now("2026-03-15T12:00:00Z");
+    s.run(&["tick", "--now", "2026-03-15T12:00:00Z"])
         .assert_ok("DSK-39: tick past expiry");
 
     let list = s.run(&["desk", "list", "--scope", "client-a", "--all", "--json"]);

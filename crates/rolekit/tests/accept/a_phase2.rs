@@ -253,14 +253,14 @@ fn vrb_1_session_verbs_take_no_receiver() {
     s.ok_as(&w, &["ask", "--options", &o]);
     s.ok(&["deliver"]);
     let ask = s.sql("SELECT * FROM messages WHERE kind = 'ask'").remove(0);
-    s.ok_as(
+    // DOOR-5 (D4): a session does not answer a one-way ask; the parent escalates.
+    let r = s.as_session(
         &pm,
         &["answer", "--id", &ask["id"].to_string(), "--payload", &p],
     );
-    let ans = s
-        .sql("SELECT * FROM messages WHERE kind = 'answer'")
-        .remove(0);
-    assert_eq!(ans["to_role"], "worker+a");
+    assert_eq!(r.code, 2, "{}", r.all());
+    assert!(r.err.contains("DOOR-5"), "{}", r.all());
+    assert_eq!(s.count("messages", "kind = 'answer'"), 0);
     s.ok_as(&pm, &["escalate", "--payload", &p]);
     let esc = s
         .sql("SELECT * FROM messages WHERE kind = 'escalate'")
@@ -506,14 +506,15 @@ fn sto_4_no_payload_text_in_rows() {
     s.ok_as(&w, &["ask", "--options", &o]);
     s.ok(&["deliver"]);
     let id = s.sql("SELECT id FROM messages WHERE kind = 'ask'")[0]["id"].to_string();
-    s.ok_as(&pm, &["answer", "--id", &id, "--payload", &a]);
+    assert_eq!(approve(&s, &format!("ASK-{id}"), "ok").code, 0);
+    s.ok_as(&pm, &["escalate", "--payload", &a]);
     for (t, c, v) in all_cells(&s) {
         assert!(
             !v.contains("payload-marker-7731"),
             "{t}.{c} holds payload text"
         );
     }
-    for r in s.sql("SELECT payload_path FROM messages WHERE kind IN ('report', 'answer')") {
+    for r in s.sql("SELECT payload_path FROM messages WHERE kind IN ('report', 'escalate')") {
         let path = r["payload_path"].as_str().unwrap();
         assert!(
             std::fs::read_to_string(path)
@@ -850,7 +851,9 @@ fn door_4_two_way_proceeds_and_decides() {
     assert_eq!(a["door"], "two-way");
     let d = json_col(&a["decided"]);
     assert_eq!(d["rule"], "worktree-write");
-    assert_eq!(d["undo"], "git revert --no-edit HEAD");
+    // F-49 (DOOR-4): the undo of the table row wins over the model's text.
+    assert!(d["undo"].as_str().unwrap().contains("revert"), "{d}");
+    assert_ne!(d["undo"], "git revert --no-edit HEAD");
     let created = rolekit::clock::parse_rfc3339(a["created_at"].as_str().unwrap()).unwrap();
     assert_eq!(
         d["override_until"],
@@ -1068,7 +1071,7 @@ fn door_11_decided_list_until_override() {
     s.set_now(&t0_plus(23 * 3600));
     let r = s.ok(&["decided"]);
     assert!(
-        r.out.contains("git revert --no-edit HEAD"),
+        r.out.contains("git -C <worktree> revert"),
         "listed with its undo\n{}",
         r.all()
     );
@@ -1158,8 +1161,10 @@ fn msg_1_three_records() {
     s.ok_as(&pm, &["ack", "--id", &id.to_string()]);
     assert_eq!(row(&s, id)["status"], "acked");
     let p = s.file("a.md", "no");
-    s.ok_as(&pm, &["answer", "--id", &id.to_string(), "--payload", &p]);
+    // The outcome is the approval origin (DOOR-5, D4): a session answer does not close a one-way ask.
+    assert_eq!(approve(&s, &format!("ASK-{id}"), "ok").code, 0);
     assert_eq!(row(&s, id)["status"], "closed");
+    let _ = p;
     let r = s.ok_as(&pm, &["pending"]);
     assert!(
         !r.out.lines().any(|l| l.starts_with(&format!("{id} "))),

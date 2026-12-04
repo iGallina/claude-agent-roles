@@ -119,6 +119,8 @@ Then, with no account, no model and no network, run from the clone root:
 ```sh
 export ROLEKIT_HOME="$(mktemp -d)"
 rolekit init --sandbox                       # loads presets/solo.json as the roster
+rolekit pool upsert default --provider default --scope default --wip-limit 2
+rolekit spawn --role task-worker+x           # admits and starts one worker in the sandbox
 rolekit init --sandbox --preset presets/six-roles.json
 rolekit drill blind-reader                   # also: lost-reply, door-replay, replace-holder,
                                              # spawn-gates, closed-pool, desk-flood, bad-summarizer
@@ -164,7 +166,7 @@ python3 scripts/leak_scan.py
 
 Standard library only. The tests cover: front matter parses; required fields per format; model ids stay in the allowed set; all six roles exist in both formats; `effort` equals `thinkingOptionId` and `description` equals `notes` per role; committed outputs equal the generator output, and `build.py --check` fails on a changed copy; no rule is copied between roles; README and PROTOCOL state the same start-and-archive rule; the Paseo start line passes a body with backticks unchanged; the README names every role and both install paths; the generic leak scan finds nothing.
 
-`scripts/leak_scan.py` is the generic leak gate: emails, IPs, UUIDs, home paths, phone numbers and token prefixes are plain regexes. It walks the folder when there is no `.git`. `gitleaks` runs too when it is installed. The repo ships no list of owner-specific terms. If you fork it for a private team, keep your own term list outside the repo and scan the working tree and `git log -p --all` with it before every push.
+`scripts/leak_scan.py` is the generic leak gate: emails, IPs, UUIDs, home paths, phone numbers and token prefixes are plain regexes. It walks the folder when there is no `.git`. `gitleaks` runs too when it is installed. The repo ships no list of owner-specific terms. If you fork it for a private team, keep your own term list outside the repo, pass it with `python3 scripts/leak_scan.py --terms /path/to/terms.txt` (or `LEAK_SCAN_TERMS`), and scan `git log -p --all` before every push.
 
 ## License
 

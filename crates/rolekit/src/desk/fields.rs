@@ -192,6 +192,9 @@ pub const CODE_FIELDS: &[&str] = &[
     "state",
     "created_at",
     "updated_at",
+    "lead_secs",
+    "has_money",
+    "expires_at",
 ];
 
 /// A refusal by a requirement: exit `2`, prints the requirement ID and a valid command.
@@ -241,4 +244,8 @@ pub const CALLER_REFUSED: &[&str] = &[
     "latest_safe_answer_at",
     "assignee",
     "reporter",
+    // D5 (F-89c): the rank and the expiry of an item are code fields, never the creator's.
+    "lead_secs",
+    "has_money",
+    "expires_at",
 ];

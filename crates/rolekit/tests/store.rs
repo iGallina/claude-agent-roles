@@ -79,16 +79,39 @@ mod store {
             "3",
         ]);
         let db = b.db();
-        let n: i64 = db
-            .query_row("SELECT count(*) FROM events", [], |r| r.get(0))
+        let (n, first_kind): (i64, String) = db
+            .query_row(
+                "SELECT (SELECT count(*) FROM events), kind FROM events ORDER BY id LIMIT 1",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
             .unwrap();
         assert!(n >= 1);
-        assert!(db.execute("UPDATE events SET kind='x'", []).is_err());
-        assert!(db.execute("DELETE FROM events", []).is_err());
-        let after: i64 = db
-            .query_row("SELECT count(*) FROM events", [], |r| r.get(0))
+        let upd_err = db
+            .execute("UPDATE events SET kind='x'", [])
+            .unwrap_err()
+            .to_string();
+        assert!(
+            upd_err.contains("STO-3"),
+            "unexpected update error: {upd_err}"
+        );
+        let del_err = db
+            .execute("DELETE FROM events", [])
+            .unwrap_err()
+            .to_string();
+        assert!(
+            del_err.contains("STO-3"),
+            "unexpected delete error: {del_err}"
+        );
+        let (after, kind_after): (i64, String) = db
+            .query_row(
+                "SELECT (SELECT count(*) FROM events), kind FROM events ORDER BY id LIMIT 1",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
             .unwrap();
         assert_eq!(n, after);
+        assert_eq!(first_kind, kind_after);
     }
 
     #[test]
@@ -114,5 +137,28 @@ mod db {
             [],
         )
         .unwrap();
+    }
+
+    #[test]
+    fn insert_or_replace_cannot_overwrite_an_event() {
+        let conn = rolekit::db::open_memory().unwrap();
+        rolekit::db::migrate(&conn).unwrap();
+        conn.execute(
+            "INSERT INTO events (id, scope, kind, subject, created_at) VALUES (7,'s','k','x','t')",
+            [],
+        )
+        .unwrap();
+        let err = conn
+            .execute(
+                "INSERT OR REPLACE INTO events (id, scope, kind, subject, created_at) VALUES (7,'s','k2','y','t')",
+                [],
+            )
+            .expect_err("STO-3: a replace must abort")
+            .to_string();
+        assert!(err.contains("STO-3"), "{err}");
+        let kind: String = conn
+            .query_row("SELECT kind FROM events WHERE id = 7", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(kind, "k");
     }
 }

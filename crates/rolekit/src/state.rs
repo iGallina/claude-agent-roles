@@ -170,6 +170,9 @@ pub struct Roster {
     /// SPEC `provider_model_map`: provider name to the options it lists (SPN-3).
     #[serde(default)]
     pub provider_model_map: BTreeMap<String, ProviderEntry>,
+    /// A door table kept inside the roster (F-47): `door.rs` reads it; the roster only admits the key (N-07).
+    #[serde(default)]
+    pub door_table: Option<serde_json::Value>,
 }
 
 /// The built-in preset: an owner-facing role, a worker and a researcher.

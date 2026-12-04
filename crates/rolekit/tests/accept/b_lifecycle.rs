@@ -29,7 +29,11 @@ fn lif_1_session_cannot_rotate_or_archive() {
             String::from_utf8_lossy(&result.stdout),
             String::from_utf8_lossy(&result.stderr)
         );
-        assert!(reason.contains("LIF-1"), "{reason}");
+        assert!(reason.contains("refused LIF-1"), "{reason}");
+        assert!(
+            !reason.contains("unset"),
+            "F-01: no way to drop the session: {reason}"
+        );
         assert_eq!(s.sql(query), before);
     }
 }

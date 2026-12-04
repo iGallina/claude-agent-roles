@@ -10,18 +10,43 @@ mod fake {
 
     #[test]
     fn six_calls() {
+        use rolekit::runner::Obs;
         let f = Fake::in_memory();
         assert_eq!(f.wakes(), 0);
+        // 1. spawn
         let a = f.spawn(&l(&["role=pm"])).unwrap();
+        // 3. list
         assert_eq!(f.list(&l(&["role=pm"])).unwrap(), vec![a.clone()]);
+        // 4. inspect & inspect_detail
         assert_eq!(f.inspect(&a).unwrap(), Agent::Live);
         f.labels(&a, &l(&["scope=x"])).unwrap();
+        let detail = f.inspect_detail(&a).unwrap();
+        assert_eq!(detail.state, Agent::Live);
+        assert!(detail.turn_healthy);
+        assert!(detail.labels.contains(&"scope=x".to_string()));
+        assert_eq!(
+            f.list(&l(&["role=pm", "scope=x"])).unwrap(),
+            vec![a.clone()]
+        );
+        // 2. send (and send_with_id deduplication)
         f.send(&a, "hello").unwrap();
-        assert_eq!(f.inbox(&a), vec!["hello"]);
+        f.send_with_id(&a, "once", "deliv-1").unwrap();
+        f.send_with_id(&a, "once", "deliv-1").unwrap();
+        assert_eq!(f.inbox(&a), vec!["hello", "once"]);
+        // 5. archive
         f.archive(&a).unwrap();
         assert_eq!(f.inspect(&a).unwrap(), Agent::Archived);
-        // A wake is a call that starts model work: spawn and send. The other four read or label.
-        assert_eq!(f.wakes(), 2);
+        assert!(f.list(&l(&["role=pm"])).unwrap().is_empty());
+        // 6. observe
+        f.push_obs(Obs::TurnFailure { session: a.clone() }).unwrap();
+        let (events, next) = f.observe(0).unwrap();
+        assert_eq!(next, 1);
+        assert_eq!(events, vec![Obs::TurnFailure { session: a }]);
+        let (none, next2) = f.observe(next).unwrap();
+        assert!(none.is_empty());
+        assert_eq!(next2, 1);
+        // A wake is a call that starts model work: spawn and non-duplicate send.
+        assert_eq!(f.wakes(), 3);
     }
 
     #[test]

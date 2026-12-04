@@ -1,6 +1,6 @@
 //! Lifecycle types and the two store traits this lane owns. The ledger lane builds the SQLite
 //! tables behind them; names follow the SPEC Field names table.
-use crate::error::{Fail, Res};
+use crate::error::Res;
 use crate::state::Kind;
 
 /// Exit code of a refusal by a requirement (SPEC `GEN-3`).
@@ -8,10 +8,7 @@ pub const REFUSED: i32 = 2;
 
 /// A refusal: exit `2`, the requirement ID, and the valid command.
 pub fn refuse<T>(id: &str, why: &str, valid: &str) -> Res<T> {
-    Err(Fail {
-        code: REFUSED,
-        msg: format!("{id}: {why}; valid: {valid}"),
-    })
+    crate::error::refuse_why(id, why, valid)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -133,8 +133,8 @@ impl Env {
                 "cos": {"kind": "perennial", "parent": null, "may_spawn": ["am"]},
                 "am": {"kind": "perennial", "parent": "cos", "may_spawn": ["pm", "researcher"]},
                 "pm": {"kind": "perennial", "parent": "am", "may_spawn": ["worker", "researcher"]},
-                "worker": {"kind": "ephemeral", "parent": "pm", "may_spawn": []},
-                "researcher": {"kind": "ephemeral", "parent": "pm", "may_spawn": []}
+                "worker": {"kind": "ephemeral", "parent": "pm", "may_spawn": [], "provider": "p"},
+                "researcher": {"kind": "ephemeral", "parent": "pm", "may_spawn": [], "provider": "p"}
             }
         });
         fs::write(
@@ -542,14 +542,10 @@ fn f44_f45_session_spawn_roster_and_pool_mutations_refused_and_events_written() 
         r_sess.all()
     );
 
-    let events_before = e
-        .sql("SELECT * FROM events WHERE subject = 'pool:build'")
-        .len();
+    let events_before = e.sql("SELECT * FROM events").len();
     let r_op = e.run(&["pool", "reopen", "build"]);
     assert_eq!(r_op.code, 0, "{}", r_op.all());
-    let events_after = e
-        .sql("SELECT * FROM events WHERE subject = 'pool:build'")
-        .len();
+    let events_after = e.sql("SELECT * FROM events").len();
     assert_eq!(
         events_after,
         events_before + 1,

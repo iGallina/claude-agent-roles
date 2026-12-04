@@ -23,7 +23,14 @@ const ID_HOMES: [&str; 8] = [
 ];
 
 /// Adapter runtime directories that hold adapter registries and per-session inboxes by design.
-const ID_HOME_DIRS: [&str; 3] = ["cli-runner", "drill-cli", "conformance-cli"];
+const ID_HOME_DIRS: [&str; 6] = [
+    "cli-runner",
+    "paseo-delivered",
+    "drill-cli",
+    "drill-cli-exit",
+    "conformance-cli",
+    "conformance-cli-exit",
+];
 
 /// One lease, with the id of its holder if it has one. The id is read, never printed.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -333,7 +340,6 @@ fn read_sql_leases(home: &Path) -> Vec<LeaseRow> {
     let Ok(mut st) = conn.prepare(
         "SELECT role_key, state, holder_session_id
          FROM leases
-         WHERE state IN ('active', 'vacant', 'rotating')
          ORDER BY role_key, generation DESC",
     ) else {
         return vec![];
@@ -349,7 +355,8 @@ fn read_sql_leases(home: &Path) -> Vec<LeaseRow> {
     }) {
         for row in rows.flatten() {
             let (role_key, state, holder) = row;
-            if seen.insert(role_key.clone()) {
+            // The latest generation decides; a key whose latest lease is retired is closed.
+            if seen.insert(role_key.clone()) && state != "retired" {
                 out.push(LeaseRow {
                     role_key,
                     holder: if state == "vacant" { None } else { holder },
@@ -548,18 +555,25 @@ fn drill(rest: &[String], home: &Path) -> Res<i32> {
             let cli_dir = home.join("conformance-cli");
             let cli;
             let fake = crate::adapters::FakeAdapter::new();
-            let adapter: &dyn crate::adapters::Adapter = match which.as_str() {
-                "fake" => &fake,
-                "cli" => {
-                    cli = crate::adapters::cli::CliAdapter::new(
-                        &cli_dir,
-                        vec!["sleep".into(), "30".into()],
-                    )?;
-                    &cli
-                }
-                other => return fail(USAGE, format!("no adapter {other:?}: fake or cli")),
-            };
-            match crate::adapters::conformance(adapter) {
+            let fake_exit = crate::adapters::FakeAdapter::exiting();
+            let cli_exit;
+            let (adapter, exiter): (&dyn crate::adapters::Adapter, &dyn crate::adapters::Adapter) =
+                match which.as_str() {
+                    "fake" => (&fake, &fake_exit),
+                    "cli" => {
+                        cli = crate::adapters::cli::CliAdapter::new(
+                            &cli_dir,
+                            vec!["sleep".into(), "30".into()],
+                        )?;
+                        cli_exit = crate::adapters::cli::CliAdapter::new(
+                            &home.join("conformance-cli-exit"),
+                            vec!["true".into()],
+                        )?;
+                        (&cli, &cli_exit)
+                    }
+                    other => return fail(USAGE, format!("no adapter {other:?}: fake or cli")),
+                };
+            match crate::adapters::conformance(adapter, exiter) {
                 Ok(()) => {
                     println!("conformance: ok on {which} (six calls)");
                     Ok(0)

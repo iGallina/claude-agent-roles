@@ -377,18 +377,24 @@ impl Probe for FakeMailProbe {
     }
 }
 
-fn uncertain(conn: &Connection, receipt: &ReceiptRow, why: &str) -> Res<()> {
+/// The row becomes `uncertain`. The first time, one `alarm_raised` row is written and the alarm
+/// line is returned for the caller to print once (N-14).
+fn uncertain(conn: &Connection, receipt: &ReceiptRow, why: &str) -> Res<Option<String>> {
     transition(conn, receipt, Status::Uncertain, "alarmed=1", &[])?;
-    if !receipt.alarmed {
-        event(
-            conn,
-            &receipt.scope,
-            "alarm_raised",
-            &format!("outward-uncertain {} {why}", receipt.id),
-        )?;
-        println!("ALARM OUT-3 outward receipt {} is uncertain", receipt.id);
+    if receipt.alarmed {
+        return Ok(None);
     }
-    Ok(())
+    event(
+        conn,
+        &receipt.scope,
+        "alarm_raised",
+        &format!("outward-uncertain {} {why}", receipt.id),
+    )?;
+    Ok(Some(alarm_line(receipt.id)))
+}
+
+fn alarm_line(id: i64) -> String {
+    format!("ALARM OUT-3 outward receipt {id} is uncertain")
 }
 
 fn read_back(
@@ -409,7 +415,11 @@ fn read_back(
             println!("sent {}", receipt.id);
         }
         Ok(None) => println!("sending {}", receipt.id),
-        Err(_) => uncertain(conn, receipt, "probe-timeout")?,
+        Err(_) => {
+            if let Some(line) = uncertain(conn, receipt, "probe-timeout")? {
+                println!("{line}");
+            }
+        }
     }
     Ok(())
 }
@@ -449,10 +459,15 @@ fn send(conn: &Connection, home: &Path, flags: &BTreeMap<String, String>) -> Res
         id: receipt.id,
     };
     if let Err(e) = channel.send(&text) {
-        uncertain(conn, &receipt, "send-error")?;
+        if let Some(line) = uncertain(conn, &receipt, "send-error")? {
+            println!("{line}");
+        }
         return fail(ERR, format!("outward send: {e}"));
     }
-    if std::env::var("ROLEKIT_OUTWARD_FAULT").as_deref() == Ok("after-send") {
+    // F-14: a fault variable acts on a sandbox home only.
+    if crate::db::is_sandbox(home)
+        && std::env::var("ROLEKIT_OUTWARD_FAULT").as_deref() == Ok("after-send")
+    {
         return fail(ERR, "outward send: fault injected after the channel call");
     }
     read_back(conn, home, &receipt, &text, behavior)?;
@@ -510,7 +525,7 @@ fn reconcile(conn: &Connection, flags: &BTreeMap<String, String>) -> Res<i32> {
                 conn,
                 &receipt,
                 Status::PendingApproval,
-                "readback=NULL,approval_origin=NULL,approved_hash=NULL",
+                "readback=NULL,approval_origin=NULL,approved_hash=NULL,alarmed=0",
                 &[],
             )?;
             println!("pending_approval {}", receipt.id);
@@ -547,12 +562,8 @@ pub fn tick(home: &Path, now: i64) -> Res<Vec<String>> {
             .as_deref()
             .and_then(clock::parse_rfc3339)
             .is_none_or(|t| now - t >= SENDING_MAX_SECS);
-        if old {
-            let before = receipt.alarmed;
-            uncertain(&conn, &receipt, "sending-too-long")?;
-            if !before {
-                lines.push(format!("ALARM OUT-3 outward receipt {id} is uncertain"));
-            }
+        if old && let Some(line) = uncertain(&conn, &receipt, "sending-too-long")? {
+            lines.push(line);
         }
     }
     Ok(lines)
