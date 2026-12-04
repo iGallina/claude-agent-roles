@@ -113,7 +113,7 @@ fn run(home: &Path, action: &str, operation: Option<&str>, args: &[&str]) -> Res
     let mut db = store.connect()?;
     let now = crate::clock::now_secs()?;
     match action {
-        "advisor" => advisor_command(&mut db, scope, operation.unwrap_or_default(), &flags),
+        "advisor" => advisor_command(home, &mut db, scope, operation.unwrap_or_default(), &flags),
         "exec" => execute_command(home, &mut db, scope, operation, &flags),
         "override" => override_command(home, &mut db, scope, &flags, now),
         "check-turn" => {
@@ -237,6 +237,7 @@ fn run(home: &Path, action: &str, operation: Option<&str>, args: &[&str]) -> Res
 }
 
 fn advisor_command(
+    home: &Path,
     db: &mut Connection,
     scope: &str,
     operation: &str,
@@ -296,7 +297,7 @@ fn advisor_command(
             flags.only(&["--slice", "--direction", "--approval"])?;
             let owner_required = match flags.need("--direction")? {
                 "tighten" => true,
-                "widen" if approved(db, scope, flags.get("--approval"))? => false,
+                "widen" if approved(home, db, scope, &format!("{project}:{class}"), flags.get("--approval"))? => false,
                 "widen" => {
                     return fail(
                         NONE,
@@ -330,18 +331,40 @@ fn event(db: &Connection, scope: &str, kind: &str, subject: &str, req: &str) -> 
     Ok(())
 }
 
-/// DSK-17 (F-104): a widening rule needs an owner approval that `rolekit approval record` wrote
-/// for an ask of this scope; a flag that the caller types is no approval.
-fn approved(db: &Connection, scope: &str, ask: Option<&str>) -> Res<bool> {
-    let Some(id) = ask.and_then(|a| a.parse::<i64>().ok()) else {
+/// DSK-17 (F-104): a widening rule needs an owner approval (`rolekit approval record`) of an ask
+/// of this scope whose payload names this slice as `desk-rule:<project>:<class>`. One approval
+/// widens one slice once. `--approval` takes `ASK-<id>` or the bare id.
+fn approved(
+    home: &Path,
+    db: &Connection,
+    scope: &str,
+    slice: &str,
+    ask: Option<&str>,
+) -> Res<bool> {
+    let Some(id) = ask.and_then(|a| a.trim_start_matches("ASK-").parse::<i64>().ok()) else {
         return Ok(false);
     };
-    sql(db.query_row(
-        "SELECT EXISTS(SELECT 1 FROM approvals a JOIN messages m ON m.id=a.ask_id
-                       WHERE a.ask_id=?1 AND m.scope=?2)",
-        params![id, scope],
-        |row| row.get(0),
-    ))
+    let path: Option<String> = sql(db
+        .query_row(
+            "SELECT m.payload_path FROM approvals a JOIN messages m ON m.id=a.ask_id
+             WHERE a.ask_id=?1 AND m.scope=?2 AND m.kind IN ('ask','escalate')
+               AND NOT EXISTS (SELECT 1 FROM events e WHERE e.kind='desk_rule_approval' AND e.subject=?3)",
+            params![id, scope, format!("ASK-{id}")],
+            |row| row.get(0),
+        )
+        .optional())?
+    .flatten();
+    let Some(path) = path else {
+        return Ok(false);
+    };
+    let path = std::path::PathBuf::from(path);
+    let path = if path.is_absolute() { path } else { home.join(path) };
+    let named = std::fs::read_to_string(path)
+        .is_ok_and(|text| text.contains(&format!("desk-rule:{slice}")));
+    if named {
+        event(db, scope, "desk_rule_approval", &format!("ASK-{id}"), "DSK-17")?;
+    }
+    Ok(named)
 }
 
 /// DSK-22: the cost ceiling of one scope, roster `desk.cost_ceiling` (default 1).

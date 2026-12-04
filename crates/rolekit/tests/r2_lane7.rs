@@ -99,3 +99,37 @@ fn f95_client_text_never_reaches_the_database() {
     assert_eq!(it["description"], "SECRET_D");
     assert_eq!(it["outcome"], "SECRET_A");
 }
+
+fn approve_ask(s: &Sandbox, id: i64, text: &str) {
+    let ask = s.write_file(&format!("ask{id}.txt"), text);
+    let db = rusqlite::Connection::open(s.home().join("rolekit.db")).unwrap();
+    db.execute(
+        "INSERT INTO messages (id, kind, from_role, scope, generation, status, payload_path, created_at)
+         VALUES (?1, 'ask', 'pm+a', 'client-a', 0, 'approved', ?2, '2026-01-31T12:00:00Z')",
+        rusqlite::params![id, ask.to_str().unwrap()],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO approvals (ask_id, message_id, payload_sha256, source_revision, created_at)
+         VALUES (?1, ?1, 'abc', 'rev-1', '2026-01-31T12:00:00Z')",
+        [id],
+    )
+    .unwrap();
+}
+
+fn widen(s: &Sandbox, slice: &str, approval: &str) -> Run {
+    s.run(&["desk", "advisor", "rule", "--scope", "client-a", "--slice", slice,
+            "--direction", "widen", "--approval", approval])
+}
+
+#[test]
+fn f104_an_approval_is_bound_to_its_slice_and_used_once() {
+    let s = with_roster();
+    s.run(&["desk", "create", "--payload", &payload(&s, "m", json!({}))]).assert_ok("migrate");
+    approve_ask(&s, 7, "deploy the build");
+    refused(&widen(&s, "proj-a:x", "ASK-7"), "DSK-17", "unrelated approval");
+    approve_ask(&s, 8, "widen desk-rule:proj-a:x");
+    widen(&s, "proj-a:x", "ASK-8").assert_ok("approval of the slice");
+    refused(&widen(&s, "proj-a:x", "ASK-8"), "DSK-17", "approval used twice");
+    refused(&widen(&s, "proj-a:y", "ASK-8"), "DSK-17", "approval of another slice");
+}

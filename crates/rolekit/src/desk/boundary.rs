@@ -136,8 +136,10 @@ impl ScopedStore {
         let name = format!("{:x}.json", Sha256::digest(&payload));
         let dir = self.base.join("payloads");
         directory(&dir)?;
-        let _lock = crate::store::Store::locked(&self.base)?;
-        write_atomic(&dir, &name, &payload)?;
+        if !dir.join(&name).exists() {
+            let _lock = crate::store::Store::locked(&self.base)?;
+            write_atomic(&dir, &name, &payload)?;
+        }
         Ok(format!("@payload:{name}"))
     }
 

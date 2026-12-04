@@ -107,6 +107,10 @@ fn scope_store(home: &Path, scope: &str) -> Res<crate::desk_executor::boundary::
     ScopedStore::open(home, Scope::new(scope)?)
 }
 
+fn json_of(i: &DeskItem) -> String {
+    serde_json::to_string(i).unwrap_or_default()
+}
+
 /// A pointer `put_text` made: `@payload:<64 hex>.json`.
 fn is_pointer(title: &str) -> bool {
     title
@@ -156,7 +160,21 @@ fn with_text(home: &Path, i: &DeskItem) -> Res<DeskItem> {
     if !is_pointer(&i.title) {
         return Ok(i.clone());
     }
-    let t = scope_store(home, &i.scope)?.get_text(&i.title)?;
+    // A pointer names its content by hash: a cached read never goes stale.
+    thread_local! {
+        static TEXTS: std::cell::RefCell<std::collections::HashMap<(String, String), Vec<String>>> =
+            std::cell::RefCell::new(std::collections::HashMap::new());
+    }
+    let cache_key = (home.display().to_string() + "/" + &i.scope, i.title.clone());
+    let cached = TEXTS.with(|c| c.borrow().get(&cache_key).cloned());
+    let t = match cached {
+        Some(t) => t,
+        None => {
+            let t = scope_store(home, &i.scope)?.get_text(&i.title)?;
+            TEXTS.with(|c| c.borrow_mut().insert(cache_key, t.clone()));
+            t
+        }
+    };
     let at = |n: usize| t.get(n).cloned().unwrap_or_default();
     let mut out = i.clone();
     out.title = at(0);
@@ -191,8 +209,17 @@ fn event_detail(detail: &str) -> String {
 }
 
 /// Writes the items back and appends the events that the command raised (STO-3).
-fn save(conn: &Connection, home: &Path, s: &DeskStore) -> Res<()> {
+fn save(
+    conn: &Connection,
+    home: &Path,
+    s: &DeskStore,
+    before: &std::collections::HashMap<String, String>,
+) -> Res<()> {
     for i in &s.items {
+        // An item that the command did not change keeps its stored row (and costs no file write).
+        if before.get(&i.key).is_some_and(|b| *b == json_of(i)) {
+            continue;
+        }
         let data =
             serde_json::to_string(&scoped(home, i)?).or_else(|e| fail(ERR, e.to_string()))?;
         conn.execute(
@@ -239,8 +266,10 @@ pub(super) fn with_desk<T>(
     conn.execute_batch("BEGIN IMMEDIATE").map_err(db_fail)?;
     let run = (|| {
         let mut s = load(&conn, home)?;
+        let before: std::collections::HashMap<String, String> =
+            s.items.iter().map(|i| (i.key.clone(), json_of(i))).collect();
         let out = f(&mut s, &conn)?;
-        save(&conn, home, &s)?;
+        save(&conn, home, &s, &before)?;
         Ok(out)
     })();
     match run {
