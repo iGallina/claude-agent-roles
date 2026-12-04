@@ -260,13 +260,10 @@ impl Sandbox {
         self.fake().list(&l).unwrap()
     }
 
-    /// Model wakes in the fake adapter: each session it started plus each message it delivered.
-    /// With no session, a wake is impossible, so the count is the number of fake sessions plus
-    /// the length of each inbox.
+    /// Model wakes in the fake adapter: each session it started plus each message it delivered,
+    /// including sessions that were later archived.
     pub fn wakes(&self) -> usize {
-        let f = self.fake();
-        let ids = f.list(&[]).unwrap();
-        ids.len() + ids.iter().map(|id| f.inbox(id).len()).sum::<usize>()
+        self.fake().wakes() as usize
     }
 
     /// Archives fake session `id` (a session that ends).
