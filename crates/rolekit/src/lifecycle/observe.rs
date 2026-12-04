@@ -47,6 +47,15 @@ pub trait NoteSource {
 /// The role state file (`LIF-2`).
 pub trait RoleState {
     fn read(&self, role_key: &str) -> Option<String>;
+    /// The spawn fields of the role type in the roster: provider, model, options, permission
+    /// preset (PRE-1, F-63a). Labels and prompt path are the caller's. Empty when none is known.
+    fn spawn_spec(&self, _role_key: &str) -> crate::adapters::SpawnSpec {
+        crate::adapters::SpawnSpec::default()
+    }
+    /// Store the first text of a new holder as its prompt file and return the path (empty: none).
+    fn write_prompt(&self, _role_key: &str, _generation: u64, _text: &str) -> String {
+        String::new()
+    }
 }
 
 /// Runs the `done_when` command of an ephemeral brief and returns its exit code (`LIF-8`).
@@ -161,6 +170,45 @@ impl RoleState for FileInputs {
             &self.home.join("state").join(format!("{role_key}.md")),
             STATE_MAX,
         )
+    }
+
+    fn spawn_spec(&self, role_key: &str) -> crate::adapters::SpawnSpec {
+        let roster = crate::state::Roster::load(&self.home).ok();
+        let Some(role) = roster
+            .as_ref()
+            .and_then(|r| r.roles.get(crate::key::role_type(role_key)))
+        else {
+            return Default::default();
+        };
+        crate::adapters::SpawnSpec {
+            provider: role.provider.clone().unwrap_or_default(),
+            model: role.model.clone().unwrap_or_default(),
+            options: role
+                .options
+                .iter()
+                .map(|(k, v)| match v {
+                    serde_json::Value::String(t) => (k.clone(), t.clone()),
+                    other => (k.clone(), other.to_string()),
+                })
+                .collect(),
+            preset: role.permission_preset.clone().unwrap_or_default(),
+            ..Default::default()
+        }
+    }
+
+    fn write_prompt(&self, role_key: &str, generation: u64, text: &str) -> String {
+        let dir = self.home.join("briefs");
+        let path = dir.join(format!(
+            "{}-gen{generation}.md",
+            role_key.replace('+', "_")
+        ));
+        match std::fs::create_dir_all(&dir).and_then(|_| std::fs::write(&path, text)) {
+            Ok(()) => path.display().to_string(),
+            Err(e) => {
+                eprintln!("rolekit: rotate: prompt file {} not written: {e}", path.display());
+                String::new()
+            }
+        }
     }
 }
 

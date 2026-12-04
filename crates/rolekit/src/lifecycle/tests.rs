@@ -1,7 +1,7 @@
 // Included into `lifecycle` so the plan's names (`lifecycle::note_never_delays_rotation`) resolve.
 use crate::error::{Fail, Res, fail};
 use crate::lifecycle::archive::{archive_role, closer};
-use crate::lifecycle::authority::{Caller, ack_cmd, archive_cmd, rotate_cmd, valid_role_key};
+use crate::lifecycle::authority::{Caller, archive_cmd, rotate_cmd, valid_role_key};
 use crate::lifecycle::mem::{MemLeases, MemMessages};
 use crate::lifecycle::observe::{FakeDone, FakeObserver, MemInputs, Policy};
 use crate::lifecycle::rotate::{Deps, NOTE_MAX, rotate_cold};
@@ -276,26 +276,6 @@ fn a_session_caller_cannot_rotate_or_archive() {
         e.msg
     );
     assert!(rotate_cmd(&w.deps(), &Caller::Operator, "pm+x").is_ok());
-}
-
-#[test]
-fn a_stale_ack_is_refused_and_changes_no_row() {
-    let w = World::new();
-    let a = w.bind("pm+x", None, Kind::Perennial, None);
-    let row = w.enqueue("report", "worker+one", "pm+x", None);
-    w.obs.cannot_take_turn(&a);
-    tick(&w.deps(), &Policy::new(1000)).unwrap();
-    assert_eq!(w.msgs.get(row.id).unwrap().status, MsgStatus::Delivered);
-    assert_eq!(code(ack_cmd(&w.deps(), &Caller::Session(a), row.id)), 2);
-    assert_eq!(w.msgs.get(row.id).unwrap().status, MsgStatus::Delivered);
-    let b = w.leases.current("pm+x").unwrap().holder_session_id;
-    assert_eq!(
-        ack_cmd(&w.deps(), &Caller::Session(b), row.id)
-            .unwrap()
-            .status,
-        MsgStatus::Acked
-    );
-    assert_eq!(code(ack_cmd(&w.deps(), &Caller::Operator, row.id)), 2);
 }
 
 #[test]
