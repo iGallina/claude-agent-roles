@@ -132,7 +132,7 @@ fn run(home: &Path, action: &str, operation: Option<&str>, args: &[&str]) -> Res
                     Err(error(code, "DSK-26: the structured ask was refused"))
                 };
             }
-            if payload.contains('?') {
+            if is_owner_question(&payload) {
                 chat::check_turn(chat::TurnEnd::QuestionOutsideDesk(&payload), |_| {
                     fail(
                         NONE,
@@ -146,9 +146,16 @@ fn run(home: &Path, action: &str, operation: Option<&str>, args: &[&str]) -> Res
             flags.only(&["--key", "--choice", "--from-session"])?;
             // F-102: the operator relays an answer that the owner gave inside a session. The id
             // is checked and not stored (STO-5); the answer reaches each waiter as a ledger row.
-            if flags
-                .get("--from-session")
-                .is_some_and(|s| !crate::key::is_agent_id(s))
+            // The relayed session must hold an active lease of this scope (KEY-4).
+            let holds_lease = |id: &str| -> Res<bool> {
+                sql(db.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM leases WHERE holder_session_id=?1 AND scope=?2 AND state='active')",
+                    params![id, scope],
+                    |row| row.get(0),
+                ))
+            };
+            if let Some(id) = flags.get("--from-session")
+                && (!crate::key::is_agent_id(id) || !holds_lease(id)?)
             {
                 return fail(
                     NONE,
@@ -319,6 +326,21 @@ fn advisor_command(
     }
     println!("{}", advisor::status(db, scope, project, class)?);
     Ok(())
+}
+
+/// DSK-26 (F-101): a turn that asks the owner a free-text question. A `?` inside a URL is no
+/// question; an instruction to reply with an approval is one.
+fn is_owner_question(text: &str) -> bool {
+    let bare: String = text
+        .split_whitespace()
+        .filter(|w| !(w.starts_with("http://") || w.starts_with("https://")))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let low = bare.to_lowercase();
+    bare.contains('?')
+        || ["reply approve", "reply yes", "reply with", "please approve", "approve to", "let me know if"]
+            .iter()
+            .any(|p| low.contains(p))
 }
 
 /// One `events` row for a desk transition or policy change (STO-3, F-04 e).

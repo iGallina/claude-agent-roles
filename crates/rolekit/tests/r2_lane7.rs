@@ -321,3 +321,29 @@ fn f106_view_json_has_priority_1_to_n() {
     let p: Vec<u64> = v["decisions"].as_array().unwrap().iter().map(|d| d["priority"].as_u64().unwrap()).collect();
     assert_eq!(p, vec![1, 2, 3]);
 }
+
+#[test]
+fn f101_check_turn_reads_a_url_as_text_and_an_approval_request_as_a_question() {
+    let s = with_roster();
+    let turn = |name: &str, body: &str| {
+        let p = s.write_file(name, body);
+        s.run(&["desk", "check-turn", "--scope", "client-a", "--payload", p.to_str().unwrap()])
+    };
+    turn("url.txt", "Build log: https://example.test/run?id=7 is green.").assert_ok("url with a question mark");
+    refused(&turn("ask.txt", "Please reply approve to deploy"), "DSK-26", "approval request");
+    refused(&turn("q.txt", "Should we ship?"), "DSK-26", "question");
+}
+
+#[test]
+fn f102_answer_relay_needs_a_leased_session_and_comes_from_the_owner_role() {
+    let s = with_roster();
+    let am = session(&s, "am+a", "client-a");
+    let r = s.run_as(&am, &["desk", "create", "--payload", &payload(&s, "w", json!({"scope": null}))]);
+    r.assert_ok("create");
+    let key = r.out.trim().to_string();
+    let ghost = ["0b7c1f7e", "1111", "4222", "8333", "944455556666"].join("-");
+    let ans = |id: &str| s.run(&["desk", "answer", "--scope", "client-a", "--key", &key, "--choice", "0", "--from-session", id]);
+    assert_eq!(ans(&ghost).code, 2, "session with no lease");
+    ans(&am).assert_ok("leased session");
+    assert_eq!(sql_count(&s, "SELECT COUNT(*) FROM messages WHERE kind='answer' AND from_role='cos'"), 1);
+}

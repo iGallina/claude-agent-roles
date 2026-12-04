@@ -491,7 +491,7 @@ fn f102_owner_answer_reaches_each_waiter_role_once() {
         "0",
         "--from-session",
     ];
-    let id = uuid();
+    let id = a1.clone();
     let mut all: Vec<&str> = args.to_vec();
     all.push(&id);
     s.run(&all).assert_ok("relayed owner answer");

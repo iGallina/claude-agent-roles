@@ -254,6 +254,15 @@ fn envelopes(db: &Connection, scope: &str, key: &str, revision: i64, body: &str)
     let at = crate::clock::rfc3339(crate::clock::now_secs()?);
     let origin =
         serde_json::json!({"desk_key": key, "revision": revision, "answer": body}).to_string();
+    // KEY-4: the answer comes from the owner-facing role of the roster, not from `operator`.
+    let owner = db
+        .path()
+        .map(std::path::Path::new)
+        .and_then(|p| p.parent())
+        .and_then(|home| std::fs::read(home.join("roster.json")).ok())
+        .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
+        .and_then(|v| v["desk"]["owner_role"].as_str().map(String::from))
+        .unwrap_or_else(|| "cos".to_string());
     for role in roles
         .iter()
         .filter(|r| *r != "operator" && crate::ledger::addr::is_role_key(r))
@@ -261,8 +270,8 @@ fn envelopes(db: &Connection, scope: &str, key: &str, revision: i64, body: &str)
         sql(db.execute(
             "INSERT OR IGNORE INTO messages (idempotency_key, kind, from_role, to_role, scope, generation,
                                              origin, status, created_at)
-             VALUES (?1, 'answer', 'operator', ?2, ?3, 0, ?4, 'queued', ?5)",
-            params![format!("desk-answer:{scope}:{key}:{revision}:{role}"), role, scope, origin, at],
+             VALUES (?1, 'answer', ?6, ?2, ?3, 0, ?4, 'queued', ?5)",
+            params![format!("desk-answer:{scope}:{key}:{revision}:{role}"), role, scope, origin, at, owner],
         ))?;
     }
     Ok(())
