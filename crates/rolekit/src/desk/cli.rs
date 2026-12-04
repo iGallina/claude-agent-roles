@@ -464,7 +464,8 @@ fn parse_request(p: &Value, caller_role: &str) -> Res<CreateRequest> {
     } else {
         "decision"
     };
-    if p.get("kind").is_some() && text(p, "kind") != kind_name {
+    // A hands claim that names no registered step keeps its own refusal (DSK-12).
+    if p.get("kind").is_some() && text(p, "kind") != kind_name && claimed != Some(Evidence::Hands) {
         supplied.push("kind".into());
     }
     let trigger = p.get("trigger").map(|t| Trigger {

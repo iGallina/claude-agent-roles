@@ -192,7 +192,7 @@ pub fn reader_scope(home: &Path, session: Option<&str>, requested: Option<&str>)
         })?);
     };
     if !crate::key::is_agent_id(session) {
-        return fail(NONE, "desk reader needs an active lease");
+        return fail(NONE, "LSE-3: desk reader needs an active lease");
     }
     let path = home.join("rolekit.db");
     check_store_mode(&path)?;
@@ -205,10 +205,13 @@ pub fn reader_scope(home: &Path, session: Option<&str>, requested: Option<&str>)
         [session], |row| row.get(0),
     ).optional())?;
     let Some(scope) = selected else {
-        return fail(NONE, "desk reader needs an active lease");
+        return fail(NONE, "LSE-3: desk reader needs an active lease");
     };
     if requested.is_some_and(|requested| requested != scope) {
-        return fail(NONE, "desk scope does not match the active lease");
+        return fail(
+            NONE,
+            "DSK-31, DSK-33: desk scope does not match the active lease",
+        );
     }
     Scope::new(&scope)
 }

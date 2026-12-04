@@ -59,8 +59,14 @@ impl<'a> Flags<'a> {
     }
 
     fn need(&self, name: &str) -> Res<&'a str> {
-        self.get(name)
-            .ok_or_else(|| error(NONE, format!("Desk requires {name}")))
+        self.get(name).ok_or_else(|| {
+            let req = if matches!(name, "--idempotency-key" | "--template") {
+                "DSK-20"
+            } else {
+                "GEN-3"
+            };
+            error(NONE, format!("{req}: Desk requires {name}"))
+        })
     }
 
     fn has(&self, name: &str) -> bool {
@@ -99,7 +105,7 @@ fn run(home: &Path, action: &str, operation: Option<&str>, args: &[&str]) -> Res
     let session = match std::env::var("ROLEKIT_SESSION") {
         Ok(session) => Some(session),
         Err(std::env::VarError::NotPresent) => None,
-        Err(_) => return fail(NONE, "Desk reader needs an active lease"),
+        Err(_) => return fail(NONE, "LSE-3: Desk reader needs an active lease"),
     };
     let requested = flags
         .get("--scope")
