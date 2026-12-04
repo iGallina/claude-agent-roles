@@ -140,10 +140,13 @@ fn f104_the_owner_flow_for_a_widening_approval_is_in_the_docs() {
     ] {
         assert!(docs.contains(want), "docs/runbook.md lacks {want:?}");
     }
+    let limits = std::fs::read_to_string(mod_c::repo_root().join("docs/limits.md")).unwrap();
     assert!(
-        docs.contains("write lock") && docs.contains("two-phase"),
-        "docs/runbook.md lacks the F-64 known limit"
+        limits.contains("write lock") && limits.contains("two-phase"),
+        "docs/limits.md lacks the F-64 known limit"
     );
+    let readme = std::fs::read_to_string(mod_c::repo_root().join("README.md")).unwrap();
+    assert_eq!(readme.matches("docs/limits.md").count(), 1);
 }
 
 // F-03: each exit-2 refusal of a desk command names a requirement id and one valid command.

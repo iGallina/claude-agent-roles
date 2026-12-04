@@ -71,10 +71,6 @@ A rule that sends fewer desk items to the owner needs an owner approval bound to
 2. The owner approves. The operator runs `rolekit approval record --key ASK-<id> --origin <FILE>`.
 3. The operator runs `rolekit desk advisor rule --scope SCOPE --slice <project>:<class> --direction widen --approval ASK-<id>`. One approval widens one slice once.
 
-## 6b. Known limits
-
-- The write lock stays held during the adapter call of a `spawn` (SPN-6 atomicity, F-64, second half). A two-phase design (reserve, call, commit) is future work.
-
 ## 7. Release
 
 1. `ci.yml` passes on the commit.
