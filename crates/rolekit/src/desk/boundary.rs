@@ -40,14 +40,6 @@ pub fn check_store_mode(path: &Path) -> Res<()> {
     Ok(())
 }
 
-pub(super) fn doctor_store(home: &Path) -> Res<()> {
-    let path = home.join("rolekit.db");
-    match fs::symlink_metadata(&path) {
-        Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
-        _ => check_store_mode(&path),
-    }
-}
-
 fn io(error: std::io::Error) -> Fail {
     Fail {
         code: DRIFT,
@@ -237,14 +229,8 @@ mod tests {
                 .msg
                 .contains("release blocker")
         );
-        assert!(
-            super::super::dispatch("doctor", &[], home.path())
-                .unwrap()
-                .is_err()
-        );
         std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
         check_store_mode(&file).unwrap();
-        assert!(super::super::dispatch("doctor", &[], home.path()).is_none());
         assert!(Scope::new("../other").is_err());
     }
 }

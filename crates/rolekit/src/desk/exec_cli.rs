@@ -241,7 +241,12 @@ fn run(home: &Path, action: &str, operation: Option<&str>, args: &[&str]) -> Res
                 params![scope, key],
             ))?;
             if changed == 0 {
-                return fail(NONE, format!("DSK-38: {key} has no recorded source job; valid command: rolekit desk list"));
+                return fail(
+                    NONE,
+                    format!(
+                        "DSK-38: {key} has no recorded source job; valid command: rolekit desk list"
+                    ),
+                );
             }
             event(&db, scope, "desk_resolve", key, "DSK-38")?;
             println!("{key} source resolved");
@@ -320,7 +325,17 @@ fn advisor_command(
             flags.only(&["--slice", "--direction", "--approval"])?;
             let owner_required = match flags.need("--direction")? {
                 "tighten" => true,
-                "widen" if approved(home, db, scope, &format!("{project}:{class}"), flags.get("--approval"))? => false,
+                "widen"
+                    if approved(
+                        home,
+                        db,
+                        scope,
+                        &format!("{project}:{class}"),
+                        flags.get("--approval"),
+                    )? =>
+                {
+                    false
+                }
                 "widen" => {
                     return fail(
                         NONE,
@@ -354,9 +369,16 @@ fn is_owner_question(text: &str) -> bool {
         .join(" ");
     let low = bare.to_lowercase();
     bare.contains('?')
-        || ["reply approve", "reply yes", "reply with", "please approve", "approve to", "let me know if"]
-            .iter()
-            .any(|p| low.contains(p))
+        || [
+            "reply approve",
+            "reply yes",
+            "reply with",
+            "please approve",
+            "approve to",
+            "let me know if",
+        ]
+        .iter()
+        .any(|p| low.contains(p))
 }
 
 /// One `events` row for a desk transition or policy change (STO-3, F-04 e).
@@ -396,11 +418,21 @@ fn approved(
         return Ok(false);
     };
     let path = std::path::PathBuf::from(path);
-    let path = if path.is_absolute() { path } else { home.join(path) };
+    let path = if path.is_absolute() {
+        path
+    } else {
+        home.join(path)
+    };
     let named = std::fs::read_to_string(path)
         .is_ok_and(|text| text.contains(&format!("desk-rule:{slice}")));
     if named {
-        event(db, scope, "desk_rule_approval", &format!("ASK-{id}"), "DSK-17")?;
+        event(
+            db,
+            scope,
+            "desk_rule_approval",
+            &format!("ASK-{id}"),
+            "DSK-17",
+        )?;
     }
     Ok(named)
 }
@@ -555,30 +587,31 @@ fn override_command(
     let answer = flags.need("--answer")?;
     // F-93: an override of an item with an applied execution runs the inverse first and counts
     // against the slice, whichever flag names the item (DSK-14, DSK-16, DSK-23).
-    let (key, id): (Option<String>, Option<String>) = match (flags.get("--key"), flags.get("--idempotency-key")) {
-        (Some(key), _) => {
-            let id: Option<String> = sql(db
-                .query_row(
-                    "SELECT idempotency_key FROM desk_execution WHERE scope=?1 AND key=?2
+    let (key, id): (Option<String>, Option<String>) =
+        match (flags.get("--key"), flags.get("--idempotency-key")) {
+            (Some(key), _) => {
+                let id: Option<String> = sql(db
+                    .query_row(
+                        "SELECT idempotency_key FROM desk_execution WHERE scope=?1 AND key=?2
                      AND state NOT IN ('undone','recovery') ORDER BY rowid DESC LIMIT 1",
-                    params![scope, key],
-                    |row| row.get(0),
-                )
-                .optional())?;
-            (Some(key.to_string()), id)
-        }
-        (None, Some(id)) => {
-            let key: Option<String> = sql(db
-                .query_row(
-                    "SELECT key FROM desk_execution WHERE scope=?1 AND idempotency_key=?2",
-                    params![scope, id],
-                    |row| row.get(0),
-                )
-                .optional())?;
-            (key, Some(id.to_string()))
-        }
-        (None, None) => return fail(NONE, "desk override needs --key or --idempotency-key"),
-    };
+                        params![scope, key],
+                        |row| row.get(0),
+                    )
+                    .optional())?;
+                (Some(key.to_string()), id)
+            }
+            (None, Some(id)) => {
+                let key: Option<String> = sql(db
+                    .query_row(
+                        "SELECT key FROM desk_execution WHERE scope=?1 AND idempotency_key=?2",
+                        params![scope, id],
+                        |row| row.get(0),
+                    )
+                    .optional())?;
+                (key, Some(id.to_string()))
+            }
+            (None, None) => return fail(NONE, "desk override needs --key or --idempotency-key"),
+        };
     let Some(id) = id else {
         let key = key.unwrap_or_default();
         crate::desk::cli::owner_override(home, &key, answer, now)?;

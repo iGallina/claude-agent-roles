@@ -98,7 +98,7 @@ pub fn update(
 }
 
 #[cfg(test)]
-mod tests {
+mod desk {
     use super::*;
 
     #[test]

@@ -429,7 +429,7 @@ pub fn dispatch(command: &str, args: &[String], home: &Path) -> Option<Res<()>> 
             .collect::<Vec<_>>()
             .as_slice(),
     ) {
-        ("doctor", []) => boundary::doctor_store(home).err().map(Err),
+        // F-70: `doctor` reports the store mode in its own report (DSK-32); no early refusal here.
         ("drill", ["desk-flood"]) => {
             Some(crate::desk::flood::run(home).and_then(|()| run_drill(home)))
         }
@@ -582,7 +582,7 @@ fn run_drill(home: &Path) -> Res<()> {
 }
 
 #[cfg(test)]
-mod tests {
+mod executor {
     use super::*;
 
     fn fixture() -> (Connection, Registry) {

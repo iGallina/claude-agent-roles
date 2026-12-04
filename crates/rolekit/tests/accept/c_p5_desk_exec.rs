@@ -372,24 +372,30 @@ fn dsk_18_advisor_ignores_model_reported_confidence() {
     );
 }
 
-#[test]
-fn dsk_19_advisor_undo_must_come_from_registered_template() {
-    // SPEC DSK-19 / plans/phase-5-desk-adapter.md: advisor::undo_from_template_only.
-    // Advisor cannot supply its own undo command; undo comes only from the registered action template.
-    let s = Sandbox::new();
-    s.init_sandbox();
+mod plan_undo_from_template_only {
+    use super::*;
+    pub mod advisor {
+        use super::*;
+        #[test]
+        fn undo_from_template_only() {
+            // SPEC DSK-19 / plans/phase-5-desk-adapter.md: advisor::undo_from_template_only.
+            // Advisor cannot supply its own undo command; undo comes only from the registered action template.
+            let s = Sandbox::new();
+            s.init_sandbox();
 
-    let r = s.run(&[
-        "desk",
-        "exec",
-        "--template",
-        "job-pause",
-        "--idempotency-key",
-        "idem-19",
-        "--undo",
-        "custom-advisor-undo",
-    ]);
-    r.assert_refused("DSK-19", "DSK-19: advisor-supplied undo must exit 2");
+            let r = s.run(&[
+                "desk",
+                "exec",
+                "--template",
+                "job-pause",
+                "--idempotency-key",
+                "idem-19",
+                "--undo",
+                "custom-advisor-undo",
+            ]);
+            r.assert_refused("DSK-19", "DSK-19: advisor-supplied undo must exit 2");
+        }
+    }
 }
 
 #[test]
@@ -613,38 +619,44 @@ fn dsk_27_session_answer_binds_and_reaches_each_waiter_once_across_rotation() {
     );
 }
 
-#[test]
-fn dsk_28_refused_create_cap_hit_and_parent_answer_logged_in_events() {
-    let s = Sandbox::new();
-    s.init_sandbox();
-    let db = database(&s);
-    event(&db, "default", "refused");
-    event(&db, "default", "cap_hit");
-    let ask = ledger_message(
-        &db,
-        "ask",
-        "researcher+waiter",
-        Some("chief-of-staff"),
-        DEFAULT_NOW,
-        None,
-    );
-    ledger_message(
-        &db,
-        "answer",
-        "chief-of-staff",
-        Some("researcher+waiter"),
-        DEFAULT_NOW,
-        Some(ask),
-    );
-    let events = json(&s.run(&["desk", "events", "--json"]));
-    let kinds: Vec<_> = events
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|e| e["kind"].as_str().unwrap())
-        .collect();
-    assert_eq!(kinds, ["refused", "cap_hit", "parent_answered"]);
-    assert_eq!(json(&s.run(&["desk", "events", "--json"])), events);
+mod plan_parent_answer_logged {
+    use super::*;
+    pub mod desk {
+        use super::*;
+        #[test]
+        fn parent_answer_logged() {
+            let s = Sandbox::new();
+            s.init_sandbox();
+            let db = database(&s);
+            event(&db, "default", "refused");
+            event(&db, "default", "cap_hit");
+            let ask = ledger_message(
+                &db,
+                "ask",
+                "researcher+waiter",
+                Some("chief-of-staff"),
+                DEFAULT_NOW,
+                None,
+            );
+            ledger_message(
+                &db,
+                "answer",
+                "chief-of-staff",
+                Some("researcher+waiter"),
+                DEFAULT_NOW,
+                Some(ask),
+            );
+            let events = json(&s.run(&["desk", "events", "--json"]));
+            let kinds: Vec<_> = events
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|e| e["kind"].as_str().unwrap())
+                .collect();
+            assert_eq!(kinds, ["refused", "cap_hit", "parent_answered"]);
+            assert_eq!(json(&s.run(&["desk", "events", "--json"])), events);
+        }
+    }
 }
 
 #[test]
@@ -684,35 +696,41 @@ fn dsk_30_under_escalation_rate_drop_raises_one_alarm() {
     assert!(s.run(&cmd).out.is_empty());
 }
 
-#[test]
-fn dsk_31_client_text_stays_in_scope_owned_storage() {
-    let s = Sandbox::new();
-    s.init_sandbox();
-    row(
-        &s,
-        "client-a",
-        "ALPHA",
-        Kind::Decision,
-        "SENTINEL_CLIENT_A_ONLY_TEXT",
-        0,
-        0,
-    );
-    let db = database(&s);
-    let stored: String = db
-        .query_row(
-            "SELECT title || description FROM desk_view_row WHERE scope='client-a'",
-            [],
-            |r| r.get(0),
-        )
-        .unwrap();
-    assert!(!stored.contains("SENTINEL_CLIENT_A_ONLY_TEXT"));
-    let own = s.run(&["desk", "view", "--scope", "client-a"]);
-    own.assert_ok("operator view");
-    assert!(own.out.contains("SENTINEL_CLIENT_A_ONLY_TEXT"));
-    let reader = bind(&db, "client-b", 1);
-    let cross = s.run_as(&reader, &["desk", "view", "--scope", "client-a"]);
-    cross.assert_refused("DSK-31", "cross-scope read");
-    assert!(!cross.combined().contains("SENTINEL_CLIENT_A_ONLY_TEXT"));
+mod plan_client_text_in_scope_storage {
+    use super::*;
+    pub mod desk {
+        use super::*;
+        #[test]
+        fn client_text_in_scope_storage() {
+            let s = Sandbox::new();
+            s.init_sandbox();
+            row(
+                &s,
+                "client-a",
+                "ALPHA",
+                Kind::Decision,
+                "SENTINEL_CLIENT_A_ONLY_TEXT",
+                0,
+                0,
+            );
+            let db = database(&s);
+            let stored: String = db
+                .query_row(
+                    "SELECT title || description FROM desk_view_row WHERE scope='client-a'",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert!(!stored.contains("SENTINEL_CLIENT_A_ONLY_TEXT"));
+            let own = s.run(&["desk", "view", "--scope", "client-a"]);
+            own.assert_ok("operator view");
+            assert!(own.out.contains("SENTINEL_CLIENT_A_ONLY_TEXT"));
+            let reader = bind(&db, "client-b", 1);
+            let cross = s.run_as(&reader, &["desk", "view", "--scope", "client-a"]);
+            cross.assert_refused("DSK-31", "cross-scope read");
+            assert!(!cross.combined().contains("SENTINEL_CLIENT_A_ONLY_TEXT"));
+        }
+    }
 }
 
 #[test]
@@ -782,53 +800,65 @@ fn dsk_36_owner_delivery_batches_twice_daily_respecting_quiet_hours() {
     assert_eq!(check("2026-01-31T16:00:00Z").out.trim(), "delivered 0");
 }
 
-#[test]
-fn dsk_37_decisions_ui_json_and_desk_md_share_one_query() {
-    let s = Sandbox::new();
-    s.init_sandbox();
-    row(
-        &s,
-        "default",
-        "Earlier",
-        Kind::Decision,
-        "Earlier item",
-        1,
-        2,
-    );
-    row(&s, "default", "Later", Kind::Decision, "Later item", 2, 1);
-    let ui = json(&s.run(&["desk", "view", "--json"]));
-    let md = s.run(&["desk", "render"]);
-    md.assert_ok("scoped Markdown");
-    let body = std::fs::read_to_string(md.out.trim()).unwrap();
-    let decisions = ui["decisions"].as_array().unwrap();
-    assert_eq!(decisions.len(), 2);
-    let first = body.find(decisions[0]["key"].as_str().unwrap()).unwrap();
-    let second = body.find(decisions[1]["key"].as_str().unwrap()).unwrap();
-    assert!(first < second);
+mod plan_one_query_two_views {
+    use super::*;
+    pub mod desk {
+        use super::*;
+        #[test]
+        fn one_query_two_views() {
+            let s = Sandbox::new();
+            s.init_sandbox();
+            row(
+                &s,
+                "default",
+                "Earlier",
+                Kind::Decision,
+                "Earlier item",
+                1,
+                2,
+            );
+            row(&s, "default", "Later", Kind::Decision, "Later item", 2, 1);
+            let ui = json(&s.run(&["desk", "view", "--json"]));
+            let md = s.run(&["desk", "render"]);
+            md.assert_ok("scoped Markdown");
+            let body = std::fs::read_to_string(md.out.trim()).unwrap();
+            let decisions = ui["decisions"].as_array().unwrap();
+            assert_eq!(decisions.len(), 2);
+            let first = body.find(decisions[0]["key"].as_str().unwrap()).unwrap();
+            let second = body.find(decisions[1]["key"].as_str().unwrap()).unwrap();
+            assert!(first < second);
+        }
+    }
 }
 
-#[test]
-fn dsk_38_mootness_probe_closes_item_and_informs_waiters() {
-    let s = Sandbox::new();
-    s.init_sandbox();
-    let db = job(&s);
-    core_item(&db, "default", "DESK-1", "Mootness target");
-    let probe = ["desk", "probe-moot", "--key", "DESK-1"];
-    s.run(&probe)
-        .assert_refused("DSK-38", "source still unresolved");
-    s.run(&["desk", "resolve", "--key", "DESK-1"])
-        .assert_ok("a rolekit command resolves the source");
-    s.run(&probe).assert_ok("close resolved source");
-    assert!(
-        json(&s.run(&["desk", "view", "--json"]))["decisions"]
-            .as_array()
-            .unwrap()
-            .is_empty()
-    );
-    assert_eq!(
-        chat::pending_answers(&db, "default", "researcher+waiter").unwrap()[0].body,
-        "moot"
-    );
+mod plan_mootness_closes_and_informs {
+    use super::*;
+    pub mod desk {
+        use super::*;
+        #[test]
+        fn mootness_closes_and_informs() {
+            let s = Sandbox::new();
+            s.init_sandbox();
+            let db = job(&s);
+            core_item(&db, "default", "DESK-1", "Mootness target");
+            let probe = ["desk", "probe-moot", "--key", "DESK-1"];
+            s.run(&probe)
+                .assert_refused("DSK-38", "source still unresolved");
+            s.run(&["desk", "resolve", "--key", "DESK-1"])
+                .assert_ok("a rolekit command resolves the source");
+            s.run(&probe).assert_ok("close resolved source");
+            assert!(
+                json(&s.run(&["desk", "view", "--json"]))["decisions"]
+                    .as_array()
+                    .unwrap()
+                    .is_empty()
+            );
+            assert_eq!(
+                chat::pending_answers(&db, "default", "researcher+waiter").unwrap()[0].body,
+                "moot"
+            );
+        }
+    }
 }
 
 #[test]

@@ -88,7 +88,12 @@ impl View {
             rows.truncate(remaining);
         }
         view.decisions = rows;
-        for (n, row) in view.decisions.iter_mut().chain(view.hands.iter_mut()).enumerate() {
+        for (n, row) in view
+            .decisions
+            .iter_mut()
+            .chain(view.hands.iter_mut())
+            .enumerate()
+        {
             row.priority = Some(n as u32 + 1);
         }
         view
@@ -276,7 +281,7 @@ impl Schedule {
     }
 }
 #[cfg(test)]
-mod tests {
+mod desk {
     use super::*;
 
     #[test]
@@ -321,6 +326,7 @@ impl Row {
             created_at,
             est_minutes: None,
             owner_visible: true,
+            priority: None,
         }
     }
 }

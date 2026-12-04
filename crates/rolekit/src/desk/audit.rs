@@ -215,7 +215,7 @@ pub fn check_ledger_rate(
 }
 
 #[cfg(test)]
-mod tests {
+mod desk {
     use super::*;
 
     #[test]

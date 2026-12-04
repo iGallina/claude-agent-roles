@@ -53,7 +53,10 @@ fn load_config(home: &Path) -> Res<(DeskRoster, Caps)> {
                 if v["roles"][name]["kind"] == "ephemeral" {
                     return fail(
                         ERR,
-                        format!("{}: desk.creators names `{name}`, an ephemeral role; valid: perennial roles only", path.display()),
+                        format!(
+                            "{}: desk.creators names `{name}`, an ephemeral role; valid: perennial roles only",
+                            path.display()
+                        ),
                     );
                 }
             }
@@ -277,8 +280,11 @@ pub(super) fn with_desk<T>(
     conn.execute_batch("BEGIN IMMEDIATE").map_err(db_fail)?;
     let run = (|| {
         let mut s = load(&conn, home)?;
-        let before: std::collections::HashMap<String, String> =
-            s.items.iter().map(|i| (i.key.clone(), json_of(i))).collect();
+        let before: std::collections::HashMap<String, String> = s
+            .items
+            .iter()
+            .map(|i| (i.key.clone(), json_of(i)))
+            .collect();
         let out = f(&mut s, &conn)?;
         save(&conn, home, &s, &before)?;
         Ok(out)

@@ -169,7 +169,7 @@ pub fn set_owner_required(
 }
 
 #[cfg(test)]
-mod tests {
+mod advisor {
     use super::*;
 
     #[test]

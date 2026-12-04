@@ -341,7 +341,7 @@ pub fn close_if_moot(db: &mut Connection, scope: &str, key: &str, now: i64) -> R
 }
 
 #[cfg(test)]
-mod tests {
+mod desk {
     use super::*;
 
     #[test]
