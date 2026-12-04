@@ -284,8 +284,8 @@ impl Sandbox {
                 "cos": {"kind": "perennial", "parent": null, "may_spawn": ["am"]},
                 "am": {"kind": "perennial", "parent": "cos", "may_spawn": ["pm", "researcher"]},
                 "pm": {"kind": "perennial", "parent": "am", "may_spawn": ["worker", "researcher"]},
-                "worker": {"kind": "ephemeral", "parent": "pm", "may_spawn": []},
-                "researcher": {"kind": "ephemeral", "parent": "pm", "may_spawn": []}
+                "worker": {"kind": "ephemeral", "parent": "pm", "may_spawn": [], "provider": "provider-a"},
+                "researcher": {"kind": "ephemeral", "parent": "pm", "may_spawn": [], "provider": "provider-a"}
             }
         });
         std::fs::write(

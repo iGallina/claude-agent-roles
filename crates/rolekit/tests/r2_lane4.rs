@@ -213,7 +213,9 @@ fn f38_check_denies_upload_pack_and_a_draft_flag_that_is_a_title() {
     let r = check_ok(
         &e,
         &wt,
-        &["gh", "pr", "create", "--title", "t", "--draft", "--body", "x"],
+        &[
+            "gh", "pr", "create", "--title", "t", "--draft", "--body", "x",
+        ],
     );
     assert_eq!(r.code, 0, "control: a real draft PR:\n{}", r.all());
 }
@@ -246,7 +248,11 @@ fn f43_hook_denies_a_global_flag_with_a_separate_value() {
         let p = json!({"tool_name": "Bash", "tool_input": {"command": cmd}});
         assert_eq!(hook(&p), 2, "F-43: {cmd:?} must be denied");
     }
-    for cmd in ["paseo --host local ls", "paseo ls", "rolekit spawn --role pm+x"] {
+    for cmd in [
+        "paseo --host local ls",
+        "paseo ls",
+        "rolekit spawn --role pm+x",
+    ] {
         let p = json!({"tool_name": "Bash", "tool_input": {"command": cmd}});
         assert_eq!(hook(&p), 0, "control: {cmd:?} must pass");
     }
@@ -264,7 +270,12 @@ fn f37_solo_preset_spawn_worker_proceeds_with_an_open_pool() {
     assert_eq!(r.code, 0, "{}", r.all());
     assert_eq!(r.first_line(), "PROCEED", "F-37 spawn-worker:\n{}", r.all());
     let r = e.ask(&wt, &desk, "spawn-researcher", None);
-    assert_eq!(r.first_line(), "PROCEED", "F-37 spawn-researcher:\n{}", r.all());
+    assert_eq!(
+        r.first_line(),
+        "PROCEED",
+        "F-37 spawn-researcher:\n{}",
+        r.all()
+    );
 }
 
 #[test]
@@ -339,8 +350,9 @@ fn n02_each_pool_command_writes_one_events_row() {
 #[test]
 fn n07_roster_with_door_table_loads_and_a_corrupt_table_is_loud() {
     let e = Env::new();
-    let table: Value = serde_json::from_str(include_str!("../../rolekit-door/data/door-table.json"))
-        .expect("the embedded door table is JSON");
+    let table: Value =
+        serde_json::from_str(include_str!("../../rolekit-door/data/door-table.json"))
+            .expect("the embedded door table is JSON");
     let roster = json!({
         "roles": {"owner-desk": {"kind": "perennial", "may_spawn": []}},
         "door_table": table
@@ -433,7 +445,8 @@ fn f51_operator_spawn_without_scope_uses_the_scope_of_the_role() {
     e.seed_overflow("client-b");
     let r = e.run(&["spawn", "--role", "worker+a1"]);
     assert_eq!(
-        r.code, 0,
+        r.code,
+        0,
         "F-51: client-b overflow must not block a client-a spawn:\n{}",
         r.all()
     );

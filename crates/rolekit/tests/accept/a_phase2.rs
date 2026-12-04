@@ -850,7 +850,9 @@ fn door_4_two_way_proceeds_and_decides() {
     assert_eq!(a["door"], "two-way");
     let d = json_col(&a["decided"]);
     assert_eq!(d["rule"], "worktree-write");
-    assert_eq!(d["undo"], "git revert --no-edit HEAD");
+    // F-49 (DOOR-4): the undo of the table row wins over the model's text.
+    assert!(d["undo"].as_str().unwrap().contains("revert"), "{d}");
+    assert_ne!(d["undo"], "git revert --no-edit HEAD");
     let created = rolekit::clock::parse_rfc3339(a["created_at"].as_str().unwrap()).unwrap();
     assert_eq!(
         d["override_until"],
@@ -1068,7 +1070,7 @@ fn door_11_decided_list_until_override() {
     s.set_now(&t0_plus(23 * 3600));
     let r = s.ok(&["decided"]);
     assert!(
-        r.out.contains("git revert --no-edit HEAD"),
+        r.out.contains("git -C <worktree> revert"),
         "listed with its undo\n{}",
         r.all()
     );

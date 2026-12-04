@@ -200,7 +200,10 @@ fn map_git(args: &[&str]) -> &'static str {
                     || (a.starts_with('-') && !a.starts_with("--") && a.contains('f'))
             }) {
                 "destructive-delete"
-            } else if rest.iter().any(|&a| a.starts_with('-') && !is_safe_fetch_flag(a)) {
+            } else if rest
+                .iter()
+                .any(|&a| a.starts_with('-') && !is_safe_fetch_flag(a))
+            {
                 // F-38: `--upload-pack=<cmd>` (or an abbreviation of it) runs a command; only a closed
                 // list of flags keeps a fetch a read.
                 "unknown"
@@ -451,7 +454,11 @@ fn map_gh_pr_create(args: &[&str]) -> &'static str {
             return "outward-send";
         }
     }
-    if draft { "draft-pr" } else { "outward-send" }
+    if draft {
+        "draft-pr"
+    } else {
+        "outward-send"
+    }
 }
 
 fn map_cargo(args: &[&str]) -> &'static str {

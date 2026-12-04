@@ -8,9 +8,7 @@ use crate::check::{
 use crate::clock;
 use crate::door::{RealDoor, branch_of, load_door_table};
 use crate::error::{ERR, OK, Res, USAGE, fail, refuse_why};
-use crate::pools::{
-    Pool, append_event, close_pool, list_pools, open_db, reopen_pool, upsert_pool,
-};
+use crate::pools::{Pool, append_event, close_pool, list_pools, open_db, reopen_pool, upsert_pool};
 use crate::presets::{
     DEFAULT_PROMPT_TIMEOUT_MINUTES, check_runner_prompts, generate_all_presets,
     write_presets_to_dir,
