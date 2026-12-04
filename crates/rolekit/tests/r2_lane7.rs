@@ -133,3 +133,42 @@ fn f104_an_approval_is_bound_to_its_slice_and_used_once() {
     refused(&widen(&s, "proj-a:x", "ASK-8"), "DSK-17", "approval used twice");
     refused(&widen(&s, "proj-a:y", "ASK-8"), "DSK-17", "approval of another slice");
 }
+
+fn caps_roster(s: &Sandbox, caps: Value) {
+    let mut r: Value = serde_json::from_str(ROSTER).unwrap();
+    r["desk"]["caps"] = caps;
+    s.write_file("roster.json", &r.to_string());
+}
+
+#[test]
+fn f97_a_queue_older_than_a_day_is_released_by_the_ceiling_only() {
+    let mut s = Sandbox::new();
+    s.init_sandbox();
+    caps_roster(&s, json!({"per_role": 1000, "per_project": 1000, "burst": 1000}));
+    for n in 0..40 {
+        s.run(&["desk", "create", "--payload", &payload(&s, &format!("q{n}"), json!({}))])
+            .assert_ok("create");
+    }
+    let queued = |s: &Sandbox| items(s).iter().filter(|i| i["queued"] == true).count();
+    assert_eq!(queued(&s), 30, "10 admitted, 30 queued at T0");
+    s.set_now("2026-02-01T12:00:01Z");
+    s.run(&["tick"]).assert_ok("tick");
+    let left = queued(&s);
+    assert!(left >= 20, "at most 10 promoted in one tick, {left} left queued");
+}
+
+#[test]
+fn n15_caps_count_inside_the_scope_of_the_item() {
+    let s = Sandbox::new();
+    s.init_sandbox();
+    caps_roster(&s, json!({"per_role": 3, "per_project": 3, "burst": 1000}));
+    for n in 0..3 {
+        s.run(&["desk", "create", "--payload",
+                &payload(&s, &format!("b{n}"), json!({"scope": "client-b"}))])
+            .assert_ok("client-b create");
+    }
+    let r = s.run(&["desk", "create", "--payload", &payload(&s, "a0", json!({}))]);
+    r.assert_ok("client-a create");
+    let a = items(&s).into_iter().find(|i| i["scope"] == "client-a").unwrap();
+    assert_eq!(a["queued"], false, "client-b items fill no slot of client-a");
+}
