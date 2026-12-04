@@ -34,7 +34,7 @@ Summary: how to add a runner adapter. An adapter turns the six calls of `rolekit
 | `paseo` | a harness with a daemon | live fleet. Passes a replay of recorded observations with no daemon. |
 | `cli` | a harness with no daemon | any CLI that can start, message and stop a session. |
 
-This build selects `fake` with `ROLEKIT_RUNNER=fake` (the default). `paseo` and `cli` run only inside the adapter drill (`--fixture paseo` replay, `--conformance fake` or `cli`); the live fleet does not select them yet.
+Select an adapter with `ROLEKIT_RUNNER=fake` (the default), `ROLEKIT_RUNNER=cli`, or `ROLEKIT_RUNNER=paseo`. Tests and drills run only offline on a sandbox home with `fake`, `cli` in the sandbox, or a `paseo` fixture replay (`GEN-2`).
 
 ## Add one
 

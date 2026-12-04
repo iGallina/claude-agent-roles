@@ -89,7 +89,7 @@ General requirements:
 
 | ID | Tag | Ph | Requirement |
 |---|---|---|---|
-| GEN-1 | CODE | 1 | When `ROLEKIT_HOME` is unset, every command except `help` and `version` MUST exit non-zero and MUST write no file. `build` MUST have `--out` or a `roles/` directory, and MUST NOT replace a file that has no generated-file note. |
+| GEN-1 | CODE | 1 | When `ROLEKIT_HOME` is unset, every command except `help`, `version` and `build` MUST exit non-zero and MUST write no file. `build` MUST have `--out` or a `roles/` directory, and MUST NOT replace a file that has no generated-file note. |
 | GEN-2 | CODE | 1 | A test or a drill MUST run only on a `ROLEKIT_HOME` that `rolekit init --sandbox` made, and only with an offline adapter: `fake`, the `cli` adapter in the sandbox, or a `paseo` replay. A live daemon or a network adapter MUST be refused. |
 | GEN-3 | CODE | 1 | A command MUST exit `0` when accepted, `2` when a rule refuses it, and `1` on any other error. A refusal MUST print the requirement ID and the valid command. |
 | GEN-4 | CODE | 1 | The binary MUST embed its git SHA. `rolekit version` MUST print it. |

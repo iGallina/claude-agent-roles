@@ -1,5 +1,5 @@
 """Generic leak gate: emails, IPs, UUIDs, home paths, phone numbers and token prefixes stay plain regexes.
-Owner-specific terms are NOT checked here: the repo ships no term list. The owner runs a private scan before a push."""
+Owner-specific terms are NOT shipped here: pass an external term file with `--terms <path>` or `LEAK_SCAN_TERMS`."""
 import os
 import shutil
 import subprocess
@@ -33,13 +33,23 @@ class ScannerMechanics(unittest.TestCase):
                 kinds = {h.kind for h in leak_scan.scan_text(text)}
                 self.assertIn(name, kinds, f"{name} not flagged")
 
-    def test_private_tool_names_are_flagged(self):
-        samples = ["the pa" + "seo-inbox script", "run rotate" + ".py now", "see watched" + ".json", "read blocked" + ".json",
-                   "see later" + ".json", "a staging" + ".jsonl file", "the decisions" + "-check tool", "Sub" + "-Triage path",
-                   "the pa" + "seo-home shim", "the readers" + "_watch script"]
-        for text in samples:
-            with self.subTest(text=text):
-                self.assertIn("private tool name", {h.kind for h in leak_scan.scan_text(text)})
+    def test_external_term_file_flags_custom_terms_without_echo(self):
+        with tempfile.TemporaryDirectory() as repo_dir, tempfile.TemporaryDirectory() as ext_dir:
+            terms_file = os.path.join(ext_dir, "terms.txt")
+            with open(terms_file, "w", encoding="utf-8") as f:
+                f.write("# local private terms\n\nacme-internal-tool\n")
+            with open(os.path.join(repo_dir, "note.md"), "w", encoding="utf-8") as f:
+                f.write("ok line\nmentions ACME-internal-tool here\n")
+            problems = leak_scan.scan_repo(root=repo_dir, terms_path=terms_file)
+            self.assertEqual(problems, ["note.md:2 custom term"])
+
+    def test_external_term_file_inside_repo_is_refused(self):
+        with tempfile.TemporaryDirectory() as repo_dir:
+            inside = os.path.join(repo_dir, "terms.txt")
+            with open(inside, "w", encoding="utf-8") as f:
+                f.write("acme-internal-tool\n")
+            with self.assertRaises(ValueError):
+                leak_scan.load_terms(inside, root=repo_dir)
 
     def test_reports_line_numbers(self):
         found = leak_scan.scan_text("ok\nok\ncall me at a" + "@" + "b.example\n")
@@ -53,7 +63,7 @@ class ScannerMechanics(unittest.TestCase):
 
 
 class NoOwnerSpecificGate(unittest.TestCase):
-    """H1: the public tree holds no hashed term list and no identity hash."""
+    """H1 and P-2: the public tree holds no hashed term list, no identity hash, and no owner term list."""
 
     def test_no_hash_file(self):
         self.assertFalse(os.path.exists(path("tests", "forbidden.sha256")))
@@ -61,6 +71,13 @@ class NoOwnerSpecificGate(unittest.TestCase):
     def test_scanner_has_no_hash_machinery(self):
         for name in ("ALLOWED_EMAIL_SHA", "ALLOWED_NAME_SHA", "load_hashes", "sha", "HASH_FILE", "commit_problems"):
             self.assertFalse(hasattr(leak_scan, name), name)
+
+    def test_scanner_has_only_generic_patterns(self):
+        expected = {
+            "email", "ipv4", "uuid", "home path", "tilde path",
+            "phone", "slack token", "api key", "private key",
+        }
+        self.assertEqual(set(leak_scan.GENERIC.keys()), expected)
 
 
 class RepoFiles(unittest.TestCase):

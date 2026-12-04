@@ -15,7 +15,7 @@ Summary: Phase 4 builds `rolekit spawn` with its six checks, the `pools` table, 
 
 ## Retires
 
-In the same change, after the exit test passes: `profile-run` (a shim in shadow first), the bare `create_agent` path, and the legacy temporary spawn allowances (owner gate).
+In the same change, after the exit test passes: the legacy spawn shim (in shadow first), the bare `create_agent` path, and the legacy temporary spawn allowances (owner gate).
 
 ## Dependencies
 
