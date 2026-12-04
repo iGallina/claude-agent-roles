@@ -3,6 +3,17 @@ on:
   push:
   pull_request:
 jobs:
+  macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - name: cargo test
+        run: ROLEKIT_HOME="$(mktemp -d)" cargo test --workspace
+      - name: cargo clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
   test:
     runs-on: ubuntu-latest
     steps:

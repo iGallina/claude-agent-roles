@@ -4,6 +4,8 @@ version = "0.1.0"
 edition = "2021"
 description = "Closed door table, pure door classifier, command check, and decided record builder for rolekit."
 license = "MIT"
+rust-version = "1.85"
+repository = "https://github.com/iGallina/claude-agent-roles"
 
 [dependencies]
 serde = { version = "1", features = ["derive"] }

@@ -6,7 +6,7 @@ Each role is one prompt. Together they form a chain that keeps work moving and b
 - Claude only. Model ids: `claude-fable-5-2`, `claude-opus-5-5`, `claude-sonnet-5-5`, `claude-haiku-5-5`. No other provider, router or local model.
 - Two formats from one source: Claude Code agents in `.claude/agents/`, and optional Paseo agent profiles in `paseo/`.
 - The shared rules live once, in [PROTOCOL.md](PROTOCOL.md). A role prompt points there and never repeats a rule.
-- The planned code-controlled CLI (`rolekit`) is specified in [SPEC.md](SPEC.md), with six build phases in [plans/README.md](plans/README.md).
+- A code-controlled CLI, `rolekit`, enforces the chain's rules in code. See [rolekit](#rolekit), the spec in [SPEC.md](SPEC.md), and the build phases in [plans/README.md](plans/README.md).
 
 ## The roles
 
@@ -106,7 +106,15 @@ A test fails when a committed file differs from the generator output.
 
 ## rolekit
 
-`rolekit` is the code-controlled CLI of the chain ([SPEC.md](SPEC.md), [docs/runbook.md](docs/runbook.md)). Build it with `cargo build --release -p rolekit`, or download a tagged binary. Then, with no account, no model and no network:
+`rolekit` is the code-controlled CLI of the chain ([SPEC.md](SPEC.md), [docs/runbook.md](docs/runbook.md)). Install it from a clone (Rust 1.85 or newer):
+
+```sh
+git clone https://github.com/iGallina/claude-agent-roles
+cd claude-agent-roles
+cargo install --path crates/rolekit
+```
+
+Then, with no account, no model and no network, run from the clone root:
 
 ```sh
 export ROLEKIT_HOME="$(mktemp -d)"
