@@ -491,7 +491,7 @@ fn f102_owner_answer_reaches_each_waiter_role_once() {
         "0",
         "--from-session",
     ];
-    let id = uuid();
+    let id = a1.clone();
     let mut all: Vec<&str> = args.to_vec();
     all.push(&id);
     s.run(&all).assert_ok("relayed owner answer");
@@ -809,10 +809,11 @@ fn f104_widening_rule_needs_a_recorded_owner_approval() {
     refused(&rule(&["--approval", "999"]), "DSK-17", "no approval row");
     create(&s, &payload(&s, "m", json!({}))).assert_ok("migrate");
     let db = rusqlite::Connection::open(s.home().join("rolekit.db")).unwrap();
+    let ask = s.write_file("ask7.txt", "widen desk-rule:proj-a:x");
     db.execute(
-        "INSERT INTO messages (id, kind, from_role, scope, generation, status, created_at)
-         VALUES (7, 'ask', 'pm+a', 'client-a', 0, 'approved', '2026-01-31T12:00:00Z')",
-        [],
+        "INSERT INTO messages (id, kind, from_role, scope, generation, status, payload_path, created_at)
+         VALUES (7, 'ask', 'pm+a', 'client-a', 0, 'approved', ?1, '2026-01-31T12:00:00Z')",
+        [ask.to_str().unwrap()],
     )
     .unwrap();
     db.execute(

@@ -19,7 +19,7 @@ pub fn dispatch(command: &str, args: &[String], home: &Path) -> Option<Res<()>> 
             [
                 action @ ("exec" | "override" | "check-turn" | "answer" | "inbox" | "events"
                 | "audit-sample" | "audit-escalation" | "view" | "render" | "deliver"
-                | "probe-moot"),
+                | "probe-moot" | "resolve"),
                 rest @ ..,
             ],
         ) => {
@@ -59,8 +59,14 @@ impl<'a> Flags<'a> {
     }
 
     fn need(&self, name: &str) -> Res<&'a str> {
-        self.get(name)
-            .ok_or_else(|| error(NONE, format!("Desk requires {name}")))
+        self.get(name).ok_or_else(|| {
+            let req = if matches!(name, "--idempotency-key" | "--template") {
+                "DSK-20"
+            } else {
+                "GEN-3"
+            };
+            error(NONE, format!("{req}: Desk requires {name}"))
+        })
     }
 
     fn has(&self, name: &str) -> bool {
@@ -99,7 +105,7 @@ fn run(home: &Path, action: &str, operation: Option<&str>, args: &[&str]) -> Res
     let session = match std::env::var("ROLEKIT_SESSION") {
         Ok(session) => Some(session),
         Err(std::env::VarError::NotPresent) => None,
-        Err(_) => return fail(NONE, "Desk reader needs an active lease"),
+        Err(_) => return fail(NONE, "LSE-3: Desk reader needs an active lease"),
     };
     let requested = flags
         .get("--scope")
@@ -113,7 +119,7 @@ fn run(home: &Path, action: &str, operation: Option<&str>, args: &[&str]) -> Res
     let mut db = store.connect()?;
     let now = crate::clock::now_secs()?;
     match action {
-        "advisor" => advisor_command(&mut db, scope, operation.unwrap_or_default(), &flags),
+        "advisor" => advisor_command(home, &mut db, scope, operation.unwrap_or_default(), &flags),
         "exec" => execute_command(home, &mut db, scope, operation, &flags),
         "override" => override_command(home, &mut db, scope, &flags, now),
         "check-turn" => {
@@ -132,7 +138,7 @@ fn run(home: &Path, action: &str, operation: Option<&str>, args: &[&str]) -> Res
                     Err(error(code, "DSK-26: the structured ask was refused"))
                 };
             }
-            if payload.contains('?') {
+            if is_owner_question(&payload) {
                 chat::check_turn(chat::TurnEnd::QuestionOutsideDesk(&payload), |_| {
                     fail(
                         NONE,
@@ -146,9 +152,16 @@ fn run(home: &Path, action: &str, operation: Option<&str>, args: &[&str]) -> Res
             flags.only(&["--key", "--choice", "--from-session"])?;
             // F-102: the operator relays an answer that the owner gave inside a session. The id
             // is checked and not stored (STO-5); the answer reaches each waiter as a ledger row.
-            if flags
-                .get("--from-session")
-                .is_some_and(|s| !crate::key::is_agent_id(s))
+            // The relayed session must hold an active lease of this scope (KEY-4).
+            let holds_lease = |id: &str| -> Res<bool> {
+                sql(db.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM leases WHERE holder_session_id=?1 AND scope=?2 AND state='active')",
+                    params![id, scope],
+                    |row| row.get(0),
+                ))
+            };
+            if let Some(id) = flags.get("--from-session")
+                && (!crate::key::is_agent_id(id) || !holds_lease(id)?)
             {
                 return fail(
                     NONE,
@@ -224,6 +237,27 @@ fn run(home: &Path, action: &str, operation: Option<&str>, args: &[&str]) -> Res
             Ok(())
         }
         "deliver" => deliver(home, &store, &db, &flags, now),
+        // F-92 (DSK-38): the operator records that the source of a job is resolved; `probe-moot`
+        // then closes the item and informs each waiter.
+        "resolve" => {
+            flags.only(&["--key"])?;
+            let key = flags.need("--key")?;
+            let changed = sql(db.execute(
+                "UPDATE desk_jobs SET resolved=1 WHERE scope=?1 AND key=?2",
+                params![scope, key],
+            ))?;
+            if changed == 0 {
+                return fail(
+                    NONE,
+                    format!(
+                        "DSK-38: {key} has no recorded source job; valid command: rolekit desk list"
+                    ),
+                );
+            }
+            event(&db, scope, "desk_resolve", key, "DSK-38")?;
+            println!("{key} source resolved");
+            Ok(())
+        }
         "probe-moot" => {
             flags.only(&["--key"])?;
             let key = flags.need("--key")?;
@@ -237,6 +271,7 @@ fn run(home: &Path, action: &str, operation: Option<&str>, args: &[&str]) -> Res
 }
 
 fn advisor_command(
+    home: &Path,
     db: &mut Connection,
     scope: &str,
     operation: &str,
@@ -296,7 +331,17 @@ fn advisor_command(
             flags.only(&["--slice", "--direction", "--approval"])?;
             let owner_required = match flags.need("--direction")? {
                 "tighten" => true,
-                "widen" if approved(db, scope, flags.get("--approval"))? => false,
+                "widen"
+                    if approved(
+                        home,
+                        db,
+                        scope,
+                        &format!("{project}:{class}"),
+                        flags.get("--approval"),
+                    )? =>
+                {
+                    false
+                }
                 "widen" => {
                     return fail(
                         NONE,
@@ -320,6 +365,28 @@ fn advisor_command(
     Ok(())
 }
 
+/// DSK-26 (F-101): a turn that asks the owner a free-text question. A `?` inside a URL is no
+/// question; an instruction to reply with an approval is one.
+fn is_owner_question(text: &str) -> bool {
+    let bare: String = text
+        .split_whitespace()
+        .filter(|w| !(w.starts_with("http://") || w.starts_with("https://")))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let low = bare.to_lowercase();
+    bare.contains('?')
+        || [
+            "reply approve",
+            "reply yes",
+            "reply with",
+            "please approve",
+            "approve to",
+            "let me know if",
+        ]
+        .iter()
+        .any(|p| low.contains(p))
+}
+
 /// One `events` row for a desk transition or policy change (STO-3, F-04 e).
 fn event(db: &Connection, scope: &str, kind: &str, subject: &str, req: &str) -> Res<()> {
     sql(db.execute(
@@ -330,24 +397,56 @@ fn event(db: &Connection, scope: &str, kind: &str, subject: &str, req: &str) -> 
     Ok(())
 }
 
-/// DSK-17 (F-104): a widening rule needs an owner approval that `rolekit approval record` wrote
-/// for an ask of this scope; a flag that the caller types is no approval.
-fn approved(db: &Connection, scope: &str, ask: Option<&str>) -> Res<bool> {
-    let Some(id) = ask.and_then(|a| a.parse::<i64>().ok()) else {
+/// DSK-17 (F-104): a widening rule needs an owner approval (`rolekit approval record`) of an ask
+/// of this scope whose payload names this slice as `desk-rule:<project>:<class>`. One approval
+/// widens one slice once. `--approval` takes `ASK-<id>` or the bare id.
+fn approved(
+    home: &Path,
+    db: &Connection,
+    scope: &str,
+    slice: &str,
+    ask: Option<&str>,
+) -> Res<bool> {
+    let Some(id) = ask.and_then(|a| a.trim_start_matches("ASK-").parse::<i64>().ok()) else {
         return Ok(false);
     };
-    sql(db.query_row(
-        "SELECT EXISTS(SELECT 1 FROM approvals a JOIN messages m ON m.id=a.ask_id
-                       WHERE a.ask_id=?1 AND m.scope=?2)",
-        params![id, scope],
-        |row| row.get(0),
-    ))
+    let path: Option<String> = sql(db
+        .query_row(
+            "SELECT m.payload_path FROM approvals a JOIN messages m ON m.id=a.ask_id
+             WHERE a.ask_id=?1 AND m.scope=?2 AND m.kind IN ('ask','escalate')
+               AND NOT EXISTS (SELECT 1 FROM events e WHERE e.kind='desk_rule_approval' AND e.subject=?3)",
+            params![id, scope, format!("ASK-{id}")],
+            |row| row.get(0),
+        )
+        .optional())?
+    .flatten();
+    let Some(path) = path else {
+        return Ok(false);
+    };
+    let path = std::path::PathBuf::from(path);
+    let path = if path.is_absolute() {
+        path
+    } else {
+        home.join(path)
+    };
+    let named = std::fs::read_to_string(path)
+        .is_ok_and(|text| text.contains(&format!("desk-rule:{slice}")));
+    if named {
+        event(
+            db,
+            scope,
+            "desk_rule_approval",
+            &format!("ASK-{id}"),
+            "DSK-17",
+        )?;
+    }
+    Ok(named)
 }
 
-/// DSK-22: the cost ceiling of one scope, roster data `desk_cost_ceiling` (default 1).
+/// DSK-22: the cost ceiling of one scope, roster `desk.cost_ceiling` (default 1).
 fn cost_ceiling(home: &Path) -> Res<u32> {
-    Ok(roster(home)?
-        .get("desk_cost_ceiling")
+    Ok(desk_setting(home, "cost_ceiling")?
+        .as_ref()
         .and_then(serde_json::Value::as_u64)
         .map_or(1, |n| n as u32))
 }
@@ -491,14 +590,46 @@ fn override_command(
     now: i64,
 ) -> Res<()> {
     flags.only(&["--idempotency-key", "--answer", "--key"])?;
-    if let Some(key) = flags.get("--key") {
-        crate::desk::cli::owner_override(home, key, flags.need("--answer")?, now)?;
+    let answer = flags.need("--answer")?;
+    // F-93: an override of an item with an applied execution runs the inverse first and counts
+    // against the slice, whichever flag names the item (DSK-14, DSK-16, DSK-23).
+    let (key, id): (Option<String>, Option<String>) =
+        match (flags.get("--key"), flags.get("--idempotency-key")) {
+            (Some(key), _) => {
+                let id: Option<String> = sql(db
+                    .query_row(
+                        "SELECT idempotency_key FROM desk_execution WHERE scope=?1 AND key=?2
+                     AND state NOT IN ('undone','recovery') ORDER BY rowid DESC LIMIT 1",
+                        params![scope, key],
+                        |row| row.get(0),
+                    )
+                    .optional())?;
+                (Some(key.to_string()), id)
+            }
+            (None, Some(id)) => {
+                let key: Option<String> = sql(db
+                    .query_row(
+                        "SELECT key FROM desk_execution WHERE scope=?1 AND idempotency_key=?2",
+                        params![scope, id],
+                        |row| row.get(0),
+                    )
+                    .optional())?;
+                (key, Some(id.to_string()))
+            }
+            (None, None) => return fail(NONE, "desk override needs --key or --idempotency-key"),
+        };
+    let Some(id) = id else {
+        let key = key.unwrap_or_default();
+        crate::desk::cli::owner_override(home, &key, answer, now)?;
         println!("override recorded");
         return Ok(());
+    };
+    let outcome = super::override_answer(db, &registry()?, scope, &id, answer)?;
+    event(db, scope, "desk_override", &id, "DSK-23")?;
+    if let (Override::Delivered, Some(key)) = (&outcome, &key) {
+        // The closed item counts as a miss of the advisor (DSK-14); the answer is queued once.
+        crate::desk::cli::mark_override(home, key, now)?;
     }
-    let id = flags.need("--idempotency-key")?;
-    let outcome = super::override_answer(db, &registry()?, scope, id, flags.need("--answer")?)?;
-    event(db, scope, "desk_override", id, "DSK-23")?;
     match outcome {
         Override::Delivered => {
             println!("inverse_verified");
@@ -523,8 +654,8 @@ fn deliver(
         })
         .transpose()?
         .unwrap_or(now);
-    let Some(config) = roster(home)?.get("desk_delivery").cloned() else {
-        return fail(NONE, "desk_delivery times are required in the roster");
+    let Some(config) = desk_setting(home, "delivery")? else {
+        return fail(NONE, "desk.delivery times are required in the roster");
     };
     #[derive(serde::Deserialize)]
     struct Delivery {
@@ -549,6 +680,11 @@ fn deliver(
         }
     }
     Ok(())
+}
+
+/// One key of the roster `desk` section (F-91): the section `Roster::load` accepts.
+pub(super) fn desk_setting(home: &Path, key: &str) -> Res<Option<serde_json::Value>> {
+    Ok(roster(home)?.get("desk").and_then(|d| d.get(key)).cloned())
 }
 
 pub(super) fn roster(home: &Path) -> Res<serde_json::Value> {

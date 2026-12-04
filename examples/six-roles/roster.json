@@ -81,8 +81,7 @@
   "desk": {
     "owner_role": "chief-of-staff",
     "creators": [
-      "account-manager",
-      "project-manager"
+      "account-manager"
     ],
     "projects": [
       "default"

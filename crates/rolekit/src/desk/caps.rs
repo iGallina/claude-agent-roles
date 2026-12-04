@@ -51,6 +51,7 @@ pub struct CapHit {
 /// `skip` names a queued item under review: it does not count against itself.
 pub fn check(
     store: &DeskStore,
+    scope: &str,
     role: &str,
     project: &str,
     skip: Option<&str>,
@@ -61,7 +62,7 @@ pub fn check(
         store
             .items
             .iter()
-            .filter(|i| i.holds_slot() && f(i))
+            .filter(|i| i.scope == scope && i.holds_slot() && f(i))
             .count()
     };
     if open(&|i| i.reporter == role) >= c.per_role {
@@ -80,6 +81,7 @@ pub fn check(
         .items
         .iter()
         .filter(|i| skip != Some(i.key.as_str()))
+        .filter(|i| i.scope == scope && !i.queued)
         .filter(|i| i.reporter == role && i.created_at > now - c.burst_window_secs)
         .map(|i| i.created_at)
         .collect();
@@ -94,7 +96,7 @@ pub fn check(
         .items
         .iter()
         // Arrivals of the day, closed ones included (F-97); a queued item has not arrived yet.
-        .filter(|i| !i.queued && i.created_at > now - DAY_SECS)
+        .filter(|i| i.scope == scope && !i.queued && i.created_at > now - DAY_SECS)
         .map(|i| i.created_at)
         .collect();
     if day.len() as u32 >= c.inflow_ceiling() {
@@ -175,10 +177,13 @@ pub fn promote_queued(store: &mut DeskStore, now: i64) -> Vec<String> {
         // The item itself is queued, so it does not count against its own slot. Each cap holds
         // it, `burst` included (F-97).
         let key = store.items[n].key.clone();
-        if check(store, &role, &project, Some(&key), now).is_some() {
+        let scope = store.items[n].scope.clone();
+        if check(store, &scope, &role, &project, Some(&key), now).is_some() {
             continue;
         }
         store.items[n].queued = false;
+        // The arrival of a promoted item is the promotion: the burst and day counts read it (F-97).
+        store.items[n].created_at = now;
         store.items[n].updated_at = now;
         let scope = store.items[n].scope.clone();
         store.log(
