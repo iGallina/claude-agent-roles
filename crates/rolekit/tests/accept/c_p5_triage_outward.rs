@@ -2,6 +2,23 @@
 
 use crate::mod_c::Sandbox;
 
+/// Two open reports of one worker and one closed report, so the groups are not empty.
+fn seed(s: &Sandbox) {
+    let db = rusqlite::Connection::open(s.home().join("rolekit.db")).unwrap();
+    for (kind, status) in [
+        ("report", "queued"),
+        ("report", "queued"),
+        ("report", "closed"),
+    ] {
+        db.execute(
+            "INSERT INTO messages (kind, from_role, scope, generation, status, created_at)
+             VALUES (?1,'worker+x','client-a',1,?2,'2026-01-31T12:00:00Z')",
+            rusqlite::params![kind, status],
+        )
+        .unwrap();
+    }
+}
+
 #[test]
 fn out_01_new_revision_needs_new_approval() {
     // SPEC OUT-1 / plans/phase-5-desk-adapter.md: outward::new_revision_needs_new_approval.
@@ -179,6 +196,7 @@ fn tri_01_groups_by_task_role_kind_suppresses_closed_and_raw_view() {
     let s = Sandbox::new();
     s.init_sandbox();
 
+    seed(&s);
     let grouped = s.run(&["triage", "--json"]);
     grouped.assert_ok("TRI-1: rolekit triage --json");
     let parsed: serde_json::Value =
@@ -189,8 +207,27 @@ fn tri_01_groups_by_task_role_kind_suppresses_closed_and_raw_view() {
         grouped.out
     );
 
+    let groups = parsed["groups"].as_array().unwrap();
+    assert_eq!(
+        groups.len(),
+        1,
+        "TRI-1: one group, closed row hidden:\n{}",
+        grouped.out
+    );
+    assert_eq!(
+        groups[0]["items"].as_array().unwrap().len(),
+        2,
+        "{}",
+        grouped.out
+    );
+
     let raw = s.run(&["triage", "--raw"]);
     raw.assert_ok("TRI-1: rolekit triage --raw must always succeed");
+    assert!(
+        raw.out.contains("row="),
+        "TRI-1: raw view keeps each item:\n{}",
+        raw.out
+    );
 }
 
 #[test]
@@ -209,10 +246,16 @@ fn tri_02_bad_summarizer_falls_back_to_raw_view_no_alarm() {
         ),
     ];
 
+    seed(&s);
     for (file, body) in cases {
         let p = s.write_file(file, body);
         let r = s.run(&["triage", "--summary-file", p.to_str().unwrap()]);
         r.assert_ok(&format!("TRI-2: triage fallback on {file}"));
+        assert!(
+            r.out.contains("row="),
+            "TRI-2: raw items stay with a bad summary ({file}):\n{}",
+            r.out
+        );
         let combined = r.combined();
         assert!(
             !combined.contains("ALARM"),

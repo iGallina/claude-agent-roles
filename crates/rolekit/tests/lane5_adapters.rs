@@ -196,7 +196,7 @@ esac
         prompt_path: prompt_file.display().to_string(),
     };
     let got_id = adapter.spawn(&spec).expect("paseo spawn");
-    assert_eq!(got_id, sid);
+    assert_ne!(got_id, sid, "the session id is not the paseo agent id");
 
     let argv: Vec<String> = fs::read_to_string(&argv_log)
         .unwrap()
@@ -212,14 +212,13 @@ esac
         "F-67: paseo run must pass --no-wait: {argv:?}"
     );
     assert!(
-        argv.windows(2).any(|w| w[0] == "--env"
-            && w[1].starts_with("ROLEKIT_SESSION=")
-            && w[1].len() > "ROLEKIT_SESSION=".len()),
+        argv.windows(2)
+            .any(|w| w[0] == "--env" && w[1] == format!("ROLEKIT_SESSION={got_id}")),
         "F-67: paseo run must pass --env ROLEKIT_SESSION=<id>: {argv:?}"
     );
     assert!(
-        argv.windows(2).any(|w| w[0] == "--mode" && w[1] == "plan"),
-        "F-67: paseo run must pass preset as --mode: {argv:?}"
+        !argv.windows(2).any(|w| w[0] == "--mode" && w[1] == "plan"),
+        "F-67: the rolekit preset name must not go to --mode: {argv:?}"
     );
     assert!(
         argv.windows(2)

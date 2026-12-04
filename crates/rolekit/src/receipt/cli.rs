@@ -562,10 +562,8 @@ pub fn tick(home: &Path, now: i64) -> Res<Vec<String>> {
             .as_deref()
             .and_then(clock::parse_rfc3339)
             .is_none_or(|t| now - t >= SENDING_MAX_SECS);
-        if old {
-            if let Some(line) = uncertain(&conn, &receipt, "sending-too-long")? {
-                lines.push(line);
-            }
+        if old && let Some(line) = uncertain(&conn, &receipt, "sending-too-long")? {
+            lines.push(line);
         }
     }
     Ok(lines)
