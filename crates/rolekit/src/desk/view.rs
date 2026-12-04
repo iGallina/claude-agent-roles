@@ -22,6 +22,9 @@ pub struct Row {
     /// The admission lane sets this after checking state, caps and filter evidence.
     #[serde(default)]
     pub owner_visible: bool,
+    /// Position in the owner view, 1..n (DSK-35); the view sets it, a stored row has none.
+    #[serde(default)]
+    pub priority: Option<u32>,
 }
 
 #[derive(Debug, Eq, PartialEq, Serialize)]
@@ -85,6 +88,9 @@ impl View {
             rows.truncate(remaining);
         }
         view.decisions = rows;
+        for (n, row) in view.decisions.iter_mut().chain(view.hands.iter_mut()).enumerate() {
+            row.priority = Some(n as u32 + 1);
+        }
         view
     }
 
@@ -198,6 +204,7 @@ pub(super) fn query(
             created_at: row.get(5)?,
             est_minutes: row.get(6)?,
             owner_visible: true,
+            priority: None,
         })
     }))?;
     let mut rows: Vec<Row> = sql(rows.collect())?;

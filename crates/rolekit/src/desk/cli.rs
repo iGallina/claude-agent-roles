@@ -354,8 +354,8 @@ fn trigger_recorded(conn: &Connection, scope: &str, id: &str, waiter: &str) -> R
     };
     let live = conn
         .query_row(
-            "SELECT EXISTS(SELECT 1 FROM leases WHERE role_key=?1 AND state='active')",
-            [waiter],
+            "SELECT EXISTS(SELECT 1 FROM leases WHERE role_key=?1 AND scope=?2 AND state='active')",
+            params![waiter, scope],
             |r| r.get(0),
         )
         .map_err(db_fail)?;
@@ -759,6 +759,8 @@ fn record_lookup(home: &Path, rest: &[String]) -> Res<i32> {
             "usage: rolekit desk record-lookup --subject S [--scope S]",
         );
     };
+    // F-89a (D7): a session cannot write the lookup proof of its own item; the operator records it.
+    operator_only("record-lookup")?;
     let now = clock::now_secs()?;
     with_desk(home, |_, conn| {
         let scope = match (caller(conn)?, flag(rest, "--scope")) {

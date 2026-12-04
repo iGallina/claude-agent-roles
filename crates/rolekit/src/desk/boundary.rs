@@ -124,6 +124,7 @@ impl ScopedStore {
             created_at: row.created_at,
             est_minutes: row.est_minutes,
             owner_visible: row.owner_visible,
+            priority: None,
         };
         view::save(&db, self.scope(), &stored)
     }

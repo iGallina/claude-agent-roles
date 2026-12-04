@@ -272,3 +272,52 @@ fn f94_a_second_failed_inverse_opens_a_second_recovery_item() {
     answer("RECOVERY-DESK-21").assert_ok("second recovery answered");
     answer("DESK-22").assert_ok("second freeze ended");
 }
+
+/// A session with an active lease of `role` in `scope`; returns its id.
+fn session(s: &Sandbox, role: &str, scope: &str) -> String {
+    s.run(&["pool", "upsert", scope, "--provider", "provider-a", "--scope", scope,
+            "--allowed-scopes", scope, "--wip-limit", "9"])
+        .assert_ok("pool upsert");
+    let r = s.run(&["spawn", "--role", role, "--scope", scope, "--pool", scope]);
+    r.assert_ok(&format!("spawn {role}"));
+    r.out.split_whitespace().find_map(|w| w.strip_prefix("session=")).expect("session=").to_string()
+}
+
+#[test]
+fn f89_lookup_waiter_and_rank_fields_are_not_the_callers() {
+    let s = with_roster();
+    s.run(&["desk", "create", "--payload", &payload(&s, "m", json!({}))]).assert_ok("migrate");
+    let worker = session(&s, "worker+a", "client-a");
+    let r = s.run_as(&worker, &["desk", "record-lookup", "--subject", "fact"]);
+    assert_eq!(r.code, 2, "F-89a worker lookup: {}", r.combined());
+    // F-89b: a waiter of another scope is no live waiter of this item.
+    let db = rusqlite::Connection::open(s.home().join("rolekit.db")).unwrap();
+    db.execute(
+        "INSERT INTO messages (id, kind, from_role, scope, generation, status, created_at)
+         VALUES (5, 'ask', 'pm+a', 'client-a', 0, 'queued', '2026-01-31T12:00:00Z')",
+        [],
+    )
+    .unwrap();
+    let _b = session(&s, "am+b", "client-b");
+    let p = payload(&s, "w", json!({"origin_order_id": null, "waiter": "am+b", "trigger": {"id": "5"}}));
+    refused(&s.run(&["desk", "create", "--payload", &p]), "DSK-2", "waiter of client-b on a client-a item");
+    // F-89c: the rank and the expiry are code fields.
+    for field in [json!({"lead_secs": 5}), json!({"has_money": true}), json!({"expires_at": "2030-01-01T00:00:00Z"})] {
+        let p = payload(&s, "rk", field);
+        refused(&s.run(&["desk", "create", "--payload", &p]), "DSK-34", "caller field");
+    }
+}
+
+#[test]
+fn f106_view_json_has_priority_1_to_n() {
+    let s = with_roster();
+    for n in 0..3 {
+        s.run(&["desk", "create", "--payload", &payload(&s, &format!("v{n}"), json!({}))])
+            .assert_ok("create");
+    }
+    let r = s.run(&["desk", "view", "--scope", "client-a", "--json"]);
+    r.assert_ok("view");
+    let v: Value = serde_json::from_str(&r.out).unwrap();
+    let p: Vec<u64> = v["decisions"].as_array().unwrap().iter().map(|d| d["priority"].as_u64().unwrap()).collect();
+    assert_eq!(p, vec![1, 2, 3]);
+}

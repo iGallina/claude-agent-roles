@@ -513,6 +513,7 @@ fn run_drill(home: &Path) -> Res<()> {
             created_at: 0,
             est_minutes: None,
             owner_visible: true,
+            priority: None,
         })?;
         stores.push(store);
     }
