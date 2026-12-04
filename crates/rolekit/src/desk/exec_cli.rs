@@ -551,7 +551,7 @@ fn override_command(
     event(db, scope, "desk_override", &id, "DSK-23")?;
     if let (Override::Delivered, Some(key)) = (&outcome, &key) {
         // The closed item counts as a miss of the advisor (DSK-14); the answer is queued once.
-        crate::desk::cli::owner_override(home, key, answer, now).ok();
+        crate::desk::cli::mark_override(home, key, now)?;
     }
     match outcome {
         Override::Delivered => {

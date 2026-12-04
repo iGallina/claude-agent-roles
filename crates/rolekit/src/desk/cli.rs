@@ -962,6 +962,15 @@ pub fn mark_reached(home: &Path, scope: &str, keys: &[String], now: i64) -> Res<
 /// `rolekit desk override --key KEY --answer TEXT`: the owner overrides a closed item (DSK-14,
 /// DSK-23). The item counts as a miss when it closed without the owner; each waiter gets the new
 /// answer once.
+/// Marks a closed item as overridden by the owner (the DSK-14 miss) and nothing else: the caller
+/// ran the inverse, queued the answer and wrote the event.
+pub fn mark_override(home: &Path, key: &str, now: i64) -> Res<()> {
+    with_desk(home, |s, _| {
+        s.owner_override(key, now);
+        Ok(())
+    })
+}
+
 pub fn owner_override(home: &Path, key: &str, answer: &str, now: i64) -> Res<()> {
     with_desk(home, |s, conn| {
         let Some(item) = s.get(key).cloned() else {
