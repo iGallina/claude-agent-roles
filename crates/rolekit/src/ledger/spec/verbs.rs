@@ -77,6 +77,13 @@ fn answer_goes_to_the_asker_and_closes_the_ask() {
     let (ask, _) = verbs::ask(&w.l(), &Caller::Session(kid), &spec, None, None).unwrap();
     crate::ledger::deliver::deliver(&w.l()).unwrap();
     let p = w.payload("yes");
+    // DOOR-5 (D4): a one-way ask takes no answer from a session.
+    let refused = verbs::answer(&w.l(), &Caller::Session(pm.clone()), ask.id, &p, None);
+    assert!(refused.unwrap_err().msg.starts_with("DOOR-5"));
+    // A row with no door (an ask of an earlier store) still takes one.
+    w.conn
+        .execute("UPDATE messages SET door = NULL WHERE id = ?1", [ask.id])
+        .unwrap();
     let a = verbs::answer(&w.l(), &Caller::Session(pm.clone()), ask.id, &p, None).unwrap();
     assert_eq!(a.to_role.as_deref(), Some("worker+a"));
     assert_eq!(
