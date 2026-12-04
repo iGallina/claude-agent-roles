@@ -53,11 +53,17 @@ pub fn run(home: &Path) -> Res<()> {
     // Step 2: the conformance suite on fake and on cli.
     let cli_dir = home.join("drill-cli");
     let cli = cli::CliAdapter::new(&cli_dir, vec!["sleep".into(), "30".into()])?;
-    for (name, adapter) in [
-        ("fake", &FakeAdapter::new() as &dyn Adapter),
-        ("cli", &cli as &dyn Adapter),
+    let cli_exit = cli::CliAdapter::new(&home.join("drill-cli-exit"), vec!["true".into()])?;
+    let fake_exit = FakeAdapter::exiting();
+    for (name, adapter, exiter) in [
+        (
+            "fake",
+            &FakeAdapter::new() as &dyn Adapter,
+            &fake_exit as &dyn Adapter,
+        ),
+        ("cli", &cli as &dyn Adapter, &cli_exit as &dyn Adapter),
     ] {
-        match conformance(adapter) {
+        match conformance(adapter, exiter) {
             Ok(()) => println!("step 2: ok   conformance on {name}"),
             Err(e) => {
                 println!("step 2: FAIL conformance on {name}: {e}");
