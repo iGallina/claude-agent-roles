@@ -23,10 +23,18 @@ fn core_item(db: &Connection, scope: &str, key: &str, title: &str) {
     )",
     )
     .unwrap();
+    // A full `desk_items` row: each desk command loads every row (F-90 marks the view as seen).
     let body = serde_json::json!({
-        "key": key, "kind": "decision", "state": "admitted", "title": title, "description": title,
-        "created_at": 0, "filter_evidence": "owner-only", "filter_ref": "deploy", "queued": false,
-        "waiters": ["researcher+waiter"], "options": [{"label": "Approve"}]
+        "key": key, "scope": scope, "project": "proj-a", "kind": "decision", "state": "admitted",
+        "title": title, "description": title, "created_at": 0, "updated_at": 0,
+        "filter_evidence": "owner-only", "filter_ref": "deploy", "queued": false,
+        "waiters": ["researcher+waiter"],
+        "options": [{"label": "Approve", "effect": "deploy", "undo": null}], "recommended": 0,
+        "door": "one-way", "priority": null, "due_at": null, "latest_safe_answer_at": null,
+        "assignee": "cos", "reporter": "operator", "labels": [], "notes": "", "est_minutes": null,
+        "links": [], "dedupe_key": key, "origin_order_id": "ord-1", "source_revision": "rev-1",
+        "reached_owner_at": null, "closed_at": null, "closed_by_owner": false, "outcome": null,
+        "owner_override": false, "expires_at": null, "money": false, "lookup_ran": false
     });
     db.execute(
         "INSERT INTO desk_items VALUES (?1,?2,?1,'Admitted',?3)",
@@ -143,6 +151,11 @@ fn dsk_15_advisor_slice_stays_shadow_until_20_at_95_percent() {
     // After 19 agreeing items the slice stays `shadow`; after the 20th (>= 95%), it qualifies.
     let s = Sandbox::new();
     s.init_sandbox();
+    // F-93: an observation names a real desk item of the scope.
+    let db = database(&s);
+    for i in 1..=20 {
+        core_item(&db, "default", &format!("DESK-{i}"), "Agreeing item");
+    }
 
     for i in 1..=19 {
         s.run(&[
@@ -193,6 +206,13 @@ fn dsk_16_advisor_slice_demotes_on_over_5_pct_or_2_consecutive_overrides() {
     // Returns to shadow on 2 consecutive overrides, OR > 5% overrides (e.g. 2 non-consecutive in last 20).
     let s = Sandbox::new();
     s.init_sandbox();
+    // F-93: an observation names a real desk item of the scope.
+    let db = database(&s);
+    for p in ["A", "B"] {
+        for i in 1..=30 {
+            core_item(&db, "default", &format!("{p}-{i}"), "Slice item");
+        }
+    }
 
     // Slice A: qualify, then 2 consecutive overrides -> shadow.
     for i in 1..=20 {

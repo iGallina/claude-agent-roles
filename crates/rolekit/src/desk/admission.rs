@@ -20,6 +20,8 @@ pub struct DeskRoster {
 pub struct Event {
     pub kind: String,
     pub scope: String,
+    /// `events.subject`: the desk item key, or the caller role of a refusal or cap hit (DSK-28).
+    pub subject: String,
     pub detail: String,
     pub at: i64,
 }
@@ -63,9 +65,15 @@ impl DeskStore {
     }
 
     pub fn log(&mut self, kind: &str, scope: &str, detail: &str, at: i64) {
+        self.log_on(kind, scope, "desk", detail, at);
+    }
+
+    /// One `events` row with its subject: an item key or a role key (STO-3, DSK-28).
+    pub fn log_on(&mut self, kind: &str, scope: &str, subject: &str, detail: &str, at: i64) {
         self.events.push(Event {
             kind: kind.into(),
             scope: scope.into(),
+            subject: subject.into(),
             detail: detail.into(),
             at,
         });
@@ -81,9 +89,15 @@ impl DeskStore {
 
     fn refuse(&mut self, r: &CreateRequest, req: &'static str, msg: String, now: i64) -> Refusal {
         let refusal = Refusal::new(req, msg);
-        self.log(
+        let scope = if r.scope.is_empty() {
+            "default"
+        } else {
+            &r.scope
+        };
+        self.log_on(
             "refused",
-            &r.scope,
+            scope,
+            &r.caller_role,
             &format!("{refusal} (caller {})", r.caller_role),
             now,
         );
@@ -130,7 +144,7 @@ impl DeskStore {
                 r,
                 "DSK-8",
                 format!(
-                    "unknown project `{}`; valid command: rolekit desk projects",
+                    "unknown project `{}`; valid command: rolekit desk create with `project` from the roster `desk.projects`",
                     r.project
                 ),
                 now,
@@ -145,7 +159,7 @@ impl DeskStore {
             return Err(self.refuse(
                 r,
                 "DSK-2",
-                "no `origin_order_id` and no recorded trigger with a live waiter".into(),
+                "no `origin_order_id` and no recorded trigger with a live waiter; valid command: rolekit desk create with `origin_order_id`".into(),
                 now,
             ));
         }
@@ -171,9 +185,10 @@ impl DeskStore {
             }
             open.updated_at = now;
             let (key, queued) = (open.key.clone(), open.queued);
-            self.log(
+            self.log_on(
                 "desk_attached",
                 &r.scope,
+                &key,
                 &format!("{waiter} joined {key}"),
                 now,
             );
@@ -183,22 +198,31 @@ impl DeskStore {
                 queued,
             });
         }
+        // DSK-5: each close of the key in the last 7 days counts, not only the latest (F-106).
         let closed = self
             .items
             .iter()
             .filter(|i| i.dedupe_key == dk && !i.state.is_open())
+            .filter(|i| i.closed_at.is_some_and(|t| now - t < CLOSED_KEY_SECS))
+            .filter(|i| i.source_revision == r.source_revision)
             .max_by_key(|i| i.closed_at.unwrap_or(0));
         if let Some(c) = closed {
-            let fresh_close = c.closed_at.is_some_and(|t| now - t < CLOSED_KEY_SECS);
-            if fresh_close && c.source_revision == r.source_revision {
+            let msg = format!(
+                "key closed less than 7 days ago; recorded outcome: {}; valid command: change `source_rev` or wait",
+                c.outcome.clone().unwrap_or_default()
+            );
+            return Err(self.refuse(r, "DSK-5", msg, now));
+        }
+        if let Some(ext) = &r.external_key {
+            // F-85: an external key never takes a code key or the key of another item.
+            if super::fields::is_desk_key(ext) || self.items.iter().any(|i| &i.key == ext) {
                 let msg = format!(
-                    "key closed less than 7 days ago; recorded outcome: {}",
-                    c.outcome.clone().unwrap_or_default()
+                    "external key `{ext}` is a `DESK-<n>` key or names another desk item; valid command: rolekit desk list --all"
                 );
-                return Err(self.refuse(r, "DSK-5", msg, now));
+                return Err(self.refuse(r, "DSK-3", msg, now));
             }
         }
-        let hit = caps::check(self, &r.caller_role, &r.project, now);
+        let hit = caps::check(self, &r.caller_role, &r.project, None, now);
         let key = r.external_key.clone().unwrap_or_else(|| {
             let k = format!("DESK-{}", self.next_n);
             self.next_n += 1;
@@ -245,9 +269,10 @@ impl DeskStore {
         };
         self.items.push(item);
         if let Some(h) = hit {
-            self.log(
-                "refused",
+            self.log_on(
+                "cap_hit",
                 &r.scope,
+                &r.caller_role,
                 &format!(
                     "DSK-6: {key} queued above cap `{}`; next check {}",
                     h.cap,
@@ -256,7 +281,7 @@ impl DeskStore {
                 now,
             );
         }
-        self.log("desk_created", &r.scope, &key, now);
+        self.log_on("desk_created", &r.scope, &key, &key, now);
         Ok(Created {
             key,
             attached: false,
@@ -279,9 +304,10 @@ impl DeskStore {
         i.closed_by_owner = by_owner;
         i.outcome = Some(outcome.into());
         let scope = i.scope.clone();
-        self.log(
+        self.log_on(
             "desk_closed",
             &scope,
+            key,
             &format!("{key} by_owner={by_owner}"),
             now,
         );

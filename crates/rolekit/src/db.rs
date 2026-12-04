@@ -21,6 +21,7 @@ pub const MIGRATIONS: &[(&str, &str)] = &[
     ("desk-exec-jobs", include_str!("desk/exec_v2.sql")),
     ("desk-exec", include_str!("desk/exec.sql")),
     ("desk-core", crate::desk::cli::MIGRATION),
+    ("desk-core-v2", include_str!("desk/core_v2.sql")),
     ("door-origin", include_str!("door_origin.sql")),
     ("receipt", include_str!("../migrations/receipt.sql")),
 ];

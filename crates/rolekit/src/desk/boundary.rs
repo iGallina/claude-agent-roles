@@ -128,9 +128,23 @@ impl ScopedStore {
         view::save(&db, self.scope(), &stored)
     }
 
-    fn load_text(&self, row: &mut view::Row) -> Res<()> {
-        let Some(name) = row.title.strip_prefix("@payload:") else {
-            return Ok(());
+    /// DSK-31 (F-95): client text goes to a private file of the scope; the aggregate store keeps
+    /// only the `@payload:<sha256>.json` pointer that this returns.
+    pub fn put_text(&self, texts: &[&str]) -> Res<String> {
+        use sha2::{Digest, Sha256};
+        let payload = serde_json::to_vec(texts).map_err(payload_error)?;
+        let name = format!("{:x}.json", Sha256::digest(&payload));
+        let dir = self.base.join("payloads");
+        directory(&dir)?;
+        let _lock = crate::store::Store::locked(&self.base)?;
+        write_atomic(&dir, &name, &payload)?;
+        Ok(format!("@payload:{name}"))
+    }
+
+    /// The texts behind a pointer of `put_text` or `save_row`; any other text comes back as is.
+    pub fn get_text(&self, pointer: &str) -> Res<Vec<String>> {
+        let Some(name) = pointer.strip_prefix("@payload:") else {
+            return Ok(vec![pointer.to_string()]);
         };
         if !name
             .strip_suffix(".json")
@@ -141,7 +155,22 @@ impl ScopedStore {
         let path = self.base.join("payloads").join(name);
         check_store_mode(&path)?;
         let body = fs::read(path).map_err(io)?;
-        (row.title, row.description) = serde_json::from_slice(&body).map_err(payload_error)?;
+        serde_json::from_slice(&body).map_err(payload_error)
+    }
+
+    fn load_text(&self, row: &mut view::Row) -> Res<()> {
+        let Some(name) = row.title.strip_prefix("@payload:") else {
+            return Ok(());
+        };
+        if !name
+            .strip_suffix(".json")
+            .is_some_and(|hex| hex.len() == 64 && hex.bytes().all(|b| b.is_ascii_hexdigit()))
+        {
+            return fail(DRIFT, "invalid scoped Desk payload pointer");
+        }
+        let mut texts = self.get_text(&row.title)?.into_iter();
+        row.title = texts.next().unwrap_or_default();
+        row.description = texts.next().unwrap_or_default();
         Ok(())
     }
 

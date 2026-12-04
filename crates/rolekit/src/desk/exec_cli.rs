@@ -114,18 +114,29 @@ fn run(home: &Path, action: &str, operation: Option<&str>, args: &[&str]) -> Res
     let now = crate::clock::now_secs()?;
     match action {
         "advisor" => advisor_command(&mut db, scope, operation.unwrap_or_default(), &flags),
-        "exec" => execute_command(&mut db, scope, operation, &flags),
-        "override" => override_command(&mut db, scope, &flags),
+        "exec" => execute_command(home, &mut db, scope, operation, &flags),
+        "override" => override_command(home, &mut db, scope, &flags, now),
         "check-turn" => {
             flags.only(&["--payload"])?;
-            let payload =
-                std::fs::read_to_string(flags.need("--payload")?).map_err(|e| error(ERR, e))?;
-            if !payload.trim().is_empty() {
-                // This entry point receives owner-directed questions from the turn check.
+            let path = flags.need("--payload")?;
+            let payload = std::fs::read_to_string(path).map_err(|e| error(ERR, e))?;
+            // DSK-26 (F-101): a structured ask becomes a desk create under the standard rules; a
+            // free-text question to the owner is refused; any other turn passes.
+            if let Ok(ask) = serde_json::from_str::<serde_json::Value>(&payload)
+                && ask.is_object()
+            {
+                let code = crate::desk::cli::create_value(home, &ask)?;
+                return if code == 0 {
+                    Ok(())
+                } else {
+                    Err(error(code, "DSK-26: the structured ask was refused"))
+                };
+            }
+            if payload.contains('?') {
                 chat::check_turn(chat::TurnEnd::QuestionOutsideDesk(&payload), |_| {
                     fail(
                         NONE,
-                        "DSK-26: submit the owner question through desk create with its recorded origin",
+                        "DSK-26: a question to the owner outside the desk; valid command: rolekit desk check-turn --payload <structured ask JSON>",
                     )
                 })?;
             }
@@ -133,6 +144,17 @@ fn run(home: &Path, action: &str, operation: Option<&str>, args: &[&str]) -> Res
         }
         "answer" => {
             flags.only(&["--key", "--choice", "--from-session"])?;
+            // F-102: the operator relays an answer that the owner gave inside a session. The id
+            // is checked and not stored (STO-5); the answer reaches each waiter as a ledger row.
+            if flags
+                .get("--from-session")
+                .is_some_and(|s| !crate::key::is_agent_id(s))
+            {
+                return fail(
+                    NONE,
+                    "DSK-27: --from-session names no session id; valid command: rolekit desk answer --key KEY --choice N --from-session <session_id>",
+                );
+            }
             let choice = flags
                 .need("--choice")?
                 .parse::<usize>()
@@ -189,7 +211,11 @@ fn run(home: &Path, action: &str, operation: Option<&str>, args: &[&str]) -> Res
         }
         "view" => {
             flags.only(&["--json"])?;
-            output(&store.render(10)?)
+            let view = store.render(10)?;
+            if session.is_none() {
+                reached(home, scope, &view, now)?;
+            }
+            output(&view)
         }
         "render" => {
             flags.only(&[])?;
@@ -227,6 +253,21 @@ fn advisor_command(
             if flags.has("--agreed") == flags.has("--override") {
                 return fail(NONE, "record exactly one owner comparison");
             }
+            // F-93: an observation names a desk item of this scope.
+            let item = flags.need("--item")?;
+            let known: bool = sql(db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM desk_items WHERE scope=?1 AND key=?2)",
+                params![scope, item],
+                |row| row.get(0),
+            ))?;
+            if !known {
+                return fail(
+                    NONE,
+                    format!(
+                        "DSK-15: no desk item {item} in scope {scope}; valid command: rolekit desk list --all"
+                    ),
+                );
+            }
             advisor::record_item(
                 db,
                 scope,
@@ -243,21 +284,72 @@ fn advisor_command(
             }
             flags.only(&["--slice"])?;
             advisor::approve(db, scope, project, class)?;
+            event(
+                db,
+                scope,
+                "desk_promote",
+                &format!("{project}:{class}"),
+                "DSK-15",
+            )?;
         }
         "rule" => {
-            flags.only(&["--slice", "--direction", "--owner-approved"])?;
+            flags.only(&["--slice", "--direction", "--approval"])?;
             let owner_required = match flags.need("--direction")? {
                 "tighten" => true,
-                "widen" if flags.has("--owner-approved") => false,
-                "widen" => return fail(NONE, "DSK-17: waiting for owner approval"),
+                "widen" if approved(db, scope, flags.get("--approval"))? => false,
+                "widen" => {
+                    return fail(
+                        NONE,
+                        "DSK-17: WAIT for owner approval; valid command: rolekit desk advisor rule --direction widen --approval <ask_id of a recorded owner approval>",
+                    );
+                }
                 _ => return fail(NONE, "expected tighten or widen"),
             };
             advisor::set_owner_required(db, scope, project, class, owner_required)?;
+            event(
+                db,
+                scope,
+                "desk_rule",
+                &format!("{project}:{class}"),
+                "DSK-17",
+            )?;
         }
         _ => return fail(NONE, "unknown Desk advisor command"),
     }
     println!("{}", advisor::status(db, scope, project, class)?);
     Ok(())
+}
+
+/// One `events` row for a desk transition or policy change (STO-3, F-04 e).
+fn event(db: &Connection, scope: &str, kind: &str, subject: &str, req: &str) -> Res<()> {
+    sql(db.execute(
+        "INSERT INTO events (scope, kind, subject, detail_json, created_at) VALUES (?1,?2,?3,?4,?5)",
+        params![scope, kind, subject, serde_json::json!({"requirement": req}).to_string(),
+            crate::clock::rfc3339(crate::clock::now_secs()?)],
+    ))?;
+    Ok(())
+}
+
+/// DSK-17 (F-104): a widening rule needs an owner approval that `rolekit approval record` wrote
+/// for an ask of this scope; a flag that the caller types is no approval.
+fn approved(db: &Connection, scope: &str, ask: Option<&str>) -> Res<bool> {
+    let Some(id) = ask.and_then(|a| a.parse::<i64>().ok()) else {
+        return Ok(false);
+    };
+    sql(db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM approvals a JOIN messages m ON m.id=a.ask_id
+                       WHERE a.ask_id=?1 AND m.scope=?2)",
+        params![id, scope],
+        |row| row.get(0),
+    ))
+}
+
+/// DSK-22: the cost ceiling of one scope, roster data `desk_cost_ceiling` (default 1).
+fn cost_ceiling(home: &Path) -> Res<u32> {
+    Ok(roster(home)?
+        .get("desk_cost_ceiling")
+        .and_then(serde_json::Value::as_u64)
+        .map_or(1, |n| n as u32))
 }
 
 fn gate() -> Gate {
@@ -276,6 +368,7 @@ fn gate() -> Gate {
 }
 
 fn execute_command(
+    home: &Path,
     db: &mut Connection,
     scope: &str,
     operation: Option<&str>,
@@ -314,20 +407,24 @@ fn execute_command(
         return fail(NONE, "DSK-20: unregistered Desk action template");
     }
     let idempotency_key = flags.need("--idempotency-key")?;
+    let key = flags.need("--key")?;
     let result = super::execute(
         db,
         &registry()?,
         gate,
         Request {
             scope,
-            key: flags.need("--key")?,
+            key,
             template,
             idempotency_key,
             source_revision: flags.need("--source-rev")?,
             policy_version: flags.need("--policy-version")?,
         },
-        1,
+        cost_ceiling(home)?,
     )?;
+    if result == super::Execution::Applied {
+        event(db, scope, "desk_exec", key, "DSK-20")?;
+    }
     println!("{result:?}");
     Ok(())
 }
@@ -375,10 +472,34 @@ fn registry() -> Res<Registry> {
     Ok(registry)
 }
 
-fn override_command(db: &mut Connection, scope: &str, flags: &Flags<'_>) -> Res<()> {
-    flags.only(&["--idempotency-key", "--answer"])?;
+/// The owner saw each core desk item of the view (DSK-9, F-90).
+fn reached(home: &Path, scope: &str, view: &view::View, now: i64) -> Res<()> {
+    let keys: Vec<String> = view
+        .decisions
+        .iter()
+        .chain(&view.hands)
+        .map(|r| r.key.clone())
+        .collect();
+    crate::desk::cli::mark_reached(home, scope, &keys, now)
+}
+
+fn override_command(
+    home: &Path,
+    db: &mut Connection,
+    scope: &str,
+    flags: &Flags<'_>,
+    now: i64,
+) -> Res<()> {
+    flags.only(&["--idempotency-key", "--answer", "--key"])?;
+    if let Some(key) = flags.get("--key") {
+        crate::desk::cli::owner_override(home, key, flags.need("--answer")?, now)?;
+        println!("override recorded");
+        return Ok(());
+    }
     let id = flags.need("--idempotency-key")?;
-    match super::override_answer(db, &registry()?, scope, id, flags.need("--answer")?)? {
+    let outcome = super::override_answer(db, &registry()?, scope, id, flags.need("--answer")?)?;
+    event(db, scope, "desk_override", id, "DSK-23")?;
+    match outcome {
         Override::Delivered => {
             println!("inverse_verified");
             Ok(())
@@ -421,6 +542,7 @@ fn deliver(
     } else {
         let view = store.render(10)?;
         if schedule.claim(db, store.scope(), day, minute)?.is_some() {
+            reached(home, store.scope(), &view, now)?;
             output(&view)?;
         } else {
             println!("delivered 0");
