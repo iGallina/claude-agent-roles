@@ -36,13 +36,17 @@ pub fn parse(s: &str) -> Res<&str> {
     if s.bytes().any(|c| c.is_ascii_uppercase()) {
         return Err(refuse(
             "KEY-3",
-            format!("{s:?} has an uppercase letter; a role key is lowercase (see SPEC Section 3)"),
+            format!(
+                "{s:?} has an uppercase letter; a role key is lowercase (see SPEC Section 3). valid: rolekit send --to-role <ROLE_KEY> --payload <PATH>"
+            ),
         ));
     }
     if !is_role_key(s) {
         return Err(refuse(
             "KEY-1",
-            format!("{s:?} is not a role key (lowercase a-z, 0-9, '-', '+'; see SPEC Section 3)"),
+            format!(
+                "{s:?} is not a role key (lowercase a-z, 0-9, '-', '+'; see SPEC Section 3). valid: rolekit send --to-role <ROLE_KEY> --payload <PATH>"
+            ),
         ));
     }
     Ok(s)
