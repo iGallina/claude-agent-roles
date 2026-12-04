@@ -16,6 +16,8 @@ ROLEKIT_HOME="$(mktemp -d)"
 export ROLEKIT_HOME ROLEKIT_RUNNER=fake
 run "init --sandbox" "$BIN" init --sandbox
 run "solo preset loads (default roster)" "$BIN" list
+run "pool upsert default" "$BIN" pool upsert default --provider default --scope default --wip-limit 2
+run "spawn task-worker+x" "$BIN" spawn --role task-worker+x
 run "six-roles preset loads" "$BIN" init --sandbox --preset presets/six-roles.json
 run "six-roles roster lists" "$BIN" list
 for d in blind-reader lost-reply door-replay replace-holder spawn-gates closed-pool desk-flood bad-summarizer; do
