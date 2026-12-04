@@ -69,10 +69,18 @@ pub fn is_bare_create_command(verb: &str, args: &[&str]) -> bool {
         return true;
     }
     if v == "paseo" {
-        // Skip leading flags (e.g. `paseo --json run ...`).
-        let mut rest = args.iter().copied().skip_while(|a| a.starts_with('-'));
-        let a0 = rest.next().unwrap_or("");
-        let a1 = rest.next().unwrap_or("");
+        // Skip leading global options; `--host`, `--home` and `--format` take a separate value
+        // (`paseo --host local run ...`, F-43).
+        let mut i = 0;
+        while i < args.len() && args[i].starts_with('-') {
+            i += if matches!(args[i], "--host" | "--home" | "--format" | "-o") {
+                2
+            } else {
+                1
+            };
+        }
+        let a0 = args.get(i).copied().unwrap_or("");
+        let a1 = args.get(i + 1).copied().unwrap_or("");
         return a0 == "create-agent" || a0 == "run" || (a0 == "agent" && a1 == "create");
     }
     false
@@ -192,6 +200,10 @@ fn map_git(args: &[&str]) -> &'static str {
                     || (a.starts_with('-') && !a.starts_with("--") && a.contains('f'))
             }) {
                 "destructive-delete"
+            } else if rest.iter().any(|&a| a.starts_with('-') && !is_safe_fetch_flag(a)) {
+                // F-38: `--upload-pack=<cmd>` (or an abbreviation of it) runs a command; only a closed
+                // list of flags keeps a fetch a read.
+                "unknown"
             } else {
                 "read"
             }
@@ -235,6 +247,33 @@ fn map_git(args: &[&str]) -> &'static str {
         "config" => "credentials",
         _ => "unknown",
     }
+}
+
+/// The `git fetch` flags that cannot run a command or reach another repository (F-38).
+fn is_safe_fetch_flag(a: &str) -> bool {
+    let name = a.split_once('=').map_or(a, |(n, _)| n);
+    matches!(
+        name,
+        "-q" | "--quiet"
+            | "-v"
+            | "--verbose"
+            | "-a"
+            | "--append"
+            | "-t"
+            | "--tags"
+            | "--no-tags"
+            | "-n"
+            | "--dry-run"
+            | "--all"
+            | "--unshallow"
+            | "--progress"
+            | "--no-progress"
+            | "--depth"
+            | "--deepen"
+            | "--shallow-since"
+            | "-j"
+            | "--jobs"
+    )
 }
 
 fn map_git_push(args: &[&str]) -> &'static str {
@@ -339,21 +378,7 @@ fn strip_ref_prefix(lower: &str) -> &str {
 fn map_gh(args: &[&str]) -> &'static str {
     match args {
         ["pr", "view" | "list" | "diff" | "checks" | "status", ..] => "read",
-        ["pr", "create", rest @ ..] => {
-            let mut saw_draft = false;
-            for &a in rest {
-                if a == "--draft" || a == "-d" || a.eq_ignore_ascii_case("--draft=true") {
-                    saw_draft = true;
-                } else if a == "--no-draft" || a.starts_with("--draft=") || a.starts_with("-d=") {
-                    return "outward-send";
-                }
-            }
-            if saw_draft {
-                "draft-pr"
-            } else {
-                "outward-send"
-            }
-        }
+        ["pr", "create", rest @ ..] => map_gh_pr_create(rest),
         ["pr", "merge", ..] => "protected-merge",
         ["pr", "comment", ..] | ["issue", "comment", ..] => "outward-send",
         ["issue", "view" | "list" | "status", ..] => "read",
@@ -362,6 +387,71 @@ fn map_gh(args: &[&str]) -> &'static str {
         ["auth", ..] => "credentials",
         _ => "unknown",
     }
+}
+
+/// `gh pr create` is a draft only when `--draft` stands in flag position: a value flag takes the next
+/// argument whole, so `--title --draft` sets the title and opens a real PR (F-38).
+fn map_gh_pr_create(args: &[&str]) -> &'static str {
+    const VALUE_LONG: &[&str] = &[
+        "--title",
+        "--body",
+        "--body-file",
+        "--base",
+        "--head",
+        "--assignee",
+        "--label",
+        "--milestone",
+        "--project",
+        "--reviewer",
+        "--repo",
+        "--template",
+        "--recover",
+    ];
+    const VALUE_SHORT: &[char] = &['t', 'b', 'F', 'B', 'H', 'a', 'l', 'm', 'p', 'r', 'R', 'T'];
+    const BOOL_FLAGS: &[&str] = &[
+        "--fill",
+        "-f",
+        "--fill-first",
+        "--fill-verbose",
+        "--web",
+        "-w",
+        "--dry-run",
+        "--no-maintainer-edit",
+    ];
+    let mut draft = false;
+    let mut i = 0;
+    while i < args.len() {
+        let a = args[i];
+        i += 1;
+        if a == "--draft" || a == "-d" || a.eq_ignore_ascii_case("--draft=true") {
+            draft = true;
+        } else if a.starts_with("--draft=") || a.starts_with("-d=") || a == "--no-draft" {
+            return "outward-send";
+        } else if let Some((name, _)) = a.split_once('=').filter(|_| a.starts_with("--")) {
+            if !VALUE_LONG.contains(&name) {
+                return "outward-send";
+            }
+        } else if VALUE_LONG.contains(&a) {
+            i += 1;
+        } else if a.starts_with("--") {
+            if !BOOL_FLAGS.contains(&a) {
+                return "outward-send";
+            }
+        } else if a.starts_with('-') && a.len() >= 2 {
+            let first = a[1..].chars().next().unwrap_or(' ');
+            if VALUE_SHORT.contains(&first) {
+                if a.len() == 2 {
+                    i += 1;
+                }
+            } else if !BOOL_FLAGS.contains(&a) {
+                return "outward-send";
+            }
+        } else {
+            // A positional argument is not part of `gh pr create`.
+            return "outward-send";
+        }
+    }
+    if draft { "draft-pr" } else { "outward-send" }
 }
 
 fn map_cargo(args: &[&str]) -> &'static str {

@@ -13,6 +13,7 @@ Protocol:
 import json
 import os
 import re
+import shlex
 import sys
 
 BARE_TOOL_NAMES = {
@@ -29,6 +30,9 @@ BARE_CMD_PATTERNS = [
     re.compile(r"\bcreate_agent\b"),
     re.compile(r"\bsession-create\b"),
 ]
+
+# Global `paseo` options that take a separate value (`paseo --host local run ...`, F-43).
+PASEO_VALUE_FLAGS = {"--host", "--home", "--format", "-o"}
 
 VALID_CMD = "rolekit spawn --role <ROLE_KEY>"
 
@@ -50,12 +54,45 @@ def _extract_command(tool_input) -> str:
     return ""
 
 
+def _tokens(command: str) -> list:
+    """Split a shell line into words; `;`, `&&`, `|` and friends become their own tokens."""
+    lexer = shlex.shlex(command, posix=True, punctuation_chars=True)
+    lexer.whitespace_split = True
+    lexer.commenters = ""
+    try:
+        return list(lexer)
+    except ValueError:
+        return command.split()
+
+
+def _paseo_creates(tokens: list) -> bool:
+    """True when a `paseo` word is followed (past its global options) by a create subcommand."""
+    for i, tok in enumerate(tokens):
+        if os.path.basename(tok) != "paseo":
+            continue
+        rest = tokens[i + 1 :]
+        j = 0
+        while j < len(rest) and rest[j].startswith("-"):
+            j += 2 if rest[j] in PASEO_VALUE_FLAGS else 1
+        sub = rest[j : j + 2]
+        if not sub:
+            continue
+        if sub[0] in ("run", "create-agent"):
+            return True
+        if sub[0] == "agent" and len(sub) > 1 and sub[1] == "create":
+            return True
+    return False
+
+
 def _is_bare_shell_create(command: str) -> bool:
     cmd = command.strip()
     if not cmd:
         return False
     # F-43: never bypass bare-create detection because `rolekit spawn` appears in a comment or
-    # compound command (`paseo agent create x # rolekit spawn`).
+    # compound command (`paseo agent create x # rolekit spawn`), nor because a global option
+    # carries a separate value (`paseo --host local run hi`).
+    if _paseo_creates(_tokens(cmd)):
+        return True
     return any(p.search(cmd) for p in BARE_CMD_PATTERNS)
 
 

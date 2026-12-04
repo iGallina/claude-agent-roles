@@ -9,7 +9,7 @@ use crate::clock;
 use crate::door::{RealDoor, branch_of, load_door_table};
 use crate::error::{ERR, OK, Res, USAGE, fail, refuse_why};
 use crate::pools::{
-    Pool, append_event, close_pool, get_pool, list_pools, open_db, reopen_pool, upsert_pool,
+    Pool, append_event, close_pool, list_pools, open_db, reopen_pool, upsert_pool,
 };
 use crate::presets::{
     DEFAULT_PROMPT_TIMEOUT_MINUTES, check_runner_prompts, generate_all_presets,
@@ -217,7 +217,9 @@ fn cmd_spawn(rest: &[String], home: &Path) -> Res<i32> {
     // is checked against its own scope, never against another client's overflow.
     let gate_scope: Option<Option<String>> = match caller_session.as_deref() {
         Some(sid) => lookup_active_lease(&conn, sid)?.map(|l| Some(l.scope)),
-        None => Some(scope.clone()),
+        // An operator spawn with no `--scope` takes the scope of the role (F-51): `None` would let
+        // the overflow of any client refuse it.
+        None => Some(scope.clone().or_else(|| role_scope(&roster, &role_key))),
     };
     if let Some(effective) = gate_scope
         && let Some(line) = crate::desk::cli::spawn_gate(home, effective.as_deref(), now_secs)?
@@ -241,9 +243,8 @@ fn cmd_spawn(rest: &[String], home: &Path) -> Res<i32> {
     match admit_spawn(&conn, runner_box.as_ref(), &roster, &req)? {
         Ok(acc) => {
             println!(
-                "spawned {} session={} pool={} brief={}",
+                "spawned {} pool={} brief={}",
                 acc.role_key,
-                acc.session_id,
                 acc.pool_name,
                 acc.brief_path.display()
             );
@@ -255,6 +256,16 @@ fn cmd_spawn(rest: &[String], home: &Path) -> Res<i32> {
             Ok(REFUSED)
         }
     }
+}
+
+/// The scope the roster declares for the type of `role_key` (the part before `+`).
+fn role_scope(roster: &SpawnRoster, role_key: &str) -> Option<String> {
+    let role_type = role_key.split('+').next().unwrap_or(role_key);
+    roster
+        .roles
+        .get(role_type)
+        .and_then(|r| r.scope.clone())
+        .filter(|s| !s.trim().is_empty())
 }
 
 fn cmd_pool(rest: &[String], home: &Path) -> Res<i32> {
@@ -353,7 +364,6 @@ fn cmd_pool(rest: &[String], home: &Path) -> Res<i32> {
                 return fail(USAGE, "rolekit pool upsert requires --wip-limit");
             };
             let allowed_scopes = allowed_scopes.unwrap_or_else(|| vec![scope.clone()]);
-            let ev_scope = scope.clone();
             upsert_pool(
                 &conn,
                 &Pool {
@@ -368,15 +378,7 @@ fn cmd_pool(rest: &[String], home: &Path) -> Res<i32> {
                     updated_at: now.clone(),
                 },
             )?;
-            // F-45 & F-04 (STO-3): record policy change in events.
-            append_event(
-                &conn,
-                &ev_scope,
-                "policy_change",
-                &format!("pool:{name}"),
-                &format!("pool upsert {name} wip_limit={wip_limit}"),
-                &now,
-            )?;
+            // STO-3: `upsert_pool` writes the one `events` row (N-02).
             println!("pool {name} saved");
             Ok(OK)
         }
@@ -397,18 +399,8 @@ fn cmd_pool(rest: &[String], home: &Path) -> Res<i32> {
             let Some(until) = until else {
                 return fail(USAGE, "rolekit pool close requires --until <RFC3339>");
             };
-            let ev_scope = get_pool(&conn, name)?
-                .map(|p| p.scope)
-                .unwrap_or_else(|| "default".to_string());
+            // STO-3: `close_pool` writes the one `events` row (N-02).
             close_pool(&conn, name, &until, &now)?;
-            append_event(
-                &conn,
-                &ev_scope,
-                "policy_change",
-                &format!("pool:{name}"),
-                &format!("pool close {name} until {until}"),
-                &now,
-            )?;
             println!("pool {name} closed until {until}");
             Ok(OK)
         }
@@ -416,18 +408,8 @@ fn cmd_pool(rest: &[String], home: &Path) -> Res<i32> {
             let Some(name) = args.first() else {
                 return fail(USAGE, "rolekit pool reopen <name>");
             };
-            let ev_scope = get_pool(&conn, name)?
-                .map(|p| p.scope)
-                .unwrap_or_else(|| "default".to_string());
+            // STO-3: `reopen_pool` writes the one `events` row (N-02).
             reopen_pool(&conn, name, &now)?;
-            append_event(
-                &conn,
-                &ev_scope,
-                "policy_change",
-                &format!("pool:{name}"),
-                &format!("pool reopen {name}"),
-                &now,
-            )?;
             println!("pool {name} reopened");
             Ok(OK)
         }
@@ -485,11 +467,7 @@ fn cmd_check(rest: &[String], home: &Path) -> Res<i32> {
     }
 
     let mut no_sandbox = false;
-    let mut enforce = false;
-    let mut saw_spoof_flag = false;
-    let mut from_role = String::from("worker+a");
-    let mut reply_to = String::from("pm+default");
-    let mut scope = String::from("default");
+    let mut saw_removed_flag: Option<String> = None;
     let mut pos: Vec<String> = Vec::new();
 
     let mut it = rest.iter();
@@ -500,24 +478,13 @@ fn cmd_check(rest: &[String], home: &Path) -> Res<i32> {
                     no_sandbox = true;
                     continue;
                 }
-                "--enforce" => {
-                    enforce = true;
-                    saw_spoof_flag = true;
-                    continue;
-                }
-                "--from-role" => {
-                    from_role = next_val("--from-role", &mut it)?.to_string();
-                    saw_spoof_flag = true;
-                    continue;
-                }
-                "--reply-to" => {
-                    reply_to = next_val("--reply-to", &mut it)?.to_string();
-                    saw_spoof_flag = true;
-                    continue;
-                }
-                "--scope" => {
-                    scope = next_val("--scope", &mut it)?.to_string();
-                    saw_spoof_flag = true;
+                // N-08 (GRD-1): `check` is a pure function. The flags that once wrote a WAIT row are gone;
+                // `rolekit guard` is the command that writes one.
+                "--enforce" | "--from-role" | "--reply-to" | "--scope" => {
+                    saw_removed_flag.get_or_insert_with(|| arg.clone());
+                    if arg != "--enforce" {
+                        next_val(arg, &mut it)?;
+                    }
                     continue;
                 }
                 _ => {}
@@ -526,13 +493,21 @@ fn cmd_check(rest: &[String], home: &Path) -> Res<i32> {
         pos.push(arg.clone());
     }
 
-    // F-40 (VRB-1, VRB-2): a session must never pass --enforce / --from-role / --reply-to / --scope.
+    // F-40 (VRB-1, VRB-2): a session must never pass these flags.
     let caller_session = env_session();
-    if caller_session.is_some() && saw_spoof_flag {
+    if caller_session.is_some() && saw_removed_flag.is_some() {
         return refuse_why(
             "VRB-1",
             "sessions may not pass --enforce, --from-role, --reply-to, or --scope to check",
             "rolekit guard <verb> [args...]",
+        );
+    }
+    if let Some(flag) = saw_removed_flag {
+        return fail(
+            USAGE,
+            format!(
+                "rolekit check: {flag} is gone (GRD-1: check is pure and writes nothing); use `rolekit guard <verb> [args...]` from a session"
+            ),
         );
     }
 
@@ -550,48 +525,10 @@ fn cmd_check(rest: &[String], home: &Path) -> Res<i32> {
         real_sandbox_present(&table, verb, args, home, caller_session, now_secs)
     };
 
-    if !enforce {
-        // GRD-1: pure function, zero disk/DB writes.
-        let decision = check_pure(&table, verb, args, sandbox_present);
-        println!("{}", decision.format_line());
-        return Ok(if decision.is_allowed() { OK } else { REFUSED });
-    }
-
-    // GRD-2 (operator only): runtime guard that denies one-way commands and opens one WAIT row.
-    let conn = open_db(home)?;
-    let now = clock::now()?;
-    let ctx = GuardContext {
-        from_role,
-        reply_to_role: reply_to,
-        scope,
-        generation: 1,
-    };
-    match enforce_command(
-        &conn,
-        &table,
-        &ctx,
-        verb,
-        args,
-        sandbox_present,
-        &now,
-        &home.join("payloads"),
-    )? {
-        GuardOutcome::Allowed(d) => {
-            println!("{}", d.format_line());
-            Ok(OK)
-        }
-        GuardOutcome::DeniedWait { decision, wait } => {
-            println!("{}", decision.format_line());
-            for line in &wait.output_lines {
-                println!("{line}");
-            }
-            Ok(REFUSED)
-        }
-        GuardOutcome::DeniedNoWait { decision } => {
-            println!("{}", decision.format_line());
-            Ok(REFUSED)
-        }
-    }
+    // GRD-1: pure function, zero disk/DB writes.
+    let decision = check_pure(&table, verb, args, sandbox_present);
+    println!("{}", decision.format_line());
+    Ok(if decision.is_allowed() { OK } else { REFUSED })
 }
 
 fn cmd_presets(rest: &[String], home: &Path) -> Res<i32> {

@@ -58,6 +58,15 @@ pub struct RealDoor {
     session: Option<String>,
     now_secs: Option<i64>,
     table: DoorTable,
+    /// N-07: the door table on disk could not be read; `classify` reports it and exits 1.
+    table_error: Option<String>,
+}
+
+fn table_or_error(home: Option<&Path>) -> (DoorTable, Option<String>) {
+    match load_door_table(home) {
+        Ok(t) => (t, None),
+        Err(e) => (DoorTable::default_table().clone(), Some(e.msg)),
+    }
 }
 
 impl RealDoor {
@@ -70,14 +79,14 @@ impl RealDoor {
             .ok()
             .filter(|s| !s.is_empty());
         let now_secs = clock::now_secs().ok();
-        let table =
-            load_door_table(home.as_deref()).unwrap_or_else(|_| DoorTable::default_table().clone());
+        let (table, table_error) = table_or_error(home.as_deref());
         RealDoor {
             cwd: Some(std::env::current_dir().unwrap_or_default()),
             home,
             session,
             now_secs,
             table,
+            table_error,
         }
     }
 
@@ -89,6 +98,7 @@ impl RealDoor {
             session: None,
             now_secs: None,
             table: DoorTable::default_table().clone(),
+            table_error: None,
         }
     }
 
@@ -100,14 +110,14 @@ impl RealDoor {
             .ok()
             .filter(|s| !s.is_empty());
         let now_secs = clock::now_secs().ok();
-        let table =
-            load_door_table(home.as_deref()).unwrap_or_else(|_| DoorTable::default_table().clone());
+        let (table, table_error) = table_or_error(home.as_deref());
         RealDoor {
             cwd: Some(dir),
             home,
             session,
             now_secs,
             table,
+            table_error,
         }
     }
 
@@ -124,6 +134,7 @@ impl RealDoor {
             session,
             now_secs,
             table,
+            table_error: None,
         }
     }
 
@@ -198,11 +209,19 @@ impl RealDoor {
         let Ok(roster) = Roster::load(home) else {
             return false;
         };
-        let may_spawn = roster
-            .roles
-            .get(caller_type)
-            .is_some_and(|r| r.may_spawn.iter().any(|c| c == child_type));
-        if !may_spawn {
+        // F-37: the child is a roster type the caller may spawn and that the effect names (the
+        // presets call the worker `task-worker`); the pool must serve that type's provider.
+        let Some(caller) = roster.roles.get(caller_type) else {
+            return false;
+        };
+        let providers: Vec<&str> = caller
+            .may_spawn
+            .iter()
+            .filter_map(|name| roster.roles.get(name).map(|r| (name, r)))
+            .filter(|(name, r)| is_child_type(child_type, name, r))
+            .filter_map(|(_, r)| r.provider.as_deref())
+            .collect();
+        if providers.is_empty() {
             return false;
         }
         let Ok(all_pools) = pools::list_pools(&conn) else {
@@ -212,12 +231,15 @@ impl RealDoor {
             .now_secs
             .unwrap_or_else(|| clock::now_secs().unwrap_or(0));
         all_pools.iter().any(|p| {
-            p.allows_scope(&scope)
+            providers.contains(&p.provider.as_str())
+                && p.allows_scope(&scope)
                 && p.has_capacity()
                 && p.is_closed_at(now).ok().flatten().is_none()
         })
     }
 
+    /// F-37 (DOOR-3): archiving is two-way only when each running child of the caller has an
+    /// accepted `DONE` report of its own generation, and at least one child does.
     fn archive_ephemeral_met(&self) -> bool {
         let (Some(home), Some(sid)) = (&self.home, &self.session) else {
             return false;
@@ -232,18 +254,18 @@ impl RealDoor {
             return false;
         }
         conn.query_row(
-            "SELECT EXISTS (
-                SELECT 1 FROM messages
-                WHERE kind = 'report'
-                  AND report_state = 'DONE'
-                  AND scope = ?1
-                  AND (to_role = ?2 OR from_role IN (
-                      SELECT role_key FROM leases WHERE spawned_by_role = ?2
-                  ))
-            )",
-            params![scope, role_key],
-            |r| r.get::<_, bool>(0),
+            "SELECT COUNT(*), COALESCE(SUM(EXISTS (
+                SELECT 1 FROM messages m
+                WHERE m.kind = 'report' AND m.report_state = 'DONE'
+                  AND m.from_role = l.role_key AND m.generation = l.generation
+             )), 0)
+             FROM leases l
+             WHERE l.state IN ('active', 'rotating')
+               AND l.spawned_by_role = ?1 AND l.scope = ?2",
+            params![role_key, scope],
+            |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)),
         )
+        .map(|(children, done)| children > 0 && children == done)
         .unwrap_or(false)
     }
 
@@ -262,6 +284,17 @@ impl RealDoor {
             hint: raise.then_some(Door::OneWay),
         };
         (row.kind.clone(), self.table.door(effect, &ctx))
+    }
+}
+
+/// True when the roster role `name` is the child the effect names: `worker` is the worker type
+/// (`worker` or the preset-named `task-worker`), `researcher` the researcher type.
+fn is_child_type(effect_child: &str, name: &str, role: &crate::state::Role) -> bool {
+    let preset = role.permission_preset.as_deref().unwrap_or("");
+    match effect_child {
+        "worker" => matches!(name, "worker" | "task-worker") || preset == "task-worker",
+        "researcher" => name == "researcher" || preset == "researcher",
+        other => name == other,
     }
 }
 
@@ -296,6 +329,9 @@ pub fn is_non_protected_branch(dir: &Path) -> bool {
 
 impl DoorCheck for RealDoor {
     fn classify(&self, spec: &AskSpec) -> Res<Verdict> {
+        if let Some(why) = &self.table_error {
+            return fail(ERR, why.clone());
+        }
         let Some(rec) = spec.options.get(spec.recommended) else {
             return refuse_why(
                 "DOOR-2",
@@ -335,14 +371,15 @@ impl DoorCheck for RealDoor {
             .get(&rec.effect)
             .map(|r| r.undo.clone())
             .filter(|u| !u.trim().is_empty());
-        // F-49: an empty/blank model-supplied undo must never override the door-table undo.
-        let undo = rec
-            .undo
-            .as_deref()
-            .map(str::trim)
-            .filter(|u| !u.is_empty())
-            .map(str::to_string)
-            .or(table_undo);
+        // F-49 (DOOR-4): the undo of the table row is the undo that `decided` stores; the model's text
+        // fills in only for a row the table does not describe.
+        let undo = table_undo.or_else(|| {
+            rec.undo
+                .as_deref()
+                .map(str::trim)
+                .filter(|u| !u.is_empty())
+                .map(str::to_string)
+        });
         Ok(Verdict {
             door: match door {
                 Door::TwoWay => "two-way",
