@@ -138,4 +138,27 @@ mod db {
         )
         .unwrap();
     }
+
+    #[test]
+    fn insert_or_replace_cannot_overwrite_an_event() {
+        let conn = rolekit::db::open_memory().unwrap();
+        rolekit::db::migrate(&conn).unwrap();
+        conn.execute(
+            "INSERT INTO events (id, scope, kind, subject, created_at) VALUES (7,'s','k','x','t')",
+            [],
+        )
+        .unwrap();
+        let err = conn
+            .execute(
+                "INSERT OR REPLACE INTO events (id, scope, kind, subject, created_at) VALUES (7,'s','k2','y','t')",
+                [],
+            )
+            .expect_err("STO-3: a replace must abort")
+            .to_string();
+        assert!(err.contains("STO-3"), "{err}");
+        let kind: String = conn
+            .query_row("SELECT kind FROM events WHERE id = 7", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(kind, "k");
+    }
 }

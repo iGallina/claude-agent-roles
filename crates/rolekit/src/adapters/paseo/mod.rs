@@ -84,7 +84,7 @@ pub fn react(obs: &Obs, leases: &BTreeMap<String, LeaseRef>) -> Reaction {
             age_secs,
             call,
         } => match lease(session) {
-            Some(l) if *age_secs >= PROMPT_LIMIT_SECS => Reaction::Blocked {
+            Some(l) if *age_secs > PROMPT_LIMIT_SECS => Reaction::Blocked {
                 role_key: l.role_key.clone(),
                 call: call.clone(),
             },
@@ -803,6 +803,12 @@ mod tests {
         let o = Obs::PermissionPrompt {
             session: s(3),
             age_secs: PROMPT_LIMIT_SECS,
+            call: "ls".into(),
+        };
+        assert_eq!(react(&o, &m), Reaction::Ignore);
+        let o = Obs::PermissionPrompt {
+            session: s(3),
+            age_secs: PROMPT_LIMIT_SECS + 1,
             call: "ls".into(),
         };
         assert!(matches!(react(&o, &m), Reaction::Blocked { .. }));
