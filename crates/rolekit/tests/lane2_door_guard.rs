@@ -811,6 +811,7 @@ fn f51_client_b_overflow_does_not_block_client_a_session_spawn() {
             filter_evidence: Some(rolekit::desk::fields::Evidence::OwnerOnly),
             filter_ref: Some("deploy".into()),
             created_at: now_secs,
+            arrived_at: None,
             updated_at: now_secs,
             waiters: vec![],
             queued: false,

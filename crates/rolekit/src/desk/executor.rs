@@ -373,6 +373,7 @@ fn open_recovery_item(db: &Connection, scope: &str, key: &str) -> Res<()> {
         filter_evidence: Some(Evidence::OwnerOnly),
         filter_ref: Some("client-write".into()),
         created_at: now,
+        arrived_at: None,
         updated_at: now,
         waiters: vec![],
         queued: false,
