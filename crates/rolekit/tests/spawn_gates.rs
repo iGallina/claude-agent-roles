@@ -302,21 +302,14 @@ fn cli_check_is_pure_and_push_guard_catches_leaks() {
         "pure check must write no db"
     );
 
-    // Enforced one-way check creates WAIT row.
-    let enforced = s.run(&[
-        "check",
-        "--enforce",
-        "--from-role",
-        "worker+a",
-        "--reply-to",
-        "pm+checkout",
-        "--scope",
-        "client-a",
-        "deploy",
-        "prod",
-    ]);
-    assert_eq!(enforced.code, 2, "{}", enforced.out);
-    assert!(enforced.out.contains("WAIT ASK-1"), "{}", enforced.out);
+    // N-08 (GRD-1): `check --enforce` is gone; `check` never writes a WAIT row.
+    let enforced = s.run(&["check", "--enforce", "deploy", "prod"]);
+    assert_eq!(enforced.code, 1, "{}", enforced.err);
+    assert!(enforced.err.contains("rolekit guard"), "{}", enforced.err);
+    assert!(
+        !s.home().join("rolekit.db").exists(),
+        "a removed flag must write no db"
+    );
 
     // Push guard scans repo for leaks.
     let dirty = tempfile::tempdir().unwrap();
