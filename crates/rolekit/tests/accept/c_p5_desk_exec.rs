@@ -763,7 +763,7 @@ fn dsk_35_owner_view_sorts_reserves_oldest_and_packs_hands() {
 fn dsk_36_owner_delivery_batches_twice_daily_respecting_quiet_hours() {
     let s = Sandbox::new();
     s.init_sandbox();
-    s.write_file("roster.json", r#"{"desk_delivery":{"batch_minutes":[540,900],"quiet_hours":[1200,480],"utc_offset_minutes":0}}"#);
+    s.write_file("roster.json", r#"{"roles":{"cos":{"kind":"perennial","may_spawn":[],"provider":"p"}},"provider_model_map":{"p":{"options":[]}},"desk":{"owner_role":"cos","delivery":{"batch_minutes":[540,900],"quiet_hours":[1200,480],"utc_offset_minutes":0}}}"#);
     row(&s, "default", "Decision", Kind::Decision, "Decision", 0, 0);
     let check = |time| s.run(&["desk", "deliver", "--now", time]);
     let quiet = check("2026-01-31T03:00:00Z");

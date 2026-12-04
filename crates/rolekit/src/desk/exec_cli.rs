@@ -344,10 +344,10 @@ fn approved(db: &Connection, scope: &str, ask: Option<&str>) -> Res<bool> {
     ))
 }
 
-/// DSK-22: the cost ceiling of one scope, roster data `desk_cost_ceiling` (default 1).
+/// DSK-22: the cost ceiling of one scope, roster `desk.cost_ceiling` (default 1).
 fn cost_ceiling(home: &Path) -> Res<u32> {
-    Ok(roster(home)?
-        .get("desk_cost_ceiling")
+    Ok(desk_setting(home, "cost_ceiling")?
+        .as_ref()
         .and_then(serde_json::Value::as_u64)
         .map_or(1, |n| n as u32))
 }
@@ -523,8 +523,8 @@ fn deliver(
         })
         .transpose()?
         .unwrap_or(now);
-    let Some(config) = roster(home)?.get("desk_delivery").cloned() else {
-        return fail(NONE, "desk_delivery times are required in the roster");
+    let Some(config) = desk_setting(home, "delivery")? else {
+        return fail(NONE, "desk.delivery times are required in the roster");
     };
     #[derive(serde::Deserialize)]
     struct Delivery {
@@ -549,6 +549,11 @@ fn deliver(
         }
     }
     Ok(())
+}
+
+/// One key of the roster `desk` section (F-91): the section `Roster::load` accepts.
+pub(super) fn desk_setting(home: &Path, key: &str) -> Res<Option<serde_json::Value>> {
+    Ok(roster(home)?.get("desk").and_then(|d| d.get(key)).cloned())
 }
 
 pub(super) fn roster(home: &Path) -> Res<serde_json::Value> {

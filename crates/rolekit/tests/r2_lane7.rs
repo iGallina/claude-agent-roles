@@ -1,0 +1,101 @@
+//! Round 2, lane 7 (Owner Desk): the red test of each council finding. Every test drives the
+//! `rolekit` binary offline (temp `ROLEKIT_HOME`, fake adapter, injected clock).
+#[path = "accept/mod_c.rs"]
+#[allow(dead_code)]
+mod mod_c;
+
+use mod_c::{Run, Sandbox};
+use serde_json::{Value, json};
+
+const ROSTER: &str = r#"{"roles": {
+  "cos": {"kind": "perennial", "may_spawn": [], "provider": "provider-a"},
+  "am": {"kind": "perennial", "may_spawn": [], "provider": "provider-a"},
+  "worker": {"kind": "ephemeral", "may_spawn": [], "provider": "provider-a"}},
+  "provider_model_map": {"provider-a": {"options": []}},
+  "desk": {"owner_role": "cos", "creators": ["am"], "projects": ["proj-a", "proj-b", "proj-c"],
+           "delivery": {"batch_minutes": [540, 900], "quiet_hours": [1200, 480], "utc_offset_minutes": 0},
+           "cost_ceiling": 3, "audit_threshold_percent": 40}}"#;
+
+fn refused(r: &Run, id: &str, ctx: &str) {
+    assert_eq!(r.code, 2, "{ctx}: expected exit 2, got {}\n{}", r.code, r.combined());
+    assert!(r.combined().contains(id), "{ctx}: no {id} in\n{}", r.combined());
+}
+
+fn payload(s: &Sandbox, name: &str, extra: Value) -> String {
+    let mut p = json!({
+        "scope": "client-a", "project": "proj-a", "decision_kind": "deploy", "subject": name,
+        "epoch": "ep-1", "title": format!("Approve {name}"), "description": "Deploy the build",
+        "options": [{"label": "Approve", "effect": "deploy", "undo": null},
+                    {"label": "Hold", "effect": "internal-choice", "undo": "resume"}],
+        "recommended": 0, "filter_evidence": "owner-only", "evidence_ref": "deploy",
+        "source_rev": "rev-1", "origin_order_id": "ord-1"
+    });
+    for (k, v) in extra.as_object().unwrap() {
+        if v.is_null() {
+            p.as_object_mut().unwrap().remove(k);
+        } else {
+            p[k] = v.clone();
+        }
+    }
+    s.write_file(&format!("{name}.json"), &p.to_string()).to_string_lossy().into_owned()
+}
+
+fn items(s: &Sandbox) -> Vec<Value> {
+    let r = s.run(&["desk", "list", "--all", "--json"]);
+    r.assert_ok("desk list");
+    serde_json::from_str::<Value>(&r.out).unwrap()["items"].as_array().unwrap().clone()
+}
+
+fn db_bytes(s: &Sandbox) -> Vec<u8> {
+    let mut all = Vec::new();
+    for f in ["rolekit.db", "rolekit.db-wal"] {
+        if let Ok(b) = std::fs::read(s.home().join(f)) {
+            all.extend(b);
+        }
+    }
+    all
+}
+
+fn contains(hay: &[u8], needle: &str) -> bool {
+    hay.windows(needle.len()).any(|w| w == needle.as_bytes())
+}
+
+fn with_roster() -> Sandbox {
+    let s = Sandbox::new();
+    s.init_sandbox();
+    s.write_file("roster.json", ROSTER);
+    s
+}
+
+#[test]
+fn f91_desk_settings_in_the_desk_section_load_and_work() {
+    let s = with_roster();
+    s.run(&["desk", "list"]).assert_ok("list with desk.delivery");
+    s.run(&["tick"]).assert_ok("tick with desk.delivery");
+    let r = s.run(&["desk", "deliver", "--now", "2026-01-31T09:00:00Z"]);
+    r.assert_ok("deliver");
+    assert!(r.out.contains("delivered") || r.out.contains("decisions"), "{}", r.out);
+}
+
+#[test]
+fn f95_client_text_never_reaches_the_database() {
+    let s = with_roster();
+    let p = payload(
+        &s,
+        "leak",
+        json!({"title": "@payload:bad", "description": "SECRET_D",
+               "labels": ["SECRET_L"], "links": ["https://example.test/SECRET_K"], "notes": "SECRET_N",
+               "options": [{"label": "SECRET_O", "effect": "deploy", "undo": null},
+                           {"label": "Hold", "effect": "internal-choice", "undo": "resume"}]}),
+    );
+    s.run(&["desk", "create", "--payload", &p]).assert_ok("create");
+    s.run(&["desk", "close", "--key", "DESK-1", "--outcome", "SECRET_A"]).assert_ok("close");
+    let all = db_bytes(&s);
+    for secret in ["SECRET_D", "SECRET_O", "SECRET_L", "SECRET_K", "SECRET_N", "SECRET_A", "@payload:bad"] {
+        assert!(!contains(&all, secret), "{secret} is in rolekit.db");
+    }
+    let it = &items(&s)[0];
+    assert_eq!(it["title"], "@payload:bad");
+    assert_eq!(it["description"], "SECRET_D");
+    assert_eq!(it["outcome"], "SECRET_A");
+}

@@ -173,10 +173,9 @@ pub fn import_events(db: &mut Connection, scope: &str) -> Res<()> {
 }
 
 pub fn threshold(home: &std::path::Path) -> Res<u32> {
-    let roster = super::exec_cli::roster(home)?;
-    match roster.get("desk_audit_threshold_percent") {
+    match super::exec_cli::desk_setting(home, "audit_threshold_percent")? {
         None => Ok(DEFAULT_THRESHOLD_PERCENT),
-        Some(value) => serde_json::from_value(value.clone()).map_err(|_| crate::error::Fail {
+        Some(value) => serde_json::from_value(value).map_err(|_| crate::error::Fail {
             code: NONE,
             msg: "invalid Desk audit threshold".into(),
         }),

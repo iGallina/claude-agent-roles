@@ -97,7 +97,7 @@ fn load(conn: &Connection, home: &Path) -> Res<DeskStore> {
         {
             s.next_n = s.next_n.max(n + 1);
         }
-        s.items.push(item);
+        s.items.push(with_text(home, &item)?);
     }
     Ok(s)
 }
@@ -107,33 +107,73 @@ fn scope_store(home: &Path, scope: &str) -> Res<crate::desk_executor::boundary::
     ScopedStore::open(home, Scope::new(scope)?)
 }
 
-/// DSK-31 (F-95): the row of the aggregate store holds a pointer in place of the client text
-/// (`title`, `description`, `notes`); the text lives in a private file of the scope.
+/// A pointer `put_text` made: `@payload:<64 hex>.json`.
+fn is_pointer(title: &str) -> bool {
+    title
+        .strip_prefix("@payload:")
+        .and_then(|n| n.strip_suffix(".json"))
+        .is_some_and(|hex| hex.len() == 64 && hex.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
+/// DSK-31 (F-95): the row of the aggregate store holds a pointer in place of every client text of
+/// the item (title, description, notes, option labels, labels, links, outcome); the texts live in
+/// a private file of the scope. An item is always sealed: a title that starts with `@payload:`
+/// is client text like any other.
 fn scoped(home: &Path, i: &DeskItem) -> Res<DeskItem> {
-    if i.title.starts_with("@payload:") {
-        return Ok(i.clone());
+    fn json<T: serde::Serialize>(v: &T) -> String {
+        serde_json::to_string(v).unwrap_or_default()
     }
-    let pointer = scope_store(home, &i.scope)?.put_text(&[&i.title, &i.description, &i.notes])?;
+    let labels: Vec<&str> = i.options.iter().map(|o| o.label.as_str()).collect();
+    let bundle = [
+        i.title.clone(),
+        i.description.clone(),
+        i.notes.clone(),
+        json(&i.labels),
+        json(&i.links),
+        json(&labels),
+        json(&i.outcome),
+    ];
+    let refs: Vec<&str> = bundle.iter().map(String::as_str).collect();
+    let pointer = scope_store(home, &i.scope)?.put_text(&refs)?;
+    let mut options = i.options.clone();
+    for o in &mut options {
+        o.label.clear();
+    }
     Ok(DeskItem {
         title: pointer,
         description: String::new(),
         notes: String::new(),
+        labels: Vec::new(),
+        links: Vec::new(),
+        options,
+        outcome: None,
         ..i.clone()
     })
 }
 
-/// The client text of an item, read through its scope (DSK-31).
+/// The client text of a stored item, read back through its scope (DSK-31).
 fn with_text(home: &Path, i: &DeskItem) -> Res<DeskItem> {
-    if !i.title.starts_with("@payload:") {
+    if !is_pointer(&i.title) {
         return Ok(i.clone());
     }
-    let mut t = scope_store(home, &i.scope)?.get_text(&i.title)?.into_iter();
-    Ok(DeskItem {
-        title: t.next().unwrap_or_default(),
-        description: t.next().unwrap_or_default(),
-        notes: t.next().unwrap_or_default(),
-        ..i.clone()
-    })
+    let t = scope_store(home, &i.scope)?.get_text(&i.title)?;
+    let at = |n: usize| t.get(n).cloned().unwrap_or_default();
+    let mut out = i.clone();
+    out.title = at(0);
+    out.description = at(1);
+    out.notes = at(2);
+    if t.len() >= 7 {
+        out.labels = serde_json::from_str(&at(3)).unwrap_or_default();
+        out.links = serde_json::from_str(&at(4)).unwrap_or_default();
+        let labels: Vec<String> = serde_json::from_str(&at(5)).unwrap_or_default();
+        for (o, l) in out.options.iter_mut().zip(labels) {
+            o.label = l;
+        }
+        if let Ok(Some(o)) = serde_json::from_str::<Option<String>>(&at(6)) {
+            out.outcome = Some(o);
+        }
+    }
+    Ok(out)
 }
 
 /// `detail_json` of a desk event: the text, plus the requirement id that a refusal names.
@@ -613,12 +653,8 @@ fn list(home: &Path, rest: &[String]) -> Res<i32> {
             .filter(|i| fixed.as_deref().is_none_or(|x| i.scope == x))
             .filter(|i| all || i.state.is_open())
             .collect();
-        let items: Vec<DeskItem> = items
-            .into_iter()
-            .map(|i| with_text(home, i))
-            .collect::<Res<_>>()?;
         if has(rest, "--json") {
-            let v: Vec<Value> = items.iter().map(item_json).collect();
+            let v: Vec<Value> = items.iter().map(|i| item_json(i)).collect();
             println!("{}", json!({ "items": v }));
         } else {
             for i in &items {
