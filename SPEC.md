@@ -362,7 +362,7 @@ An advisor MAY answer for the owner in one slice. A slice is one project × one 
 |---|---|---|---|
 | DSK-15 | CODE | 5 | A slice MUST stay in `shadow` until 20 desk items show at least 95 % agreement with the owner. |
 | DSK-16 | CODE | 5 | Code MUST return a slice to `shadow` on more than 5 % overrides in its last 20 desk items, or on 2 consecutive overrides. |
-| DSK-17 | CODE | 5 | A rule that sends more desk items to the owner MUST apply at once. A rule that sends fewer MUST wait for an owner approval. |
+| DSK-17 | CODE | 5 | A rule that sends more desk items to the owner MUST apply at once. A rule that sends fewer MUST wait for an owner approval. An approval is bound to one slice (one `project` and one class): it MUST NOT apply to another slice, and code MUST use it once. |
 | DSK-18 | CODE | 5 | Code MUST NOT use a confidence that a model reports as a condition for promotion or for execution. |
 | DSK-19 | CODE | 5 | The `undo` of an advisor action MUST come from its registered action template. The advisor MUST NOT write an `undo`. |
 
@@ -409,7 +409,7 @@ The plan names the first control "the chat door". This document names it the cha
 
 | ID | Tag | Ph | Requirement |
 |---|---|---|---|
-| DSK-34 | MODEL | 5 | A model drafts `title`, `description`, `options`, `labels`, `notes`, `links` and `est_minutes`. Code MUST fill each other field and MUST refuse a create that supplies one. |
+| DSK-34 | MODEL | 5 | A desk item has three kinds of field. (1) Code computes `key`, `dedupe_key`, `door`, `priority`, `state`, `created_at`, `updated_at`, `latest_safe_answer_at`, `assignee`, `reporter`, `lead_secs`, `has_money` and `expires_at`: a create that supplies one MUST be refused. (2) The caller names `scope`, `project`, `decision_kind`, `subject`, `epoch`, `origin_order_id`, `external_key`, `external_due_at`, `trigger` and `waiter`: code MUST check each against the lease and the registry, and MUST NOT take the caller's word for what it proves. (3) A model drafts `title`, `description`, `options`, `labels`, `notes`, `links` and `est_minutes`. |
 | DSK-35 | CODE | 5 | The owner view MUST sort by `latest_safe_answer_at`, reserve one slot for the oldest open desk item, and pack `hands` desk items into one time box. |
 | DSK-36 | CODE | 5 | Delivery to the owner MUST batch two times each day and respect quiet hours. The times are roster data. |
 | DSK-37 | CODE | 5 | Code MUST generate the decisions UI view and one `desk.md` from the same query. |
