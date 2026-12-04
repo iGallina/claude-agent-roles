@@ -3,11 +3,12 @@
 use crate::clock;
 use crate::error::{DRIFT, Fail, MANY, NONE, OK, ROSTER, Res, USAGE, fail};
 use crate::guard;
+use crate::holders;
 use crate::key::{self, Key};
+use crate::leases;
 use crate::mon_cli;
 use crate::runner::{self, Agent, Runner};
-use crate::state::{Entry, Kind, Roster, State};
-use crate::store::Store;
+use crate::state::{Kind, Roster};
 use serde_json::json;
 use std::path::PathBuf;
 
@@ -177,6 +178,7 @@ fn run(args: &[String]) -> Res<i32> {
         return crate::build::main(rest);
     }
     let home = guard::check()?;
+    clock::trust_env(crate::db::is_sandbox(&home));
     if cmd == "init"
         && let Some(code) =
             crate::build::init_preset(&home, rest, |r| mon_cli::run(&home, "init", r))?
@@ -225,6 +227,17 @@ fn run(args: &[String]) -> Res<i32> {
     }
     // The whole command line is checked before the roster or the store is read.
     let a = parse_cmd(cmd, rest)?;
+    // GEN-6, interim until the owner settles what identifies the operator (council Q1): the
+    // operator verbs of this module refuse a caller that carries `ROLEKIT_SESSION`.
+    if matches!(cmd.as_str(), "set" | "retire" | "sweep")
+        && std::env::var("ROLEKIT_SESSION").is_ok_and(|s| !s.is_empty())
+    {
+        return crate::error::refuse_why(
+            "GEN-6",
+            format!("`{cmd}` is an operator verb and the caller is a session"),
+            "run it without ROLEKIT_SESSION",
+        );
+    }
     let roster = Roster::load(&home)?;
     let runner = runner::from_env(&home)?;
     let ctx = Ctx {
@@ -237,7 +250,7 @@ fn run(args: &[String]) -> Res<i32> {
         "retire" => retire(&ctx, &roster, a),
         "list" => list(&ctx, &roster, a),
         "whoami" => whoami(&ctx),
-        "sweep" => sweep(&ctx),
+        "sweep" => sweep(&ctx, &roster),
         _ => unreachable!("parse_cmd refuses unknown commands"),
     }
     .map(|()| OK)
@@ -355,21 +368,26 @@ fn checked_key(roster: &Roster, s: &str) -> Res<(Key, Kind)> {
     Ok((key, role.kind))
 }
 
-/// Ephemeral entries whose session is archived or gone move to history. `strict` turns a runner
-/// error into a failure; otherwise the entry stays and the next run retries.
-fn sweep_ephemeral(runner: &dyn Runner, st: &mut State, strict: bool) -> Res<usize> {
-    let keys: Vec<String> = st
-        .entries
-        .iter()
-        .filter(|(_, e)| e.kind == Kind::Ephemeral)
-        .map(|(k, _)| k.clone())
-        .collect();
+/// Ephemeral leases whose session is archived or gone become `vacant`. `strict` turns a runner
+/// error into a failure; otherwise the lease stays and the next run retries.
+fn sweep_ephemeral(
+    runner: &dyn Runner,
+    conn: &rusqlite::Connection,
+    roster: &Roster,
+    strict: bool,
+) -> Res<usize> {
     let at = clock::now()?;
     let mut n = 0;
-    for k in keys {
-        match runner.inspect(&st.entries[&k].id) {
+    for h in holders::active(conn)? {
+        let role = crate::key::parse(&h.key)
+            .map(|k| k.role)
+            .unwrap_or_default();
+        if kind_of(roster, &role) != Kind::Ephemeral {
+            continue;
+        }
+        match runner.inspect(&h.id) {
             Ok(Agent::Archived | Agent::NotFound) => {
-                st.retire(&k, &at);
+                leases::vacate(conn, &h.key, &at)?;
                 n += 1;
             }
             Ok(Agent::Live) => {}
@@ -380,13 +398,14 @@ fn sweep_ephemeral(runner: &dyn Runner, st: &mut State, strict: bool) -> Res<usi
     Ok(n)
 }
 
-fn locked_state(ctx: &Ctx) -> Res<(Store, State)> {
-    let store = Store::locked(&ctx.home)?;
-    let mut st = store.load()?;
-    if sweep_ephemeral(ctx.runner, &mut st, false)? > 0 {
-        store.save(&st)?;
-    }
-    Ok((store, st))
+fn kind_of(roster: &Roster, role: &str) -> Kind {
+    roster.roles.get(role).map_or(Kind::Perennial, |r| r.kind)
+}
+
+fn open_swept(ctx: &Ctx, roster: &Roster) -> Res<rusqlite::Connection> {
+    let conn = holders::open(&ctx.home)?;
+    sweep_ephemeral(ctx.runner, &conn, roster, false)?;
+    Ok(conn)
 }
 
 /// What the match on (holders, entry) decided: an id to print, or a drift from the match.
@@ -395,9 +414,8 @@ enum Decision {
     Drift(Fail),
 }
 
-fn decide(runner: &dyn Runner, key: &Key, st: &State) -> Res<Decision> {
+fn decide(runner: &dyn Runner, key: &Key, entry: Option<&holders::Holder>) -> Res<Decision> {
     let holders = runner.list(&key.labels())?;
-    let entry = st.entries.get(&key.to_string());
     let drift = |m: String| {
         Ok(Decision::Drift(Fail {
             code: DRIFT,
@@ -440,22 +458,21 @@ fn decide(runner: &dyn Runner, key: &Key, st: &State) -> Res<Decision> {
 }
 
 fn resolve(ctx: &Ctx, roster: &Roster, a: Args) -> Res<()> {
+    // STO-5 and R1: a session never reads a session id. Only the operator resolves.
+    if std::env::var("ROLEKIT_SESSION").is_ok_and(|s| !s.is_empty()) {
+        return crate::error::refuse_why(
+            "STO-5",
+            "a session does not read a session id",
+            "rolekit send --to-role <ROLE_KEY>",
+        );
+    }
     let (key, _) = checked_key(roster, &a.pos[0])?;
-    // A read: no exclusive lock unless a sweep is due.
-    let st = Store::shared(&ctx.home)?.load()?;
-    let (_store, st) = if st.entries.values().any(|e| e.kind == Kind::Ephemeral) {
-        let (store, st) = locked_state(ctx)?;
-        (Some(store), st)
-    } else {
-        (None, st)
-    };
-    let locked = _store.is_some();
-    let d = match decide(ctx.runner, &key, &st)? {
-        // A drift may be a set or retire in flight: decide once more under the lock, which waits
-        // for that writer. When the first pass already held the lock, it saw a settled state.
-        Decision::Drift(first) if !locked => {
-            let (_store, st) = locked_state(ctx)?;
-            match decide(ctx.runner, &key, &st) {
+    let conn = open_swept(ctx, roster)?;
+    let skey = key.to_string();
+    let d = match decide(ctx.runner, &key, holders::active_of(&conn, &skey)?.as_ref())? {
+        // A drift may be a set or retire in flight: decide once more on a fresh read.
+        Decision::Drift(first) => {
+            match decide(ctx.runner, &key, holders::active_of(&conn, &skey)?.as_ref()) {
                 Ok(d) => d,
                 Err(e) if e.code == DRIFT => Decision::Drift(first),
                 Err(e) => return Err(e),
@@ -477,44 +494,50 @@ fn set(ctx: &Ctx, roster: &Roster, a: Args) -> Res<()> {
     let (Some(name), Some(desc)) = (a.name.clone(), a.desc.clone()) else {
         unreachable!("parse_cmd checked")
     };
-    let (key, kind) = checked_key(roster, raw)?;
+    let (key, _kind) = checked_key(roster, raw)?;
     let skey = key.to_string();
-    crate::wiring::refuse_live_lease(&ctx.home, ctx.runner, &skey, id)?;
-    let (store, mut st) = locked_state(ctx)?;
+    let conn = open_swept(ctx, roster)?;
 
-    if let Some(other) = st.key_of(id)
-        && other != skey
+    if let Some(other) = holders::active_of_session(&conn, id)?
+        && other.key != skey
     {
         return fail(
             MANY,
             format!(
-                "session {id} already holds {other}. rolekit retire {other} first (one session, one key)"
+                "session {id} already holds {}. rolekit retire {} first (one session, one key)",
+                other.key, other.key
             ),
         );
     }
-    let holders = ctx.runner.list(&key.labels())?;
-    if !holders.is_empty() {
+    // A session that already carries the label (spawned for this key) may take the lease.
+    let live: Vec<String> = ctx
+        .runner
+        .list(&key.labels())?
+        .into_iter()
+        .filter(|x| x != id)
+        .collect();
+    if !live.is_empty() {
         return fail(
             MANY,
             format!(
-                "{skey} has a live holder: {}. rolekit retire {skey} first",
-                holders.join(", ")
+                "LSE-1: {skey} has a live holder: {}. rolekit retire {skey} first",
+                live.join(", ")
             ),
         );
     }
-    if let Some(e) = st.entries.get(&skey) {
+    if let Some(e) = holders::active_of(&conn, &skey)? {
         match ctx.runner.inspect(&e.id)? {
             Agent::Live => {
                 return fail(
                     MANY,
                     format!(
-                        "{skey} has a live holder in the state: {}. rolekit retire {skey} first",
+                        "LSE-1: {skey} has a live lease holder: {}. rolekit retire {skey} first",
                         e.id
                     ),
                 );
             }
             Agent::Archived | Agent::NotFound => {
-                st.retire(&skey, &clock::now()?);
+                leases::vacate(&conn, &skey, &clock::now()?)?;
             }
         }
     }
@@ -528,37 +551,47 @@ fn set(ctx: &Ctx, roster: &Roster, a: Args) -> Res<()> {
         }
     }
 
-    let before = store.load()?;
-    st.entries.insert(
-        skey.clone(),
-        Entry {
-            id: id.clone(),
-            name,
-            desc,
-            set_at: clock::now()?,
-            kind,
+    let at = clock::now()?;
+    // The lease first (one `active` lease for each key decides a race), the label second.
+    let lease = leases::bind(
+        &conn,
+        &leases::Bind {
+            role_key: &skey,
+            session_id: id,
+            spawned_by_role: None,
+            reply_to_role: None,
+            scope: crate::wiring::SET_SCOPE,
         },
-    );
-    store.save(&st)?; // entry first, label second
+        &at,
+    )?;
+    holders::insert(
+        &conn,
+        &skey,
+        lease.generation,
+        &name,
+        &desc,
+        &at,
+        crate::wiring::SET_SCOPE,
+    )?;
     if let Err(e) = ctx.runner.labels(id, &key.labels()) {
-        // Roll back to the state on disk before this command. A failed rollback is reported, too.
-        let rb = store.save(&before);
+        // Roll the lease back: the key is free again. A failed rollback is reported, too.
+        let rb = leases::vacate(&conn, &skey, &clock::now()?)
+            .and_then(|_| holders::remove(&conn, &skey, lease.generation));
         let extra = rb
             .err()
             .map(|r| format!("; rollback also failed: {r}"))
             .unwrap_or_default();
         return fail(e.code, format!("{}{extra}", e.msg));
     }
-    crate::wiring::bind_on_set(&ctx.home, &skey, id)
+    Ok(())
 }
 
 fn retire(ctx: &Ctx, roster: &Roster, a: Args) -> Res<()> {
     let arg = a.pos[0].clone();
-    let store = Store::locked(&ctx.home)?;
-    let mut st = store.load()?;
+    let conn = holders::open(&ctx.home)?;
     let skey = if key::is_agent_id(&arg) {
-        match st.key_of(&arg) {
-            Some(k) => k.to_string(),
+        match holders::active_of_session(&conn, &arg)? {
+            Some(h) => h.key,
             None => return fail(NONE, format!("no entry holds session {arg}")),
         }
     } else {
@@ -572,9 +605,9 @@ fn retire(ctx: &Ctx, roster: &Roster, a: Args) -> Res<()> {
     };
     let key = key::parse(&skey).expect("stored keys parse");
 
-    // Every live session that carries the key's label, plus the entry's session if it is still live.
+    // Every live session that carries the key's label, plus the lease holder if it is still live.
     let mut targets = ctx.runner.list(&key.labels())?;
-    let entry_id = st.entries.get(&skey).map(|e| e.id.clone());
+    let entry_id = holders::active_of(&conn, &skey)?.map(|h| h.id);
     if let Some(id) = &entry_id
         && !targets.contains(id)
         && ctx.runner.inspect(id)? == Agent::Live
@@ -584,14 +617,12 @@ fn retire(ctx: &Ctx, roster: &Roster, a: Args) -> Res<()> {
     if targets.is_empty() && entry_id.is_none() {
         return fail(NONE, format!("no holder for {skey}"));
     }
-    let retired = [format!("role={}-retired", key.role)];
+    let retired = [format!("role={skey}-retired")];
     for id in &targets {
         ctx.runner.labels(id, &retired)?; // label first
     }
-    if st.retire(&skey, &clock::now()?) {
-        store.save(&st)?; // entry second
-    }
-    crate::wiring::retire_lease(&ctx.home, &skey)
+    leases::retire(&conn, &skey, &clock::now()?)?; // lease second
+    Ok(())
 }
 
 fn status_of(runner: &dyn Runner, id: &str, down: &mut bool) -> &'static str {
@@ -610,46 +641,55 @@ fn status_of(runner: &dyn Runner, id: &str, down: &mut bool) -> &'static str {
 }
 
 fn list(ctx: &Ctx, roster: &Roster, a: Args) -> Res<()> {
-    let (_store, st) = locked_state(ctx)?;
+    let conn = open_swept(ctx, roster)?;
     let mut down = false;
-    let rows: Vec<_> = st
-        .entries
-        .iter()
-        .map(|(k, e)| {
-            let role = k.split(['+', '/']).next().unwrap_or(k);
-            (
-                k,
-                e,
-                status_of(ctx.runner, &e.id, &mut down),
-                roster.roles.contains_key(role),
-            )
+    let rows: Vec<_> = holders::active(&conn)?
+        .into_iter()
+        .map(|h| {
+            let role = h.key.split('+').next().unwrap_or(&h.key).to_string();
+            let status = status_of(ctx.runner, &h.id, &mut down);
+            let known = roster.roles.contains_key(&role);
+            let kind = kind_of(roster, &role);
+            (h, status, known, kind)
         })
         .collect();
+    let history = if a.all {
+        holders::history(&conn)?
+    } else {
+        vec![]
+    };
     if a.json {
         let entries: Vec<_> = rows
             .iter()
-            .map(|(k, e, s, in_roster)| {
-                json!({"key": k, "id": e.id, "name": e.name, "desc": e.desc, "kind": e.kind,
-                       "set_at": e.set_at, "status": s, "in_roster": in_roster})
+            .map(|(h, s, in_roster, kind)| {
+                json!({"key": h.key, "id": h.id, "name": h.name, "desc": h.desc, "kind": kind,
+                       "set_at": h.set_at, "status": s, "in_roster": in_roster})
             })
             .collect();
         let mut out = json!({ "entries": entries });
         if a.all {
-            out["history"] = serde_json::to_value(&st.history).expect("history serializes");
+            let hist: Vec<_> = history
+                .iter()
+                .map(|h| {
+                    json!({"key": h.key, "id": h.id, "name": h.name, "desc": h.desc,
+                           "set_at": h.set_at, "retired_at": h.changed_at})
+                })
+                .collect();
+            out["history"] = json!(hist);
         }
         println!("{}", serde_json::to_string_pretty(&out).expect("json"));
         return Ok(());
     }
-    for (k, e, s, in_roster) in &rows {
+    for (h, s, in_roster, _) in &rows {
         let flag = if *in_roster { "" } else { " not-in-roster" };
-        println!("{k:<36} {s}{flag:<15} {}  {}", e.id, e.name);
+        println!("{:<36} {s}{flag:<15} {}  {}", h.key, h.id, h.name);
     }
     if a.all {
         println!("history:");
-        for h in &st.history {
+        for h in &history {
             println!(
                 "  {:<36} {}  {}  retired {}",
-                h.key, h.entry.id, h.entry.name, h.retired_at
+                h.key, h.id, h.name, h.changed_at
             );
         }
     }
@@ -661,29 +701,23 @@ fn whoami(ctx: &Ctx) -> Res<()> {
     if id.is_empty() {
         return fail(NONE, "ROLEKIT_SESSION is not set");
     }
-    let st = Store::shared(&ctx.home)?.load()?;
-    match st.entries.iter().find(|(_, e)| e.id == id) {
-        Some((k, e)) => {
-            println!("key: {k}\nname: {}\ndesc: {}", e.name, e.desc);
+    let conn = holders::open(&ctx.home)?;
+    match holders::active_of_session(&conn, &id)? {
+        Some(h) if !h.name.is_empty() => {
+            println!("key: {}\nname: {}\ndesc: {}", h.key, h.name, h.desc);
             Ok(())
         }
-        None => match crate::wiring::lease_key_of(&ctx.home, &id)? {
-            Some(k) => {
-                println!("{k}");
-                Ok(())
-            }
-            None => fail(NONE, format!("no entry holds session {id}")),
-        },
+        Some(h) => {
+            println!("{}", h.key);
+            Ok(())
+        }
+        None => fail(NONE, format!("no entry holds session {id}")),
     }
 }
 
-fn sweep(ctx: &Ctx) -> Res<()> {
-    let store = Store::locked(&ctx.home)?;
-    let mut st = store.load()?;
-    let n = sweep_ephemeral(ctx.runner, &mut st, true)?;
-    if n > 0 {
-        store.save(&st)?;
-    }
+fn sweep(ctx: &Ctx, roster: &Roster) -> Res<()> {
+    let conn = holders::open(&ctx.home)?;
+    let n = sweep_ephemeral(ctx.runner, &conn, roster, true)?;
     println!("swept {n}");
     Ok(())
 }

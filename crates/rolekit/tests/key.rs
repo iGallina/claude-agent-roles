@@ -133,8 +133,5 @@ fn first_plus_splits_role_from_area() {
     assert_eq!(k.role, "account-manager");
     assert_eq!(k.area.as_deref(), Some("client-b+team-x"));
     assert_eq!(k.to_string(), "account-manager+client-b+team-x");
-    assert_eq!(
-        k.labels(),
-        vec!["role=account-manager", "area=client-b+team-x"]
-    );
+    assert_eq!(k.labels(), vec!["role=account-manager+client-b+team-x"]);
 }

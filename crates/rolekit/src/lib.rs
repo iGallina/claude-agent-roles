@@ -12,6 +12,7 @@ pub mod door_cli;
 pub mod drill;
 pub mod error;
 pub mod guard;
+pub mod holders;
 pub mod key;
 pub mod leases;
 pub mod ledger;

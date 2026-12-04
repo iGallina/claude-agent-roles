@@ -61,14 +61,21 @@ pub fn parse(s: &str) -> Result<Key, String> {
     })
 }
 
+/// F-07: the one grammar check. Other modules call this, never a copy of the rules.
+pub fn is_role_key(s: &str) -> bool {
+    parse(s).is_ok()
+}
+
+/// The role type of a role key: the text before the first `+`.
+pub fn role_type(s: &str) -> &str {
+    s.split('+').next().unwrap_or(s)
+}
+
 impl Key {
     /// The runner labels that identify a holder of this key.
     pub fn labels(&self) -> Vec<String> {
-        let mut v = vec![format!("role={}", self.role)];
-        if let Some(a) = &self.area {
-            v.push(format!("area={a}"));
-        }
-        v
+        // SPN-7: the label `role` holds the whole role key, as at `spawn`, `delegate` and `rotate`.
+        vec![format!("role={self}")]
     }
 }
 
@@ -90,4 +97,47 @@ pub fn is_agent_id(s: &str) -> bool {
             .iter()
             .zip(&parts)
             .all(|(n, p)| p.len() == *n && p.chars().all(|c| matches!(c, '0'..='9' | 'a'..='f')))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn label_rules() {
+        for ok in ["pm", "pm+x", "a1", "a-b", "pm+client-a+team-x"] {
+            assert!(is_role_key(ok), "{ok}");
+        }
+        for bad in [
+            "", "-a", "a-", "a--b", "A", "a b", "a:b", "a/b", "a_b", "pm+", "+x", "pm++x",
+        ] {
+            assert!(!is_role_key(bad), "{bad:?}");
+        }
+        assert!(is_role_key(&"a".repeat(32)));
+        assert!(!is_role_key(&"a".repeat(33)));
+    }
+
+    #[test]
+    fn length_limit() {
+        let seg = "a".repeat(31);
+        let ok = [seg.as_str(); 4].join("+"); // 4 * 31 + 3 = 127 bytes
+        assert!(is_role_key(&ok), "{}", ok.len());
+        let long = format!("{ok}+bb"); // 130 bytes
+        assert!(long.len() > 128);
+        let err = parse(&long).unwrap_err();
+        assert!(err.contains("KEY-2"), "{err}");
+    }
+
+    #[test]
+    fn refuses_session_id_shapes() {
+        let id = ["00000001", "0000", "0000", "0000", "000000000001"].join("-");
+        let err = parse(&id).unwrap_err();
+        assert!(err.contains("KEY-3"), "{err}");
+    }
+
+    #[test]
+    fn role_type_is_the_text_before_the_first_plus() {
+        assert_eq!(role_type("pm+client-a+x"), "pm");
+        assert_eq!(role_type("pm"), "pm");
+    }
 }

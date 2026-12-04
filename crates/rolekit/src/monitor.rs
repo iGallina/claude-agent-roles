@@ -308,10 +308,12 @@ pub fn beat(
     at: i64,
     quiet: Option<Quiet>,
 ) -> Res<Vec<String>> {
-    let Some(m) = get(conn, name)? else {
+    // MON-5: read the row under the write lock, so two beats at one time see one state.
+    let tx = immediate(conn)?;
+    let Some(m) = get(&tx, name)? else {
+        drop(tx);
         return unknown(conn, name, at);
     };
-    let tx = immediate(conn)?;
     let (now, mut out) = (rfc3339(at), Vec::new());
     match b {
         Beat::Ok {
@@ -389,7 +391,7 @@ pub fn beat(
             }
         }
         Beat::NeedsHands { runbook } => {
-            event(
+            let own = event(
                 &tx,
                 &m.scope,
                 "needs_hands",
@@ -403,11 +405,11 @@ pub fn beat(
             )
             .map_err(sql)?;
             if m.episode_id.is_none() {
-                // The owner already knows: this episode opens with no alarm line.
-                let id = next_id(&tx)?;
+                // The owner already knows: this episode opens with no alarm line. It is named by
+                // the id of the event that opened it.
                 tx.execute(
                     "UPDATE monitors SET episode_id = ?2, repeat_count = 0 WHERE name = ?1",
-                    params![name, id],
+                    params![name, own],
                 )
                 .map_err(sql)?;
             }
@@ -448,7 +450,7 @@ pub fn tick(conn: &mut Connection, at: i64, quiet: Option<Quiet>) -> Res<Vec<Str
             "ok" => {
                 let base = crate::clock::parse_rfc3339(m.last_ok_at.as_deref().unwrap_or_default())
                     .unwrap_or(at);
-                if at > base + m.interval_secs * m.late_after {
+                if at > base.saturating_add(m.interval_secs.saturating_mul(m.late_after)) {
                     tx.execute(
                         "UPDATE monitors SET state = 'late', updated_at = ?2 WHERE name = ?1",
                         params![m.name, rfc3339(at)],
@@ -459,7 +461,10 @@ pub fn tick(conn: &mut Connection, at: i64, quiet: Option<Quiet>) -> Res<Vec<Str
             }
             "late" | "failing" => {
                 if pending(&tx, &m)? {
-                    if !held(quiet, at) {
+                    if held(quiet, at) {
+                        // MON-4: a held alarm still counts each tick as a repeat.
+                        repeat(&tx, &m, at)?;
+                    } else {
                         event(
                             &tx,
                             &m.scope,

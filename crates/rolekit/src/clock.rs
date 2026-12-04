@@ -1,13 +1,40 @@
 //! UTC timestamps without a date crate. `ROLEKIT_NOW` (RFC 3339) overrides the clock.
 use crate::error::{ERR, Res, fail};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub const NOW_VAR: &str = "ROLEKIT_NOW";
 
-/// Seconds since the epoch: `ROLEKIT_NOW` when set, else the system clock.
+static SANDBOX: AtomicBool = AtomicBool::new(false);
+static OVERRIDE: Mutex<Option<i64>> = Mutex::new(None);
+
+/// GEN-5, GEN-2: `ROLEKIT_NOW` and the fault variables count only on a home that
+/// `init --sandbox` made. The CLI calls this once, after the guard.
+pub fn trust_env(sandbox: bool) {
+    SANDBOX.store(sandbox, Ordering::SeqCst);
+}
+
+/// An environment variable of the test harness: its value on a sandbox home, else `None`.
+pub fn sandbox_env(var: &str) -> Option<std::ffi::OsString> {
+    SANDBOX
+        .load(Ordering::SeqCst)
+        .then(|| std::env::var_os(var))
+        .flatten()
+}
+
+/// `tick --now <time>`: replaces the clock for the rest of this call.
+pub fn set_now(secs: i64) {
+    *OVERRIDE.lock().unwrap() = Some(secs);
+}
+
+/// Seconds since the epoch: `tick --now`, else `ROLEKIT_NOW` (sandbox home only), else the system clock.
 pub fn now_secs() -> Res<i64> {
-    match std::env::var(NOW_VAR) {
-        Ok(v) if !v.is_empty() => match parse_rfc3339(&v) {
+    if let Some(t) = *OVERRIDE.lock().unwrap() {
+        return Ok(t);
+    }
+    match sandbox_env(NOW_VAR).map(|v| v.to_string_lossy().into_owned()) {
+        Some(v) if !v.is_empty() => match parse_rfc3339(&v) {
             Some(s) => Ok(s),
             None => fail(ERR, format!("{NOW_VAR} is not an RFC 3339 time: {v:?}")),
         },

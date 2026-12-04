@@ -97,7 +97,7 @@ pub fn write_atomic(dir: &Path, name: &str, body: &[u8]) -> Res<()> {
         .map_err(io)?;
     f.write_all(body).and_then(|_| f.sync_all()).map_err(io)?;
     // Test-only fault: a crash after the temp file exists, before the rename.
-    if std::env::var_os("ROLEKIT_FAULT_AFTER_TEMP").is_some() {
+    if crate::clock::sandbox_env("ROLEKIT_FAULT_AFTER_TEMP").is_some() {
         eprintln!("rolekit: injected fault after temp file");
         std::process::exit(70);
     }
