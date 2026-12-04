@@ -30,6 +30,7 @@ pub struct Holder {
     pub generation: i64,
     pub id: String,
     pub state: String,
+    pub scope: String,
     pub name: String,
     pub desc: String,
     pub set_at: String,
@@ -64,7 +65,7 @@ pub fn remove(conn: &Connection, key: &str, generation: i64) -> Res<()> {
 
 fn query(conn: &Connection, filter: &str, arg: Option<&str>) -> Res<Vec<Holder>> {
     let sql = format!(
-        "SELECT l.role_key, l.generation, COALESCE(l.holder_session_id, ''), l.state,
+        "SELECT l.role_key, l.generation, COALESCE(l.holder_session_id, ''), l.state, l.scope,
                 COALESCE(h.name, ''), COALESCE(h.desc, ''), COALESCE(h.set_at, l.updated_at), l.updated_at
          FROM leases l LEFT JOIN holders h ON h.role_key = l.role_key AND h.generation = l.generation
          WHERE {filter} ORDER BY l.updated_at, l.id"
@@ -76,10 +77,11 @@ fn query(conn: &Connection, filter: &str, arg: Option<&str>) -> Res<Vec<Holder>>
             generation: r.get(1)?,
             id: r.get(2)?,
             state: r.get(3)?,
-            name: r.get(4)?,
-            desc: r.get(5)?,
-            set_at: r.get(6)?,
-            changed_at: r.get(7)?,
+            scope: r.get(4)?,
+            name: r.get(5)?,
+            desc: r.get(6)?,
+            set_at: r.get(7)?,
+            changed_at: r.get(8)?,
         })
     };
     let rows = match arg {

@@ -1,7 +1,7 @@
 //! Command dispatch: resolve, set, retire, list, whoami, sweep. The guard runs first, except for
 //! `--help` and `--version`.
 use crate::clock;
-use crate::error::{DRIFT, Fail, MANY, NONE, OK, ROSTER, Res, USAGE, fail};
+use crate::error::{DRIFT, Fail, OK, ROSTER, Res, USAGE, fail};
 use crate::guard;
 use crate::holders;
 use crate::key::{self, Key};
@@ -14,8 +14,8 @@ use std::path::PathBuf;
 
 const USAGE_TEXT: &str = "usage: rolekit <command>
   resolve <key>                        print the id of the live holder
-  set <key> <id> --name N --desc D     record a holder (refuses a live holder)
-  retire <key|id>                      free the key (label first, then state)
+  set <key> <id> --name N --desc D [--scope S]  record a holder (refuses a live holder)
+  retire <key>                         free the key (label first, then state)
   list [--all] [--json]                entries with live status
   whoami                               the caller's key (from ROLEKIT_SESSION)
   sweep                                drop archived or gone ephemeral entries
@@ -232,10 +232,13 @@ fn run(args: &[String]) -> Res<i32> {
     if matches!(cmd.as_str(), "set" | "retire" | "sweep")
         && std::env::var("ROLEKIT_SESSION").is_ok_and(|s| !s.is_empty())
     {
-        return crate::error::refuse_why(
+        return refuse_cmd(
+            &home,
+            cmd,
             "GEN-6",
             format!("`{cmd}` is an operator verb and the caller is a session"),
-            "run it without ROLEKIT_SESSION",
+            "rolekit report --status <STATE> --payload <PATH>",
+            None,
         );
     }
     let roster = Roster::load(&home)?;
@@ -261,11 +264,39 @@ struct Ctx<'a> {
     runner: &'a dyn Runner,
 }
 
-/// Flags and positionals per command. Exit 64 for anything else.
+/// Best-effort STO-3 refusal event on an initialized store (never creates `rolekit.db`, and
+/// never writes session ids into `detail_json`, STO-5).
+fn record_refused(home: &std::path::Path, cmd: &str, req: &str, scope: Option<&str>) {
+    let Ok(conn) = crate::db::open(home) else {
+        return;
+    };
+    let scope = scope
+        .filter(|s| !s.is_empty())
+        .unwrap_or(crate::wiring::SET_SCOPE);
+    let at = clock::now().unwrap_or_default();
+    let _ = conn.execute(
+        "INSERT INTO events (scope, kind, subject, detail_json, created_at) VALUES (?1, 'refused', ?2, ?3, ?4)",
+        rusqlite::params![scope, cmd, json!({ "req": req }).to_string(), at],
+    );
+}
+
+fn refuse_cmd<T>(
+    home: &std::path::Path,
+    cmd: &str,
+    req: &str,
+    why: impl std::fmt::Display,
+    valid: &str,
+    scope: Option<&str>,
+) -> Res<T> {
+    record_refused(home, cmd, req, scope);
+    crate::error::refuse_why(req, why, valid)
+}
+
+/// Flags and positionals per command. Exit 1 for usage errors.
 fn parse_cmd(cmd: &str, rest: &[String]) -> Res<Args> {
     let (value_flags, bool_flags, npos): (&[&str], &[&str], usize) = match cmd {
         "resolve" | "retire" => (&[], &[], 1),
-        "set" => (&["--name", "--desc"], &[], 2),
+        "set" => (&["--name", "--desc", "--scope"], &[], 2),
         "list" => (&[], &["--all", "--json"], 0),
         "whoami" | "sweep" => (&[], &[], 0),
         other => return fail(USAGE, format!("unknown command {other:?}\n{}", usage())),
@@ -276,8 +307,8 @@ fn parse_cmd(cmd: &str, rest: &[String]) -> Res<Args> {
             USAGE,
             format!(
                 "rolekit {cmd}: expected {npos} argument(s), got {}\n{}",
-                usage(),
-                a.pos.len()
+                a.pos.len(),
+                usage()
             ),
         );
     }
@@ -302,6 +333,7 @@ struct Args {
     pos: Vec<String>,
     name: Option<String>,
     desc: Option<String>,
+    scope: Option<String>,
     all: bool,
     json: bool,
 }
@@ -311,20 +343,22 @@ fn parse_args(rest: &[String], value_flags: &[&str], bool_flags: &[&str]) -> Res
         pos: vec![],
         name: None,
         desc: None,
+        scope: None,
         all: false,
         json: false,
     };
     let mut it = rest.iter();
     while let Some(x) = it.next() {
         match x.as_str() {
-            f @ ("--name" | "--desc") if value_flags.contains(&f) => {
+            f @ ("--name" | "--desc" | "--scope") if value_flags.contains(&f) => {
                 let Some(v) = it.next() else {
                     return fail(USAGE, format!("{f} needs a value"));
                 };
-                if f == "--name" {
-                    a.name = Some(v.clone())
-                } else {
-                    a.desc = Some(v.clone())
+                match f {
+                    "--name" => a.name = Some(v.clone()),
+                    "--desc" => a.desc = Some(v.clone()),
+                    "--scope" => a.scope = Some(v.clone()),
+                    _ => unreachable!(),
                 }
             }
             "--all" if bool_flags.contains(&"--all") => a.all = true,
@@ -338,31 +372,60 @@ fn parse_args(rest: &[String], value_flags: &[&str], bool_flags: &[&str]) -> Res
 
 /// Parses the key and checks it against the roster: the role exists and the key shape fits its
 /// kind (ephemeral roles need `+<task name>`).
-fn checked_key(roster: &Roster, s: &str) -> Res<(Key, Kind)> {
-    let key = key::parse(s).or_else(|e| fail(ROSTER, e))?;
+fn checked_key(home: &std::path::Path, cmd: &str, roster: &Roster, s: &str) -> Res<(Key, Kind)> {
+    let key = match key::parse(s) {
+        Ok(k) => k,
+        Err(e) => {
+            let req = if e.contains("KEY-3") {
+                "KEY-3"
+            } else if e.contains("KEY-2") {
+                "KEY-2"
+            } else {
+                "KEY-1"
+            };
+            record_refused(home, cmd, req, None);
+            return fail(ROSTER, e);
+        }
+    };
     let Some(role) = roster.roles.get(&key.role) else {
-        return fail(
-            ROSTER,
-            format!("refused KEY-4: role {:?} is not in the roster", key.role),
+        return refuse_cmd(
+            home,
+            cmd,
+            "KEY-4",
+            format!("role {:?} is not in the roster", key.role),
+            "use a role declared in roster.json",
+            None,
         );
     };
     if role.area_required == Some(true) && key.area.is_none() {
-        return fail(
-            ROSTER,
-            format!("{} needs an area: use {}+<area>", key.role, key.role),
+        return refuse_cmd(
+            home,
+            cmd,
+            "KEY-4",
+            format!("{} needs an area", key.role),
+            &format!("{}+<area>", key.role),
+            None,
         );
     }
     if role.area_required == Some(false) && key.area.is_some() {
-        return fail(
-            ROSTER,
-            format!("{} takes no area: use {}", key.role, key.role),
+        return refuse_cmd(
+            home,
+            cmd,
+            "KEY-4",
+            format!("{} takes no area", key.role),
+            &key.role,
+            None,
         );
     }
     // An ephemeral role names its task as the area: `task-worker+fix-race`.
     if role.kind == Kind::Ephemeral && key.area.is_none() {
-        return fail(
-            ROSTER,
-            format!("{} is ephemeral: use {}+<task name>", key.role, key.role),
+        return refuse_cmd(
+            home,
+            cmd,
+            "KEY-4",
+            format!("{} is ephemeral and needs a task segment", key.role),
+            &format!("{}+<task-name>", key.role),
+            None,
         );
     }
     Ok((key, role.kind))
@@ -414,7 +477,12 @@ enum Decision {
     Drift(Fail),
 }
 
-fn decide(runner: &dyn Runner, key: &Key, entry: Option<&holders::Holder>) -> Res<Decision> {
+fn decide(
+    home: &std::path::Path,
+    runner: &dyn Runner,
+    key: &Key,
+    entry: Option<&holders::Holder>,
+) -> Res<Decision> {
     let holders = runner.list(&key.labels())?;
     let drift = |m: String| {
         Ok(Decision::Drift(Fail {
@@ -423,23 +491,38 @@ fn decide(runner: &dyn Runner, key: &Key, entry: Option<&holders::Holder>) -> Re
         }))
     };
     match (holders.as_slice(), entry) {
-        ([], None) => fail(NONE, format!("no live holder: {key}")),
+        ([], None) => refuse_cmd(
+            home,
+            "resolve",
+            "LSE-1",
+            format!("no live holder for {key}"),
+            &format!("rolekit set {key} <id> --name N --desc D"),
+            None,
+        ),
         ([], Some(e)) => match runner.inspect(&e.id)? {
             Agent::Live => drift(format!(
                 "drift: state says {} holds {key}, but no live session carries its label (a retire stopped half way?). repair: rolekit retire {key}",
                 e.id
             )),
-            Agent::Archived | Agent::NotFound => fail(
-                NONE,
+            Agent::Archived | Agent::NotFound => refuse_cmd(
+                home,
+                "resolve",
+                "LSE-1",
                 format!(
-                    "no live holder: {key} (holder {} is archived or gone)",
+                    "no live holder for {key} (holder {} is archived or gone)",
                     e.id
                 ),
+                &format!("rolekit set {key} <id> --name N --desc D"),
+                Some(&e.scope),
             ),
         },
-        ([_, _, ..], _) => fail(
-            MANY,
+        ([_, _, ..], _) => refuse_cmd(
+            home,
+            "resolve",
+            "LSE-1",
             format!("two live holders for {key}: {}", holders.join(", ")),
+            &format!("rolekit retire {key}"),
+            entry.map(|e| e.scope.as_str()),
         ),
         ([id], Some(e)) if e.id == *id => match runner.inspect(id)? {
             Agent::Live => Ok(Decision::Id(id.clone())),
@@ -460,19 +543,32 @@ fn decide(runner: &dyn Runner, key: &Key, entry: Option<&holders::Holder>) -> Re
 fn resolve(ctx: &Ctx, roster: &Roster, a: Args) -> Res<()> {
     // STO-5 and R1: a session never reads a session id. Only the operator resolves.
     if std::env::var("ROLEKIT_SESSION").is_ok_and(|s| !s.is_empty()) {
-        return crate::error::refuse_why(
+        return refuse_cmd(
+            &ctx.home,
+            "resolve",
             "STO-5",
             "a session does not read a session id",
-            "rolekit send --to-role <ROLE_KEY>",
+            "rolekit report --status <STATE> --payload <PATH>",
+            None,
         );
     }
-    let (key, _) = checked_key(roster, &a.pos[0])?;
+    let (key, _) = checked_key(&ctx.home, "resolve", roster, &a.pos[0])?;
     let conn = open_swept(ctx, roster)?;
     let skey = key.to_string();
-    let d = match decide(ctx.runner, &key, holders::active_of(&conn, &skey)?.as_ref())? {
+    let d = match decide(
+        &ctx.home,
+        ctx.runner,
+        &key,
+        holders::active_of(&conn, &skey)?.as_ref(),
+    )? {
         // A drift may be a set or retire in flight: decide once more on a fresh read.
         Decision::Drift(first) => {
-            match decide(ctx.runner, &key, holders::active_of(&conn, &skey)?.as_ref()) {
+            match decide(
+                &ctx.home,
+                ctx.runner,
+                &key,
+                holders::active_of(&conn, &skey)?.as_ref(),
+            ) {
                 Ok(d) => d,
                 Err(e) if e.code == DRIFT => Decision::Drift(first),
                 Err(e) => return Err(e),
@@ -494,19 +590,34 @@ fn set(ctx: &Ctx, roster: &Roster, a: Args) -> Res<()> {
     let (Some(name), Some(desc)) = (a.name.clone(), a.desc.clone()) else {
         unreachable!("parse_cmd checked")
     };
-    let (key, _kind) = checked_key(roster, raw)?;
+    let scope = a.scope.as_deref().unwrap_or(crate::wiring::SET_SCOPE);
+    if scope.is_empty() {
+        return refuse_cmd(
+            &ctx.home,
+            "set",
+            "STO-2",
+            "scope must not be empty",
+            "rolekit set <key> <id> --name N --desc D --scope <SCOPE>",
+            None,
+        );
+    }
+    let (key, _kind) = checked_key(&ctx.home, "set", roster, raw)?;
     let skey = key.to_string();
     let conn = open_swept(ctx, roster)?;
 
     if let Some(other) = holders::active_of_session(&conn, id)?
         && other.key != skey
     {
-        return fail(
-            MANY,
+        return refuse_cmd(
+            &ctx.home,
+            "set",
+            "LSE-1",
             format!(
-                "session {id} already holds {}. rolekit retire {} first (one session, one key)",
-                other.key, other.key
+                "session {id} already holds {} (one session, one key)",
+                other.key
             ),
+            &format!("rolekit retire {}", other.key),
+            Some(scope),
         );
     }
     // A session that already carries the label (spawned for this key) may take the lease.
@@ -517,23 +628,25 @@ fn set(ctx: &Ctx, roster: &Roster, a: Args) -> Res<()> {
         .filter(|x| x != id)
         .collect();
     if !live.is_empty() {
-        return fail(
-            MANY,
-            format!(
-                "LSE-1: {skey} has a live holder: {}. rolekit retire {skey} first",
-                live.join(", ")
-            ),
+        return refuse_cmd(
+            &ctx.home,
+            "set",
+            "LSE-1",
+            format!("{skey} has a live holder: {}", live.join(", ")),
+            &format!("rolekit retire {skey}"),
+            Some(scope),
         );
     }
     if let Some(e) = holders::active_of(&conn, &skey)? {
         match ctx.runner.inspect(&e.id)? {
             Agent::Live => {
-                return fail(
-                    MANY,
-                    format!(
-                        "LSE-1: {skey} has a live lease holder: {}. rolekit retire {skey} first",
-                        e.id
-                    ),
+                return refuse_cmd(
+                    &ctx.home,
+                    "set",
+                    "LSE-1",
+                    format!("{skey} has a live lease holder: {}", e.id),
+                    &format!("rolekit retire {skey}"),
+                    Some(scope),
                 );
             }
             Agent::Archived | Agent::NotFound => {
@@ -560,20 +673,14 @@ fn set(ctx: &Ctx, roster: &Roster, a: Args) -> Res<()> {
             session_id: id,
             spawned_by_role: None,
             reply_to_role: None,
-            scope: crate::wiring::SET_SCOPE,
+            scope,
         },
         &at,
     )?;
-    holders::insert(
-        &conn,
-        &skey,
-        lease.generation,
-        &name,
-        &desc,
-        &at,
-        crate::wiring::SET_SCOPE,
-    )?;
-    if let Err(e) = ctx.runner.labels(id, &key.labels()) {
+    holders::insert(&conn, &skey, lease.generation, &name, &desc, &at, scope)?;
+    let mut labels = key.labels();
+    labels.push(format!("scope={scope}"));
+    if let Err(e) = ctx.runner.labels(id, &labels) {
         // Roll the lease back: the key is free again. A failed rollback is reported, too.
         let rb = leases::vacate(&conn, &skey, &clock::now()?)
             .and_then(|_| holders::remove(&conn, &skey, lease.generation));
@@ -588,21 +695,38 @@ fn set(ctx: &Ctx, roster: &Roster, a: Args) -> Res<()> {
 
 fn retire(ctx: &Ctx, roster: &Roster, a: Args) -> Res<()> {
     let arg = a.pos[0].clone();
+    // VRB-3 and KEY-5: a session id is never a valid target.
+    if key::is_agent_id(&arg) {
+        return refuse_cmd(
+            &ctx.home,
+            "retire",
+            "VRB-3",
+            "a session id is not a valid target (KEY-5)",
+            "rolekit retire <ROLE_KEY>",
+            None,
+        );
+    }
     let conn = holders::open(&ctx.home)?;
-    let skey = if key::is_agent_id(&arg) {
-        match holders::active_of_session(&conn, &arg)? {
-            Some(h) => h.key,
-            None => return fail(NONE, format!("no entry holds session {arg}")),
+    // A role in the roster must pass the shape check: `retire project-manager` would
+    // otherwise match every area. A role missing from the roster may still be retired.
+    let parsed = match key::parse(&arg) {
+        Ok(k) => k,
+        Err(e) => {
+            let req = if e.contains("KEY-3") {
+                "KEY-3"
+            } else if e.contains("KEY-2") {
+                "KEY-2"
+            } else {
+                "KEY-1"
+            };
+            record_refused(&ctx.home, "retire", req, None);
+            return fail(ROSTER, e);
         }
-    } else {
-        // A role in the roster must pass the shape check: `retire project-manager` would
-        // otherwise match every area. A role missing from the roster may still be retired.
-        let parsed = key::parse(&arg).or_else(|e| fail(ROSTER, e))?;
-        if roster.roles.contains_key(&parsed.role) {
-            checked_key(roster, &arg)?;
-        }
-        parsed.to_string()
     };
+    if roster.roles.contains_key(&parsed.role) {
+        checked_key(&ctx.home, "retire", roster, &arg)?;
+    }
+    let skey = parsed.to_string();
     let key = key::parse(&skey).expect("stored keys parse");
 
     // Every live session that carries the key's label, plus the lease holder if it is still live.
@@ -615,7 +739,14 @@ fn retire(ctx: &Ctx, roster: &Roster, a: Args) -> Res<()> {
         targets.push(id.clone());
     }
     if targets.is_empty() && entry_id.is_none() {
-        return fail(NONE, format!("no holder for {skey}"));
+        return refuse_cmd(
+            &ctx.home,
+            "retire",
+            "LSE-1",
+            format!("no holder for {skey}"),
+            "rolekit list",
+            None,
+        );
     }
     let retired = [format!("role={skey}-retired")];
     for id in &targets {
@@ -641,6 +772,17 @@ fn status_of(runner: &dyn Runner, id: &str, down: &mut bool) -> &'static str {
 }
 
 fn list(ctx: &Ctx, roster: &Roster, a: Args) -> Res<()> {
+    // STO-5: a session never reads holder session ids or cross-scope leases.
+    if std::env::var("ROLEKIT_SESSION").is_ok_and(|s| !s.is_empty()) {
+        return refuse_cmd(
+            &ctx.home,
+            "list",
+            "STO-5",
+            "a session does not list holder session ids",
+            "rolekit pending",
+            None,
+        );
+    }
     let conn = open_swept(ctx, roster)?;
     let mut down = false;
     let rows: Vec<_> = holders::active(&conn)?
@@ -662,8 +804,8 @@ fn list(ctx: &Ctx, roster: &Roster, a: Args) -> Res<()> {
         let entries: Vec<_> = rows
             .iter()
             .map(|(h, s, in_roster, kind)| {
-                json!({"key": h.key, "id": h.id, "name": h.name, "desc": h.desc, "kind": kind,
-                       "set_at": h.set_at, "status": s, "in_roster": in_roster})
+                json!({"key": h.key, "id": h.id, "scope": h.scope, "name": h.name, "desc": h.desc,
+                       "kind": kind, "set_at": h.set_at, "status": s, "in_roster": in_roster})
             })
             .collect();
         let mut out = json!({ "entries": entries });
@@ -671,7 +813,7 @@ fn list(ctx: &Ctx, roster: &Roster, a: Args) -> Res<()> {
             let hist: Vec<_> = history
                 .iter()
                 .map(|h| {
-                    json!({"key": h.key, "id": h.id, "name": h.name, "desc": h.desc,
+                    json!({"key": h.key, "id": h.id, "scope": h.scope, "name": h.name, "desc": h.desc,
                            "set_at": h.set_at, "retired_at": h.changed_at})
                 })
                 .collect();
@@ -699,7 +841,14 @@ fn list(ctx: &Ctx, roster: &Roster, a: Args) -> Res<()> {
 fn whoami(ctx: &Ctx) -> Res<()> {
     let id = std::env::var("ROLEKIT_SESSION").unwrap_or_default();
     if id.is_empty() {
-        return fail(NONE, "ROLEKIT_SESSION is not set");
+        return refuse_cmd(
+            &ctx.home,
+            "whoami",
+            "GEN-6",
+            "ROLEKIT_SESSION is not set",
+            "ROLEKIT_SESSION=<id> rolekit whoami",
+            None,
+        );
     }
     let conn = holders::open(&ctx.home)?;
     match holders::active_of_session(&conn, &id)? {
@@ -711,7 +860,14 @@ fn whoami(ctx: &Ctx) -> Res<()> {
             println!("{}", h.key);
             Ok(())
         }
-        None => fail(NONE, format!("no entry holds session {id}")),
+        None => refuse_cmd(
+            &ctx.home,
+            "whoami",
+            "LSE-1",
+            "no active lease holds this session",
+            "rolekit list",
+            None,
+        ),
     }
 }
 
