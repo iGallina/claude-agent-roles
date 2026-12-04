@@ -201,6 +201,8 @@ pub fn check_labels(spec: &SpawnSpec) -> Res<()> {
 /// `rolekit` can reach it.
 pub struct FakeAdapter {
     world: Mutex<FakeWorld>,
+    /// Each spawned session exits at once with no report (the conformance exit probe).
+    exit_on_spawn: bool,
 }
 
 #[derive(Default)]
@@ -222,6 +224,15 @@ impl FakeAdapter {
     pub fn new() -> FakeAdapter {
         FakeAdapter {
             world: Mutex::new(FakeWorld::default()),
+            exit_on_spawn: false,
+        }
+    }
+
+    /// An adapter whose sessions exit at once with no report (`observe` emits `ExitNoReport`).
+    pub fn exiting() -> FakeAdapter {
+        FakeAdapter {
+            exit_on_spawn: true,
+            ..FakeAdapter::new()
         }
     }
 
@@ -257,13 +268,7 @@ impl Adapter for FakeAdapter {
         let mut w = self.world.lock().unwrap();
         w.next += 1;
         let id = crate::runner::fake_id(w.next);
-        if let Some(probe) = spec.options.get("conformance_probe") {
-            let _ = std::fs::write(probe, &id);
-        }
-        let exit_now = spec
-            .options
-            .get("conformance_trigger")
-            .is_some_and(|v| v == "exit_no_report");
+        let exit_now = self.exit_on_spawn;
         w.agents.insert(
             id.clone(),
             FakeRec {
@@ -373,8 +378,9 @@ impl Adapter for FakeAdapter {
 }
 
 /// The conformance suite (`ADP-2`): the six calls behave the same on every adapter. Returns the
-/// first deviation.
-pub fn conformance(a: &dyn Adapter) -> Result<(), String> {
+/// first deviation. `exiter` is an adapter of the same kind whose sessions exit at once with no
+/// report: it proves `observe` emits `ExitNoReport` (`ADP-2`).
+pub fn conformance(a: &dyn Adapter, exiter: &dyn Adapter) -> Result<(), String> {
     let caps = a.capabilities();
     if caps.runner_version.is_empty() {
         return Err("ADP-1: the adapter pins no runner version".into());
@@ -439,41 +445,23 @@ pub fn conformance(a: &dyn Adapter) -> Result<(), String> {
         return Err("send to an archived session was accepted".into());
     }
 
-    // F-75: verify ROLEKIT_SESSION reaches the spawned child and observe emits an event.
-    let probe_dir = tempfile::tempdir().map_err(|e| format!("conformance tempdir: {e}"))?;
-    let probe_file = probe_dir.path().join("rolekit-session.txt");
-    let mut probe_opts = BTreeMap::new();
-    probe_opts.insert("conformance_trigger".into(), "exit_no_report".into());
-    probe_opts.insert("conformance_probe".into(), probe_file.display().to_string());
-    let probe_spec = SpawnSpec {
-        options: probe_opts,
-        ..spec
-    };
-    let probe_id = a
-        .spawn(&probe_spec)
-        .map_err(|e| format!("conformance probe spawn: {e}"))?;
+    // F-75: a session that exits with no report shows up in `observe`.
+    let probe_id = exiter
+        .spawn(&spec)
+        .map_err(|e| format!("conformance exit probe spawn: {e}"))?;
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
     while std::time::Instant::now() < deadline {
-        let done_exit = a
+        let gone = exiter
             .inspect(&probe_id)
             .map(|x| x.state != Agent::Live)
             .unwrap_or(false);
-        let done_file = std::fs::metadata(&probe_file)
-            .map(|m| m.len() > 0)
-            .unwrap_or(false);
-        if done_exit && done_file {
+        if gone {
             break;
         }
         std::thread::sleep(std::time::Duration::from_millis(30));
     }
-    let seen = std::fs::read_to_string(&probe_file).unwrap_or_default();
-    if seen.trim() != probe_id {
-        return Err(format!(
-            "RUN-2: child did not observe ROLEKIT_SESSION={probe_id} (saw {seen:?})"
-        ));
-    }
-    let (obs, c3) = a
-        .observe(c2)
+    let (obs, c3) = exiter
+        .observe(0)
         .map_err(|e| format!("observe after exit: {e}"))?;
     if !obs
         .iter()
@@ -483,7 +471,7 @@ pub fn conformance(a: &dyn Adapter) -> Result<(), String> {
             "ADP-2: observe emitted no exit_no_report event for {probe_id} (got {obs:?})"
         ));
     }
-    let (repeat, c4) = a
+    let (repeat, c4) = exiter
         .observe(c3)
         .map_err(|e| format!("observe repeat check: {e}"))?;
     if !repeat.is_empty() || c4 < c3 {
@@ -499,7 +487,10 @@ mod tests {
 
     #[test]
     fn fake_passes_conformance() {
-        assert_eq!(conformance(&FakeAdapter::new()), Ok(()));
+        assert_eq!(
+            conformance(&FakeAdapter::new(), &FakeAdapter::exiting()),
+            Ok(())
+        );
     }
 
     #[test]

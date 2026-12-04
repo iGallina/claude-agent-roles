@@ -6,8 +6,8 @@ pub mod drill;
 
 use super::{Adapter, Capabilities, Inspected, Level, Listed, Obs, SpawnSpec, check_labels};
 use crate::error::{DRIFT, ERR, Res, fail, refuse_why};
-use crate::runner::{Agent, Runner};
-use rusqlite::{Connection, OptionalExtension, params};
+use crate::runner::Agent;
+use rusqlite::OptionalExtension;
 use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -96,232 +96,6 @@ pub fn react(obs: &Obs, leases: &BTreeMap<String, LeaseRef>) -> Reaction {
             },
             None => Reaction::Ignore,
         },
-    }
-}
-
-fn db_err(e: rusqlite::Error) -> crate::error::Fail {
-    crate::error::Fail {
-        code: DRIFT,
-        msg: format!("paseo store: {e}"),
-    }
-}
-
-fn log_event(
-    conn: &Connection,
-    scope: &str,
-    kind: &str,
-    subject: &str,
-    detail: serde_json::Value,
-    now: &str,
-) -> Res<()> {
-    let scope = if scope.is_empty() { "default" } else { scope };
-    conn.execute(
-        "INSERT INTO events (scope, kind, subject, detail_json, created_at)
-         VALUES (?1, ?2, ?3, ?4, ?5)",
-        params![scope, kind, subject, detail.to_string(), now],
-    )
-    .map_err(db_err)?;
-    Ok(())
-}
-
-/// Apply one `Reaction` to the SQLite store (F-71, STO-3 / F-04). Returns output lines (alarms or
-/// transitions) printed by callers.
-pub fn apply_reaction(
-    conn: &Connection,
-    reaction: &Reaction,
-    runner: &dyn Runner,
-    now: &str,
-) -> Res<Vec<String>> {
-    match reaction {
-        Reaction::Ignore => Ok(vec![]),
-        Reaction::SpawnRefused { model } => {
-            log_event(
-                conn,
-                "default",
-                "spawn_refused",
-                model,
-                serde_json::json!({ "model": model, "reason": "unsupported_model" }),
-                now,
-            )?;
-            Ok(vec![format!("REFUSED spawn unsupported model {model}")])
-        }
-        Reaction::Rotate { role_key } => {
-            struct ActiveLease {
-                id: i64,
-                generation: i64,
-                holder: Option<String>,
-                spawned_by: Option<String>,
-                reply_to: Option<String>,
-                scope: String,
-            }
-            let active = conn
-                .query_row(
-                    "SELECT id, generation, holder_session_id, spawned_by_role, reply_to_role, scope
-                     FROM leases WHERE role_key = ?1 AND state = 'active'",
-                    [role_key],
-                    |r| {
-                        Ok(ActiveLease {
-                            id: r.get(0)?,
-                            generation: r.get(1)?,
-                            holder: r.get(2)?,
-                            spawned_by: r.get(3)?,
-                            reply_to: r.get(4)?,
-                            scope: r.get(5)?,
-                        })
-                    },
-                )
-                .optional()
-                .map_err(db_err)?;
-            let Some(ActiveLease {
-                id: lease_id,
-                generation,
-                holder: old_sid,
-                spawned_by,
-                reply_to,
-                scope,
-            }) = active
-            else {
-                return Ok(vec![]);
-            };
-            let spawner = spawned_by
-                .as_deref()
-                .filter(|s| !s.is_empty())
-                .unwrap_or("operator");
-            let spec = SpawnSpec {
-                role: role_key.clone(),
-                labels: vec![
-                    format!("role={role_key}"),
-                    format!("spawned_by_role={spawner}"),
-                    format!("scope={scope}"),
-                ],
-                ..SpawnSpec::default()
-            };
-            let new_sid = runner.spawn_spec(&spec)?;
-            let next_gen = generation + 1;
-            conn.execute(
-                "UPDATE leases SET state = 'retired', updated_at = ?2 WHERE id = ?1",
-                params![lease_id, now],
-            )
-            .map_err(db_err)?;
-            conn.execute(
-                "INSERT INTO leases (role_key, generation, state, holder_session_id, spawned_by_role, reply_to_role, scope, updated_at)
-                 VALUES (?1, ?2, 'active', ?3, ?4, ?5, ?6, ?7)",
-                params![role_key, next_gen, new_sid, spawned_by, reply_to, scope, now],
-            )
-            .map_err(db_err)?;
-            log_event(
-                conn,
-                &scope,
-                "rotated",
-                role_key,
-                serde_json::json!({ "from_generation": generation, "to_generation": next_gen }),
-                now,
-            )?;
-            if let Some(old) = old_sid {
-                let _ = runner.archive(&old);
-            }
-            Ok(vec![format!("ROTATED {role_key} gen {next_gen}")])
-        }
-        Reaction::Vacant { role_key, alarm } => {
-            let active: Option<(i64, i64, String)> = conn
-                .query_row(
-                    "SELECT id, generation, scope FROM leases WHERE role_key = ?1 AND state = 'active'",
-                    [role_key],
-                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-                )
-                .optional()
-                .map_err(db_err)?;
-            let Some((lease_id, generation, scope)) = active else {
-                return Ok(vec![]);
-            };
-            conn.execute(
-                "UPDATE leases SET state = 'vacant', holder_session_id = NULL, updated_at = ?2 WHERE id = ?1",
-                params![lease_id, now],
-            )
-            .map_err(db_err)?;
-            log_event(
-                conn,
-                &scope,
-                "lease_vacant",
-                role_key,
-                serde_json::json!({ "generation": generation, "alarm": alarm }),
-                now,
-            )?;
-            let mut out = vec![];
-            if *alarm {
-                conn.execute(
-                    "INSERT INTO messages (kind, from_role, to_role, scope, generation, status, created_at)
-                     VALUES ('alarm', ?1, 'operator', ?2, ?3, 'queued', ?4)",
-                    params![role_key, scope, generation, now],
-                )
-                .map_err(db_err)?;
-                out.push(format!("ALARM lease-vacant {role_key}"));
-            }
-            Ok(out)
-        }
-        Reaction::Blocked { role_key, call } => {
-            let active: Option<(i64, Option<String>, String)> = conn
-                .query_row(
-                    "SELECT generation, reply_to_role, scope FROM leases WHERE role_key = ?1 AND state = 'active'",
-                    [role_key],
-                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-                )
-                .optional()
-                .map_err(db_err)?;
-            let Some((generation, reply_to, scope)) = active else {
-                return Ok(vec![]);
-            };
-            let target = reply_to.unwrap_or_else(|| "operator".into());
-            conn.execute(
-                "INSERT INTO messages (kind, from_role, to_role, reply_to_role, scope, generation, decided, status, report_state, created_at)
-                 VALUES ('report', ?1, ?2, ?2, ?3, ?4, ?5, 'queued', 'BLOCKED', ?6)",
-                params![role_key, target, scope, generation, call, now],
-            )
-            .map_err(db_err)?;
-            log_event(
-                conn,
-                &scope,
-                "permission_prompt_blocked",
-                role_key,
-                serde_json::json!({ "call": call, "to_role": target }),
-                now,
-            )?;
-            Ok(vec![format!("BLOCKED {role_key} ({call})")])
-        }
-        Reaction::StoppedNoReport { role_key } => {
-            let active: Option<(i64, i64, Option<String>, String)> = conn
-                .query_row(
-                    "SELECT id, generation, reply_to_role, scope FROM leases WHERE role_key = ?1 AND state = 'active'",
-                    [role_key],
-                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
-                )
-                .optional()
-                .map_err(db_err)?;
-            let Some((lease_id, generation, reply_to, scope)) = active else {
-                return Ok(vec![]);
-            };
-            let target = reply_to.unwrap_or_else(|| "operator".into());
-            conn.execute(
-                "UPDATE leases SET state = 'vacant', holder_session_id = NULL, updated_at = ?2 WHERE id = ?1",
-                params![lease_id, now],
-            )
-            .map_err(db_err)?;
-            conn.execute(
-                "INSERT INTO messages (kind, from_role, to_role, reply_to_role, scope, generation, status, created_at)
-                 VALUES ('stopped-no-report', ?1, ?2, ?2, ?3, ?4, 'queued', ?5)",
-                params![role_key, target, scope, generation, now],
-            )
-            .map_err(db_err)?;
-            log_event(
-                conn,
-                &scope,
-                "stopped_no_report",
-                role_key,
-                serde_json::json!({ "generation": generation, "to_role": target }),
-                now,
-            )?;
-            Ok(vec![format!("STOPPED-NO-REPORT {role_key}")])
-        }
     }
 }
 
@@ -540,6 +314,25 @@ impl ShellDaemon {
         }
     }
 
+    /// The paseo agent id of a rolekit session: the agent that carries its `rolekit_session`
+    /// label. An id with no such agent goes to paseo as it is.
+    fn agent_id(&self, session: &str) -> Res<String> {
+        let want = format!("{SESSION_LABEL}={session}");
+        let text = self.sh(&["ls", "-g", "--json"])?;
+        let v: serde_json::Value =
+            serde_json::from_str(&text).or_else(|e| fail(DRIFT, format!("paseo ls: {e}")))?;
+        let found = v.as_array().and_then(|rows| {
+            rows.iter().find_map(|r| {
+                let labels = parse_labels(r.get("labels"));
+                labels
+                    .contains(&want)
+                    .then(|| r.get("id").and_then(|i| i.as_str()).map(String::from))
+                    .flatten()
+            })
+        });
+        Ok(found.unwrap_or_else(|| session.to_string()))
+    }
+
     fn sh(&self, args: &[&str]) -> Res<String> {
         let out = std::process::Command::new(&self.bin)
             .args(args)
@@ -566,6 +359,16 @@ impl ShellDaemon {
         }
         Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
     }
+}
+
+/// The label that ties a paseo agent to its rolekit session id.
+const SESSION_LABEL: &str = "rolekit_session";
+
+fn session_of(labels: &[String]) -> Option<String> {
+    labels
+        .iter()
+        .find_map(|l| l.strip_prefix(&format!("{SESSION_LABEL}=")))
+        .map(String::from)
 }
 
 fn parse_labels(val: Option<&serde_json::Value>) -> Vec<String> {
@@ -597,10 +400,8 @@ impl Daemon for ShellDaemon {
             owned.push("--model".into());
             owned.push(spec.model.clone());
         }
-        if !spec.preset.is_empty() {
-            owned.push("--mode".into());
-            owned.push(spec.preset.clone());
-        }
+        // The preset is a rolekit name, not a provider mode: it never goes to `--mode`. A caller
+        // that needs a provider mode passes `options.mode`.
         let session_env = spec
             .options
             .get("rolekit_session")
@@ -609,6 +410,9 @@ impl Daemon for ShellDaemon {
             .unwrap_or_else(super::cli::random_session_id);
         owned.push("--env".into());
         owned.push(format!("ROLEKIT_SESSION={session_env}"));
+        // The session id is the one in the child env. The paseo agent id is found by this label.
+        owned.push("--label".into());
+        owned.push(format!("{SESSION_LABEL}={session_env}"));
         for (k, v) in &spec.options {
             if k == "rolekit_session" {
                 continue;
@@ -632,11 +436,16 @@ impl Daemon for ShellDaemon {
         };
         owned.push(prompt);
         let refs: Vec<&str> = owned.iter().map(String::as_str).collect();
-        self.sh(&refs)
+        let agent = self.sh(&refs)?;
+        if agent.trim().is_empty() {
+            return fail(DRIFT, "paseo run printed no agent id");
+        }
+        Ok(session_env)
     }
 
     fn message(&self, id: &str, text: &str) -> Res<()> {
-        self.sh(&["send", id, text]).map(|_| ())
+        let agent = self.agent_id(id)?;
+        self.sh(&["send", "--no-wait", &agent, text]).map(|_| ())
     }
 
     fn agents(&self) -> Res<Vec<Listed>> {
@@ -647,15 +456,17 @@ impl Daemon for ShellDaemon {
         Ok(rows
             .iter()
             .filter_map(|r| {
-                let id = r.get("id")?.as_str()?.to_string();
+                let agent = r.get("id")?.as_str()?.to_string();
                 let labels = parse_labels(r.get("labels"));
+                let id = session_of(&labels).unwrap_or(agent);
                 Some(Listed { id, labels })
             })
             .collect())
     }
 
     fn inspect(&self, id: &str) -> Res<Inspected> {
-        let text = match self.sh(&["inspect", "--json", id]) {
+        let agent = self.agent_id(id)?;
+        let text = match self.sh(&["inspect", "--json", &agent]) {
             Ok(t) => t,
             Err(e) if e.msg.to_lowercase().contains("not found") => {
                 return Ok(Inspected {
@@ -717,7 +528,8 @@ impl Daemon for ShellDaemon {
     }
 
     fn archive(&self, id: &str) -> Res<()> {
-        self.sh(&["archive", id]).map(|_| ())
+        let agent = self.agent_id(id)?;
+        self.sh(&["archive", &agent]).map(|_| ())
     }
 
     fn events(&self, cursor: u64) -> Res<(Vec<Obs>, u64)> {
@@ -729,6 +541,22 @@ fn version_matches(reported: &str) -> bool {
     reported
         .split_whitespace()
         .any(|tok| tok.trim_start_matches('v') == PINNED_RUNNER)
+}
+
+/// One marker file for each (session, delivery id) sent, under `<home>/paseo-delivered/`.
+fn delivered_marker(home: &Path, session: &str, delivery_id: &str) -> PathBuf {
+    let clean: String = delivery_id
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    home.join("paseo-delivered")
+        .join(format!("{clean}__{session}"))
 }
 
 fn is_retired_in_store(home: &Path, session_id: &str) -> Res<bool> {
@@ -848,10 +676,18 @@ impl<D: Daemon> Adapter for PaseoAdapter<D> {
             return refuse_why(
                 "ADP-3",
                 "that session is retired; send to the role key, the holder gets it",
-                "rolekit send --to <role-key>",
+                "rolekit send --to-role <role-key>",
             );
         }
         if !delivery_id.is_empty() {
+            // N-04: a second adapter value on the same home sees the delivery of the first.
+            let marker = self
+                .home
+                .as_ref()
+                .map(|h| delivered_marker(h, id, delivery_id));
+            if marker.as_ref().is_some_and(|m| m.exists()) {
+                return Ok(());
+            }
             let mut seen = self.delivered_ids.lock().unwrap();
             let list = seen.entry(id.to_string()).or_default();
             if list.iter().any(|d| d == delivery_id) {
@@ -859,6 +695,13 @@ impl<D: Daemon> Adapter for PaseoAdapter<D> {
             }
             self.daemon.message(id, text)?;
             list.push(delivery_id.to_string());
+            if let Some(m) = marker {
+                if let Some(dir) = m.parent() {
+                    let _ = std::fs::create_dir_all(dir);
+                }
+                std::fs::write(&m, b"")
+                    .or_else(|e| fail(DRIFT, format!("{}: {e}", m.display())))?;
+            }
             return Ok(());
         }
         self.daemon.message(id, text)

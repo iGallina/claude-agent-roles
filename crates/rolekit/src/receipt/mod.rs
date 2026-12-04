@@ -166,7 +166,7 @@ pub(crate) fn payload_hash(payload: &str) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+mod outward {
     use super::*;
 
     #[derive(Default)]
