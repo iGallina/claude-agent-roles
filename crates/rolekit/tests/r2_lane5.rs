@@ -57,8 +57,7 @@ fn new_holder(home: &Path, old: &str) -> Value {
         .as_object()
         .unwrap()
         .iter()
-        .filter(|(k, a)| k.as_str() != old && a["archived"] != Value::Bool(true))
-        .next_back()
+        .rfind(|(k, a)| k.as_str() != old && a["archived"] != Value::Bool(true))
         .expect("a new live holder");
     a.clone()
 }
