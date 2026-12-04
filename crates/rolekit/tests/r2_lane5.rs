@@ -199,17 +199,21 @@ fn n11_rotation_delivers_a_queued_row_with_payload_and_delivery_id() {
 fn f64_spawn_refuses_a_key_in_rotation() {
     let b = Box_::sandbox();
     pool(&b);
+    let holder = Fake::persisted(b.path())
+        .unwrap()
+        .spawn(&["role=task-worker+x".into()])
+        .unwrap();
     b.db()
         .execute(
             "INSERT INTO leases(role_key,generation,state,holder_session_id,spawned_by_role,reply_to_role,scope,updated_at)
-             VALUES('task-worker+x',1,'rotating','00000001-0000-0000-0000-000000000001','operator','operator','default','2026-01-31T12:00:00Z')",
-            [],
+             VALUES('task-worker+x',1,'rotating',?1,'operator','operator','default','2026-01-31T12:00:00Z')",
+            [&holder],
         )
         .unwrap();
     let r = b.run(&["spawn", "--role", "task-worker+x"]);
     assert_eq!(r.code, 2, "{}{}", r.out, r.err);
     assert!(r.out.contains("LSE-1"), "{}{}", r.out, r.err);
-    assert!(!b.path().join("fake-runner.json").exists() || live(b.path()).is_empty());
+    assert_eq!(live(b.path()), vec![holder], "no second session");
 }
 
 // F-64: a store fault after the adapter spawn leaves no live session.

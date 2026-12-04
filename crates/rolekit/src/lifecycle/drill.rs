@@ -143,7 +143,7 @@ fn replace_holder(home: &Path) -> Res<()> {
     )?;
     check(
         to_b.iter()
-            .any(|t| t.starts_with(&format!("ROW {} report", row.id))),
+            .any(|t| t.starts_with(&format!("rolekit row {} delivery=", row.id))),
         "the report reached B",
     )?;
 
