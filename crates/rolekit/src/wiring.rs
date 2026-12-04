@@ -117,7 +117,7 @@ pub fn spawn_child(
         &clock::now()?,
     )
     .and_then(|_| match &pool {
-        Some(p) => crate::pools::bind_pool(conn, child, &p.name),
+        Some(p) => crate::pools::bind_pool(conn, child, &p.name, &parent.scope),
         None => Ok(()),
     });
     if let Err(e) = bound {
