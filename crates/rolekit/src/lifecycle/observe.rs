@@ -198,14 +198,14 @@ impl RoleState for FileInputs {
 
     fn write_prompt(&self, role_key: &str, generation: u64, text: &str) -> String {
         let dir = self.home.join("briefs");
-        let path = dir.join(format!(
-            "{}-gen{generation}.md",
-            role_key.replace('+', "_")
-        ));
+        let path = dir.join(format!("{}-gen{generation}.md", role_key.replace('+', "_")));
         match std::fs::create_dir_all(&dir).and_then(|_| std::fs::write(&path, text)) {
             Ok(()) => path.display().to_string(),
             Err(e) => {
-                eprintln!("rolekit: rotate: prompt file {} not written: {e}", path.display());
+                eprintln!(
+                    "rolekit: rotate: prompt file {} not written: {e}",
+                    path.display()
+                );
                 String::new()
             }
         }

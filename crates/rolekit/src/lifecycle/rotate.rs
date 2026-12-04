@@ -109,7 +109,12 @@ pub fn rotate_cold(d: &Deps, role_key: &str, generation: u64, healthy: bool) -> 
         ..old.clone()
     };
     let open = open_rows(d, &next);
-    let prompt = brief(&next, d.state.read(role_key).as_deref(), &open, note.as_deref());
+    let prompt = brief(
+        &next,
+        d.state.read(role_key).as_deref(),
+        &open,
+        note.as_deref(),
+    );
     let spec = crate::adapters::SpawnSpec {
         role: role_key.to_string(),
         labels,
@@ -152,7 +157,10 @@ fn complete(d: &Deps, old: &Lease, session: &str, note: Option<&str>) -> Res<Lea
     }
     for m in &open {
         // MSG-2: the text and the delivery id of `deliver`, so a later `deliver` repeats nothing.
-        let (text, id) = (deliver_text(m, new.generation), delivery_id(m, new.generation));
+        let (text, id) = (
+            deliver_text(m, new.generation),
+            delivery_id(m, new.generation),
+        );
         match d.runner.send_with_id(session, &text, &id) {
             Ok(()) => d.msgs.mark_delivered(m, &new),
             Err(e) => eprintln!("rolekit: rotate: row {} not delivered: {e}", m.id),
