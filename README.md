@@ -106,7 +106,7 @@ A test fails when a committed file differs from the generator output.
 
 ## rolekit
 
-`rolekit` is the code-controlled CLI of the chain ([SPEC.md](SPEC.md), [docs/runbook.md](docs/runbook.md)). Install it from a clone (Rust 1.85 or newer):
+`rolekit` is the code-controlled CLI of the chain ([SPEC.md](SPEC.md), [docs/runbook.md](docs/runbook.md)). Install it from a clone (Rust 1.89 or newer):
 
 ```sh
 git clone https://github.com/iGallina/claude-agent-roles

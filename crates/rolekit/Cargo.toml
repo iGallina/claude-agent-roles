@@ -3,7 +3,7 @@ name = "rolekit"
 version = "0.1.0"
 edition = "2024"
 license = "MIT"
-rust-version = "1.85"
+rust-version = "1.89"
 repository = "https://github.com/iGallina/claude-agent-roles"
 description = "Code-controlled CLI for the six agent roles: role keys, leases, door, ledger, lifecycle and desk, with a fake runner for offline drills."
 
