@@ -19,7 +19,7 @@ pub fn dispatch(command: &str, args: &[String], home: &Path) -> Option<Res<()>> 
             [
                 action @ ("exec" | "override" | "check-turn" | "answer" | "inbox" | "events"
                 | "audit-sample" | "audit-escalation" | "view" | "render" | "deliver"
-                | "probe-moot"),
+                | "probe-moot" | "resolve"),
                 rest @ ..,
             ],
         ) => {
@@ -231,6 +231,22 @@ fn run(home: &Path, action: &str, operation: Option<&str>, args: &[&str]) -> Res
             Ok(())
         }
         "deliver" => deliver(home, &store, &db, &flags, now),
+        // F-92 (DSK-38): the operator records that the source of a job is resolved; `probe-moot`
+        // then closes the item and informs each waiter.
+        "resolve" => {
+            flags.only(&["--key"])?;
+            let key = flags.need("--key")?;
+            let changed = sql(db.execute(
+                "UPDATE desk_jobs SET resolved=1 WHERE scope=?1 AND key=?2",
+                params![scope, key],
+            ))?;
+            if changed == 0 {
+                return fail(NONE, format!("DSK-38: {key} has no recorded source job; valid command: rolekit desk list"));
+            }
+            event(&db, scope, "desk_resolve", key, "DSK-38")?;
+            println!("{key} source resolved");
+            Ok(())
+        }
         "probe-moot" => {
             flags.only(&["--key"])?;
             let key = flags.need("--key")?;

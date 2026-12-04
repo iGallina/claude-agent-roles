@@ -112,6 +112,7 @@ fn row(s: &Sandbox, scope: &str, key: &str, kind: Kind, title: &str, due: i64, c
             created_at: created,
             est_minutes: None,
             owner_visible: true,
+            priority: None,
         })
         .unwrap();
 }
@@ -815,7 +816,8 @@ fn dsk_38_mootness_probe_closes_item_and_informs_waiters() {
     let probe = ["desk", "probe-moot", "--key", "DESK-1"];
     s.run(&probe)
         .assert_refused("DSK-38", "source still unresolved");
-    db.execute("UPDATE desk_jobs SET resolved=1", []).unwrap();
+    s.run(&["desk", "resolve", "--key", "DESK-1"])
+        .assert_ok("a rolekit command resolves the source");
     s.run(&probe).assert_ok("close resolved source");
     assert!(
         json(&s.run(&["desk", "view", "--json"]))["decisions"]
