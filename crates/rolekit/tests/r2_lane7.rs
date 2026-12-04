@@ -187,3 +187,88 @@ fn a10_an_ephemeral_role_is_no_desk_creator_and_the_preset_has_no_project_manage
     let creators = preset["desk"]["creators"].as_array().unwrap();
     assert!(!creators.iter().any(|c| c == "project-manager"), "{creators:?}");
 }
+
+fn sql_count(s: &Sandbox, q: &str) -> i64 {
+    let db = rusqlite::Connection::open(s.home().join("rolekit.db")).unwrap();
+    db.query_row(q, [], |r| r.get(0)).unwrap()
+}
+
+fn exec(s: &Sandbox, key: &str, idem: &str) -> Run {
+    s.run(&["desk", "exec", "--scope", "client-a", "--template", "job-pause", "--key", key,
+            "--idempotency-key", idem, "--source-rev", "rev-1", "--policy-version", "v1"])
+}
+
+/// `n` job items DESK-1..DESK-n in slice proj-a:job-pause; the first 20 agree, then promote.
+fn active_slice(s: &Sandbox, n: usize, extra: impl Fn(usize) -> Value) {
+    for i in 1..=n {
+        let mut e = json!({"decision_kind": "job-pause", "source_rev": "rev-1"});
+        for (k, v) in extra(i).as_object().unwrap() {
+            e[k] = v.clone();
+        }
+        s.run(&["desk", "create", "--payload", &payload(s, &format!("job{i}"), e)])
+            .assert_ok("job create");
+    }
+    let adv = |op: &str, more: &[&str]| {
+        let mut a = vec!["desk", "advisor", op, "--scope", "client-a", "--slice", "proj-a:job-pause"];
+        a.extend_from_slice(more);
+        s.run(&a)
+    };
+    for i in 1..=20 {
+        adv("record", &["--item", &format!("DESK-{i}"), "--agreed"]).assert_ok("agree");
+    }
+    adv("promote", &[]).assert_ok("promote");
+}
+
+fn status_line(s: &Sandbox, name: &str) -> String {
+    let r = s.run(&["status"]);
+    r.assert_ok("status");
+    r.out.lines().find(|l| l.starts_with(name)).unwrap_or("").to_string()
+}
+
+#[test]
+fn f93_override_by_key_runs_the_inverse_and_counts_a_miss() {
+    let s = with_roster();
+    active_slice(&s, 22, |_| json!({}));
+    for (key, id) in [("DESK-21", "e1"), ("DESK-22", "e2")] {
+        exec(&s, key, id).assert_ok("exec");
+        s.run(&["desk", "close", "--key", key, "--outcome", "paused", "--auto"]).assert_ok("auto close");
+    }
+    s.run(&["desk", "override", "--scope", "client-a", "--idempotency-key", "e1", "--answer", "no"])
+        .assert_ok("override by idempotency key");
+    assert_eq!(status_line(&s, "misses"), "misses 1");
+    s.run(&["desk", "override", "--scope", "client-a", "--key", "DESK-22", "--answer", "no"])
+        .assert_ok("override by key");
+    assert_eq!(status_line(&s, "misses"), "misses 2");
+    assert_eq!(sql_count(&s, "SELECT COUNT(*) FROM desk_execution WHERE state='undone'"), 2);
+    let r = s.run(&["desk", "advisor", "status", "--scope", "client-a", "--slice", "proj-a:job-pause"]);
+    assert_eq!(r.out.trim(), "shadow");
+}
+
+#[test]
+fn f94_a_second_failed_inverse_opens_a_second_recovery_item() {
+    let s = with_roster();
+    active_slice(&s, 22, |i| if i == 22 { json!({"depends_on": ["DESK-21"]}) } else { json!({}) });
+    exec(&s, "DESK-21", "e1").assert_ok("exec");
+    let db = rusqlite::Connection::open(s.home().join("rolekit.db")).unwrap();
+    db.execute("DELETE FROM desk_jobs WHERE key='DESK-21'", []).unwrap();
+    let fail_inverse = || {
+        refused(
+            &s.run(&["desk", "override", "--scope", "client-a", "--idempotency-key", "e1", "--answer", "no"]),
+            "DSK-24",
+            "inverse fails",
+        )
+    };
+    let answer = |key: &str| {
+        s.run(&["desk", "answer", "--scope", "client-a", "--key", key, "--choice", "0"])
+    };
+    let open = "SELECT COUNT(*) FROM desk_items WHERE key LIKE 'RECOVERY-%' AND lower(state)!='closed'";
+    fail_inverse();
+    assert_eq!(sql_count(&s, open), 1);
+    answer("RECOVERY-DESK-21").assert_ok("first recovery answered");
+    answer("DESK-22").assert_ok("first freeze ended");
+    fail_inverse();
+    assert_eq!(sql_count(&s, open), 1, "a second open recovery item");
+    refused(&answer("DESK-22"), "DSK-24", "frozen again");
+    answer("RECOVERY-DESK-21").assert_ok("second recovery answered");
+    answer("DESK-22").assert_ok("second freeze ended");
+}

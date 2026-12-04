@@ -514,14 +514,45 @@ fn override_command(
     now: i64,
 ) -> Res<()> {
     flags.only(&["--idempotency-key", "--answer", "--key"])?;
-    if let Some(key) = flags.get("--key") {
-        crate::desk::cli::owner_override(home, key, flags.need("--answer")?, now)?;
+    let answer = flags.need("--answer")?;
+    // F-93: an override of an item with an applied execution runs the inverse first and counts
+    // against the slice, whichever flag names the item (DSK-14, DSK-16, DSK-23).
+    let (key, id): (Option<String>, Option<String>) = match (flags.get("--key"), flags.get("--idempotency-key")) {
+        (Some(key), _) => {
+            let id: Option<String> = sql(db
+                .query_row(
+                    "SELECT idempotency_key FROM desk_execution WHERE scope=?1 AND key=?2
+                     AND state NOT IN ('undone','recovery') ORDER BY rowid DESC LIMIT 1",
+                    params![scope, key],
+                    |row| row.get(0),
+                )
+                .optional())?;
+            (Some(key.to_string()), id)
+        }
+        (None, Some(id)) => {
+            let key: Option<String> = sql(db
+                .query_row(
+                    "SELECT key FROM desk_execution WHERE scope=?1 AND idempotency_key=?2",
+                    params![scope, id],
+                    |row| row.get(0),
+                )
+                .optional())?;
+            (key, Some(id.to_string()))
+        }
+        (None, None) => return fail(NONE, "desk override needs --key or --idempotency-key"),
+    };
+    let Some(id) = id else {
+        let key = key.unwrap_or_default();
+        crate::desk::cli::owner_override(home, &key, answer, now)?;
         println!("override recorded");
         return Ok(());
+    };
+    let outcome = super::override_answer(db, &registry()?, scope, &id, answer)?;
+    event(db, scope, "desk_override", &id, "DSK-23")?;
+    if let (Override::Delivered, Some(key)) = (&outcome, &key) {
+        // The closed item counts as a miss of the advisor (DSK-14); the answer is queued once.
+        crate::desk::cli::owner_override(home, key, answer, now).ok();
     }
-    let id = flags.need("--idempotency-key")?;
-    let outcome = super::override_answer(db, &registry()?, scope, id, flags.need("--answer")?)?;
-    event(db, scope, "desk_override", id, "DSK-23")?;
     match outcome {
         Override::Delivered => {
             println!("inverse_verified");
