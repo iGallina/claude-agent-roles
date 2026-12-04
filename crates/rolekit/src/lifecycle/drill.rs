@@ -2,7 +2,7 @@
 //! sandbox home (the tables `leases`, `messages` and `events`) and the `fake` runner, so it needs
 //! no account, no model and no network. Each step asserts; the first failure exits `1`.
 use super::archive::closer;
-use super::authority::{Caller, ack_cmd, archive_cmd, rotate_cmd};
+use super::authority::{Caller, archive_cmd, rotate_cmd};
 use super::model::*;
 use super::observe::{FileInputs, ShellDoneWhen};
 use super::rotate::Deps;
@@ -143,7 +143,7 @@ fn replace_holder(home: &Path) -> Res<()> {
     )?;
     check(
         to_b.iter()
-            .any(|t| t.starts_with(&format!("ROW {} report", row.id))),
+            .any(|t| t.starts_with(&format!("rolekit row {} delivery=", row.id))),
         "the report reached B",
     )?;
 
@@ -166,10 +166,25 @@ fn replace_holder(home: &Path) -> Res<()> {
     println!("step 4: a stale ack as A exits 2 and changes no row");
     let get = || with(home, &runner, |d| d.msgs.get(row.id));
     let before = get()?;
-    let e = with(home, &runner, |d| {
-        ack_cmd(d, &Caller::Session(a.clone()), row.id)
-    })?
-    .err();
+    // F-07: the one ack path, `ledger::verbs::ack_at`, with the lease of A (now retired).
+    let e = {
+        let conn = crate::ledger::open(home)?;
+        let stale = crate::leases::by_session(&conn, &a)?.expect("the lease of A");
+        let ledger_roster = crate::ledger::cli::FileRoster::load(home)?;
+        let events = crate::wiring::DbEvents { conn: &conn };
+        let admission = crate::wiring::RosterAdmission(Roster::load(home)?);
+        let door = crate::door::RealDoor::cwd();
+        let l = crate::ledger::Ledger {
+            conn: &conn,
+            now: crate::clock::now_secs()?,
+            roster: &ledger_roster,
+            door: &door,
+            admission: &admission,
+            events: &events,
+            runner: &runner,
+        };
+        crate::ledger::verbs::ack_at(&l, &stale, row.id as i64).err()
+    };
     check(
         e.as_ref().map(|e| e.code) == Some(REFUSED),
         "ack as generation 1 exits 2",

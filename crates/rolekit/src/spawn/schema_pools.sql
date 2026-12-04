@@ -19,5 +19,6 @@ CREATE TABLE IF NOT EXISTS pools (
 -- still hold an active or rotating lease, so an archive or a retire frees the slot with no caller (SPN-6).
 CREATE TABLE IF NOT EXISTS pool_leases (
     role_key TEXT PRIMARY KEY,
-    pool     TEXT NOT NULL REFERENCES pools(name)
+    pool     TEXT NOT NULL REFERENCES pools(name),
+    scope    TEXT NOT NULL CHECK(length(trim(scope)) > 0)
 );

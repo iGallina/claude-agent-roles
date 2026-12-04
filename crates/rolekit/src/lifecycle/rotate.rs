@@ -52,6 +52,42 @@ pub fn brief(role: &Lease, state: Option<&str>, open: &[Message], note: Option<&
     t
 }
 
+/// MSG-6: the open rows of the lease's own scope; a row of another scope stays with its queue.
+fn open_rows(d: &Deps, lease: &Lease) -> Vec<Message> {
+    d.msgs
+        .open_for(&lease.role_key)
+        .into_iter()
+        .filter(|m| m.scope == lease.scope)
+        .collect()
+}
+
+/// MSG-2: the delivery id of `ledger::deliver` (`<row>-g<generation>`).
+fn delivery_id(m: &Message, generation: u64) -> String {
+    format!("{}-g{generation}", m.id)
+}
+
+/// The text of `rolekit deliver` for one row (same fields, same order).
+pub fn deliver_text(m: &Message, generation: u64) -> String {
+    let mut t = format!(
+        "rolekit row {} delivery={} kind={} from={}",
+        m.id,
+        delivery_id(m, generation),
+        m.kind,
+        m.from_role
+    );
+    if !m.payload_path.is_empty() {
+        t.push_str(&format!(" payload={}", m.payload_path));
+    }
+    if m.kind == "ask" {
+        t.push_str(&format!(
+            " reply: rolekit answer --id {} --payload <PATH>",
+            m.id
+        ));
+    }
+    t.push_str(&format!(" then: rolekit ack --id {}", m.id));
+    t
+}
+
 /// Rotate `role_key` from `generation`. `healthy` allows the old holder's note; a holder that
 /// cannot take a turn leaves none. The old session is archived after the new lease is active.
 pub fn rotate_cold(d: &Deps, role_key: &str, generation: u64, healthy: bool) -> Res<Lease> {
@@ -67,7 +103,25 @@ pub fn rotate_cold(d: &Deps, role_key: &str, generation: u64, healthy: bool) -> 
         labels.push(format!("spawned_by_role={p}"));
     }
     labels.push(format!("scope={}", old.scope));
-    let session = match d.runner.spawn(&labels) {
+    // F-63a: the new holder starts with the spec of its role and the cold-start text as prompt.
+    let next = Lease {
+        generation: old.generation + 1,
+        ..old.clone()
+    };
+    let open = open_rows(d, &next);
+    let prompt = brief(
+        &next,
+        d.state.read(role_key).as_deref(),
+        &open,
+        note.as_deref(),
+    );
+    let spec = crate::adapters::SpawnSpec {
+        role: role_key.to_string(),
+        labels,
+        prompt_path: d.state.write_prompt(role_key, next.generation, &prompt),
+        ..d.state.spawn_spec(role_key)
+    };
+    let session = match d.runner.spawn_spec(&spec) {
         Ok(s) => s,
         Err(e) => {
             d.leases.abort_rotation(role_key);
@@ -91,13 +145,7 @@ fn complete(d: &Deps, old: &Lease, session: &str, note: Option<&str>) -> Res<Lea
             return Err(e);
         }
     };
-    // MSG-6: a row of another scope stays with its own queue.
-    let open: Vec<Message> = d
-        .msgs
-        .open_for(role_key)
-        .into_iter()
-        .filter(|m| m.scope == new.scope)
-        .collect();
+    let open = open_rows(d, &new);
     let sent = d.runner.send(
         session,
         &brief(&new, d.state.read(role_key).as_deref(), &open, note),
@@ -108,8 +156,12 @@ fn complete(d: &Deps, old: &Lease, session: &str, note: Option<&str>) -> Res<Lea
         return Err(e);
     }
     for m in &open {
-        let text = format!("ROW {} {} from {}", m.id, m.kind, m.from_role);
-        match d.runner.send(session, &text) {
+        // MSG-2: the text and the delivery id of `deliver`, so a later `deliver` repeats nothing.
+        let (text, id) = (
+            deliver_text(m, new.generation),
+            delivery_id(m, new.generation),
+        );
+        match d.runner.send_with_id(session, &text, &id) {
             Ok(()) => d.msgs.mark_delivered(m, &new),
             Err(e) => eprintln!("rolekit: rotate: row {} not delivered: {e}", m.id),
         }

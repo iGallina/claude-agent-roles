@@ -241,11 +241,11 @@ pub fn reopen_pool(conn: &Connection, name: &str, now: &str) -> Res<()> {
 }
 
 /// Records that `role_key` runs on `pool` (replaces an earlier pool of the same key).
-pub fn bind_pool(conn: &Connection, role_key: &str, pool: &str) -> Res<()> {
+pub fn bind_pool(conn: &Connection, role_key: &str, pool: &str, scope: &str) -> Res<()> {
     conn.execute(
-        "INSERT INTO pool_leases(role_key, pool) VALUES(?1, ?2)
-         ON CONFLICT(role_key) DO UPDATE SET pool = excluded.pool",
-        params![role_key, pool],
+        "INSERT INTO pool_leases(role_key, pool, scope) VALUES(?1, ?2, ?3)
+         ON CONFLICT(role_key) DO UPDATE SET pool = excluded.pool, scope = excluded.scope",
+        params![role_key, pool, scope],
     )
     .or_else(|e| fail(ERR, format!("bind_pool failed: {e}")))?;
     Ok(())
@@ -406,8 +406,15 @@ mod tests {
             "2026-01-31T12:00:00Z",
         )
         .unwrap();
-        assert!(conn.execute("UPDATE events SET detail = 'x'", []).is_err());
-        assert!(conn.execute("DELETE FROM events", []).is_err());
+        assert!(
+            conn.execute("UPDATE events SET detail_json = 'x'", [])
+                .is_err_and(|e| e.to_string().contains("STO-3")),
+            "the trigger, not a missing column, refuses the update"
+        );
+        assert!(
+            conn.execute("DELETE FROM events", [])
+                .is_err_and(|e| e.to_string().contains("STO-3"))
+        );
     }
 
     #[test]

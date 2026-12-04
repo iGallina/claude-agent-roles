@@ -381,6 +381,29 @@ pub fn get_active_lease_by_session(conn: &Connection, session_id: &str) -> Res<O
     .or_else(|e| fail(ERR, format!("query active lease by session failed: {e}")))
 }
 
+/// The lease of `role_key` that still has a holder: `active`, or `rotating` (LSE-1, F-64).
+pub fn get_live_lease_by_role(conn: &Connection, role_key: &str) -> Res<Option<LeaseRow>> {
+    conn.query_row(
+        "SELECT role_key, generation, state, holder_session_id, spawned_by_role, reply_to_role, scope
+         FROM leases WHERE role_key = ?1 AND state IN ('active','rotating')
+         ORDER BY generation DESC LIMIT 1",
+        params![role_key],
+        |r| {
+            Ok(LeaseRow {
+                role_key: r.get(0)?,
+                generation: r.get(1)?,
+                state: r.get(2)?,
+                holder_session_id: r.get(3)?,
+                spawned_by_role: r.get(4)?,
+                reply_to_role: r.get(5)?,
+                scope: r.get(6)?,
+            })
+        },
+    )
+    .optional()
+    .or_else(|e| fail(ERR, format!("query live lease by role failed: {e}")))
+}
+
 pub fn get_active_lease_by_role(conn: &Connection, role_key: &str) -> Res<Option<LeaseRow>> {
     conn.query_row(
         "SELECT role_key, generation, state, holder_session_id, spawned_by_role, reply_to_role, scope

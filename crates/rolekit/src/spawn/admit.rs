@@ -4,7 +4,7 @@ use crate::error::{ERR, Res, fail};
 use crate::pools::{Pool, append_event, bind_pool, get_pool, list_pools};
 use crate::runner::{Runner, SpawnSpec};
 use crate::spawn::spec::{
-    LeaseRow, Origin, SpawnRoster, get_active_lease_by_role, get_active_lease_by_session,
+    LeaseRow, Origin, SpawnRoster, get_active_lease_by_session, get_live_lease_by_role,
     insert_active_lease, latest_origin_for_role, next_generation, spawn_chain_depth,
     validate_role_key,
 };
@@ -486,7 +486,8 @@ fn admit_inner(
         .unwrap_or("")
         .trim()
         .to_string();
-    if target_spec.unattended && (preset.is_empty() || !roster.roles.contains_key(&preset)) {
+    // PRE-1 makes one preset for each role: the preset of a role carries the name of its type.
+    if target_spec.unattended && (preset.is_empty() || preset != parsed_target.role_type) {
         return refuse(
             conn,
             &scope,
@@ -500,8 +501,8 @@ fn admit_inner(
                 )
             } else {
                 format!(
-                    "unattended role {:?} names permission preset {preset:?}, which presets generate does not make",
-                    parsed_target.role_type
+                    "unattended role {:?} names permission preset {preset:?}; presets generate makes {:?} for it",
+                    parsed_target.role_type, parsed_target.role_type
                 )
             },
             "rolekit presets generate",
@@ -524,7 +525,8 @@ fn admit_inner(
     };
 
     // 6. LSE-1: At most one active lease per role key.
-    if get_active_lease_by_role(conn, &parsed_target.raw)?.is_some() {
+    // A key in `rotating` still has a holder: a spawn now would make a second one (F-64).
+    if get_live_lease_by_role(conn, &parsed_target.raw)?.is_some() {
         return refuse(
             conn,
             &scope,
@@ -532,7 +534,7 @@ fn admit_inner(
             &now_str,
             "LSE-1",
             format!(
-                "role key {:?} already has an active lease",
+                "role key {:?} already has an active or rotating lease",
                 parsed_target.raw
             ),
             "rolekit list",
@@ -584,6 +586,7 @@ fn admit_inner(
         prompt_path: brief_path.display().to_string(),
     };
     let session_id = runner.spawn_spec(&spec)?;
+    let archive_id = session_id.clone();
     // MSG-2: a delivery id makes a retry of this brief a no-op.
     let delivery_id = format!("spawn-{}-gen{generation}", parsed_target.raw);
     if let Err(e) = runner.send_with_id(&session_id, &brief_body, &delivery_id) {
@@ -591,79 +594,89 @@ fn admit_inner(
         return Err(e);
     }
 
-    insert_active_lease(
-        conn,
-        &LeaseRow {
-            role_key: parsed_target.raw.clone(),
+    // F-64: a store error after the adapter call leaves a live session with no lease: archive it.
+    let store_part = || -> Res<Result<SpawnAccepted, SpawnRefusal>> {
+        insert_active_lease(
+            conn,
+            &LeaseRow {
+                role_key: parsed_target.raw.clone(),
+                generation,
+                state: "active".into(),
+                holder_session_id: Some(session_id.clone()),
+                spawned_by_role: caller_role.clone(),
+                reply_to_role: caller_role.clone(),
+                scope: scope.clone(),
+            },
+        )?;
+
+        let origin_json = origin
+            .as_ref()
+            .map(serde_json::to_string)
+            .transpose()
+            .or_else(|e| fail(ERR, format!("serialize origin failed: {e}")))?;
+        let brief_path_str = brief_path.display().to_string();
+        conn.execute(
+            "INSERT INTO messages (
+                idempotency_key, kind, from_role, to_role, reply_to_role, spawned_by_role,
+                scope, generation, origin, door, decided, status, payload_path, due_at, created_at
+             ) VALUES (NULL, 'delegate', ?1, ?2, ?1, ?1, ?3, ?4, ?5, NULL, NULL, 'delivered', ?6, NULL, ?7)",
+            params![
+                caller_role,
+                parsed_target.raw,
+                scope,
+                sender_generation,
+                origin_json,
+                brief_path_str,
+                now_str,
+            ],
+        )
+        .or_else(|e| fail(ERR, format!("insert delegate envelope failed: {e}")))?;
+        // MSG-1: the brief reached the child, so the row carries its delivery record.
+        conn.execute(
+            "INSERT INTO message_records (message_id, record, role_key, generation, scope, at)
+             VALUES (?1, 'delivery', ?2, ?3, ?4, ?5)",
+            params![
+                conn.last_insert_rowid(),
+                parsed_target.raw,
+                generation,
+                scope,
+                now_str
+            ],
+        )
+        .or_else(|e| fail(ERR, format!("insert delivery record failed: {e}")))?;
+
+        bind_pool(conn, &parsed_target.raw, &pool.name, &scope)?;
+        append_event(
+            conn,
+            &scope,
+            "spawned",
+            &caller_role,
+            &format!(
+                "SPN-7: {} on pool {} (gen {})",
+                parsed_target.raw, pool.name, generation
+            ),
+            &now_str,
+        )?;
+
+        Ok(Ok(SpawnAccepted {
+            role_key: parsed_target.raw,
+            session_id,
             generation,
-            state: "active".into(),
-            holder_session_id: Some(session_id.clone()),
             spawned_by_role: caller_role.clone(),
-            reply_to_role: caller_role.clone(),
-            scope: scope.clone(),
-        },
-    )?;
-
-    let origin_json = origin
-        .as_ref()
-        .map(serde_json::to_string)
-        .transpose()
-        .or_else(|e| fail(ERR, format!("serialize origin failed: {e}")))?;
-    let brief_path_str = brief_path.display().to_string();
-    conn.execute(
-        "INSERT INTO messages (
-            idempotency_key, kind, from_role, to_role, reply_to_role, spawned_by_role,
-            scope, generation, origin, door, decided, status, payload_path, due_at, created_at
-         ) VALUES (NULL, 'delegate', ?1, ?2, ?1, ?1, ?3, ?4, ?5, NULL, NULL, 'delivered', ?6, NULL, ?7)",
-        params![
-            caller_role,
-            parsed_target.raw,
+            reply_to_role: caller_role,
             scope,
-            sender_generation,
-            origin_json,
-            brief_path_str,
-            now_str,
-        ],
-    )
-    .or_else(|e| fail(ERR, format!("insert delegate envelope failed: {e}")))?;
-    // MSG-1: the brief reached the child, so the row carries its delivery record.
-    conn.execute(
-        "INSERT INTO message_records (message_id, record, role_key, generation, scope, at)
-         VALUES (?1, 'delivery', ?2, ?3, ?4, ?5)",
-        params![
-            conn.last_insert_rowid(),
-            parsed_target.raw,
-            generation,
-            scope,
-            now_str
-        ],
-    )
-    .or_else(|e| fail(ERR, format!("insert delivery record failed: {e}")))?;
-
-    bind_pool(conn, &parsed_target.raw, &pool.name)?;
-    append_event(
-        conn,
-        &scope,
-        "spawned",
-        &caller_role,
-        &format!(
-            "SPN-7: {} on pool {} (gen {})",
-            parsed_target.raw, pool.name, generation
-        ),
-        &now_str,
-    )?;
-
-    Ok(Ok(SpawnAccepted {
-        role_key: parsed_target.raw,
-        session_id,
-        generation,
-        spawned_by_role: caller_role.clone(),
-        reply_to_role: caller_role,
-        scope,
-        pool_name: pool.name,
-        provider: pool.provider,
-        brief_path,
-        labels,
-        origin,
-    }))
+            pool_name: pool.name,
+            provider: pool.provider,
+            brief_path,
+            labels,
+            origin,
+        }))
+    };
+    match store_part() {
+        Err(e) => {
+            let _ = runner.archive(&archive_id);
+            Err(e)
+        }
+        ok => ok,
+    }
 }
