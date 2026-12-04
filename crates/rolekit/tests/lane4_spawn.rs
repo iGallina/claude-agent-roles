@@ -300,7 +300,8 @@ fn f91_roster_with_a_desk_section_loads_everywhere() {
     let b = Box_::sandbox();
     pool(&b, "build", "prov", 5);
     let mut ro = base_roster("", json!([]), "worker");
-    ro["desk"] = json!({"owner_role":"worker","creators":["worker"],"projects":["p1"],
+    ro["roles"]["owner"] = json!({"kind":"perennial"});
+    ro["desk"] = json!({"owner_role":"worker","creators":["owner"],"projects":["p1"],
                         "caps":{"per_role":3}});
     roster(&b, ro);
     for args in [vec!["list"], vec!["tick"]] {

@@ -51,12 +51,16 @@ fn dsk_01_only_authorized_creator_may_create_desk_item() {
         "client-a",
     ]);
     worker.assert_ok("DSK-1: spawn non-creator worker");
-    // `spawn` prints `spawned <role> session=<id> ...`; the test needs the id only.
-    let worker_id = worker
-        .out
-        .split_whitespace()
-        .find_map(|w| w.strip_prefix("session="))
-        .expect("DSK-1: spawn prints session=<id>");
+    // The session id lives on the active lease, not in the spawn output.
+    let worker_id = rusqlite::Connection::open(s.home().join("rolekit.db"))
+        .unwrap()
+        .query_row(
+            "SELECT holder_session_id FROM leases WHERE role_key = ?1 AND state = 'active'",
+            ["task-worker+fix-a"],
+            |r| r.get::<_, String>(0),
+        )
+        .expect("DSK-1: an active lease holds the spawned session");
+    let worker_id = worker_id.as_str();
 
     let payload = write_create_payload(
         &s,

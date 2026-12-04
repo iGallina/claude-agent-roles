@@ -97,11 +97,13 @@ fn session_on(s: &Sandbox, role: &str, scope: &str, provider: &str) -> String {
     let r = s.run(&["spawn", "--role", role, "--scope", scope, "--pool", scope]);
     assert!(r.code == 0, "spawn {role}: {}", r.combined());
     r.assert_ok(&format!("spawn {role}"));
-    r.out
-        .split_whitespace()
-        .find_map(|w| w.strip_prefix("session="))
-        .expect("spawn prints session=<id>")
-        .to_string()
+    let db = rusqlite::Connection::open(s.home().join("rolekit.db")).unwrap();
+    db.query_row(
+        "SELECT holder_session_id FROM leases WHERE role_key = ?1 AND state = 'active'",
+        [role],
+        |r| r.get::<_, String>(0),
+    )
+    .expect("an active lease holds the spawned session")
 }
 
 fn create(s: &Sandbox, p: &str) -> Run {
