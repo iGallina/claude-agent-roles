@@ -154,6 +154,12 @@ pub fn render_prompts(roles: &[(String, Role)]) -> BTreeMap<String, String> {
 
 /// The generated roster block: one row per role, in `order`.
 pub fn roster_block(roles: &[(String, Role)]) -> String {
+    roster_block_for(roles, &[])
+}
+
+/// `roster_block`, plus one row for each name in `extra` that has no role source (a roster role
+/// without a prompt, such as `owner-desk`).
+pub fn roster_block_for(roles: &[(String, Role)], extra: &[String]) -> String {
     let mut rs: Vec<&(String, Role)> = roles.iter().collect();
     rs.sort_by_key(|(n, r)| (r.order(), n.clone()));
     let mut s =
@@ -167,12 +173,19 @@ pub fn roster_block(roles: &[(String, Role)]) -> String {
             r.f("thinking")
         ));
     }
+    for n in extra {
+        s.push_str(&format!("| - | {n} | `{n}` | `-` | `-` |\n"));
+    }
     s.push_str(END);
     s
 }
 
 /// `protocol` with the text between the markers replaced by the roster block.
 pub fn render_protocol(protocol: &str, roles: &[(String, Role)]) -> Res<String> {
+    render_protocol_for(protocol, roles, &[])
+}
+
+fn render_protocol_for(protocol: &str, roles: &[(String, Role)], extra: &[String]) -> Res<String> {
     let (Some(a), Some(b)) = (protocol.find(BEGIN), protocol.find(END)) else {
         return fail(DRIFT, "PROTOCOL.md has no rolekit:roster markers");
     };
@@ -182,7 +195,7 @@ pub fn render_protocol(protocol: &str, roles: &[(String, Role)]) -> Res<String> 
     Ok(format!(
         "{}{}{}",
         &protocol[..a],
-        roster_block(roles),
+        roster_block_for(roles, extra),
         &protocol[b + END.len()..]
     ))
 }
@@ -237,17 +250,79 @@ pub fn render_embedded() -> Res<BTreeMap<String, String>> {
 }
 
 fn render_from(roles: &[(String, Role)], protocol: &str) -> Res<BTreeMap<String, String>> {
-    let mut out = render_prompts(roles);
-    out.insert("PROTOCOL.md".into(), render_protocol(protocol, roles)?);
+    render_from_roster(roles, protocol, None)
+}
+
+/// With a roster, only its roles get a prompt and a row; a roster role with no source gets a row.
+fn render_from_roster(
+    roles: &[(String, Role)],
+    protocol: &str,
+    roster: Option<&[String]>,
+) -> Res<BTreeMap<String, String>> {
+    let (kept, extra): (Vec<(String, Role)>, Vec<String>) = match roster {
+        None => (
+            roles
+                .iter()
+                .map(|(n, r)| (n.clone(), clone_role(r)))
+                .collect(),
+            vec![],
+        ),
+        Some(names) => (
+            roles
+                .iter()
+                .filter(|(n, _)| names.contains(n))
+                .map(|(n, r)| (n.clone(), clone_role(r)))
+                .collect(),
+            names
+                .iter()
+                .filter(|n| !roles.iter().any(|(m, _)| m == *n))
+                .cloned()
+                .collect(),
+        ),
+    };
+    let mut out = render_prompts(&kept);
+    out.insert(
+        "PROTOCOL.md".into(),
+        render_protocol_for(protocol, &kept, &extra)?,
+    );
     Ok(out)
 }
 
-/// `rolekit build [--check] [--root DIR] [--out DIR]`. Sources: `--root`, else `./roles` when it
+fn clone_role(r: &Role) -> Role {
+    Role {
+        fm: r.fm.clone(),
+        body: r.body.clone(),
+    }
+}
+
+/// The role names of a roster file (`{"roles": {<name>: ...}}`), sorted.
+fn roster_names(path: &Path) -> Res<Vec<String>> {
+    let text = std::fs::read_to_string(path)
+        .or_else(|e| fail(DRIFT, format!("{}: {e}", path.display())))?;
+    let v: serde_json::Value =
+        serde_json::from_str(&text).or_else(|e| fail(DRIFT, format!("{}: {e}", path.display())))?;
+    match v.get("roles").and_then(|r| r.as_object()) {
+        Some(m) => Ok(m.keys().cloned().collect()),
+        None => fail(DRIFT, format!("{}: no \"roles\" object", path.display())),
+    }
+}
+
+/// A file `build` may replace: it is absent, or it carries a generated-file note.
+fn is_generated(rel: &str, text: &str) -> bool {
+    if rel == "PROTOCOL.md" {
+        text.contains(BEGIN)
+    } else {
+        text.contains("Generated from roles/")
+    }
+}
+
+/// `rolekit build [--check] [--root DIR] [--out DIR] [--roster FILE]`. Sources: `--root`, else `./roles` when it
 /// exists, else the copy embedded in the binary. Output goes to `--out`, else the source checkout
 /// (else the current directory). `--check` exits 1 when a file there is stale.
 pub fn main(args: &[String]) -> Res<i32> {
     let mut check = false;
-    let (mut root, mut out): (Option<PathBuf>, Option<PathBuf>) = (None, None);
+    let (mut root, mut out, mut roster): (Option<PathBuf>, Option<PathBuf>, Option<PathBuf>) =
+        (None, None, None);
     let mut it = args.iter();
     while let Some(a) = it.next() {
         let slot = match a.as_str() {
@@ -257,6 +332,7 @@ pub fn main(args: &[String]) -> Res<i32> {
             }
             "--root" => &mut root,
             "--out" => &mut out,
+            "--roster" => &mut roster,
             other => return fail(USAGE, format!("rolekit build: unknown argument {other:?}")),
         };
         match it.next() {
@@ -265,13 +341,45 @@ pub fn main(args: &[String]) -> Res<i32> {
         }
     }
     let cwd = std::env::current_dir().or_else(|e| fail(ERR, e.to_string()))?;
-    let (rendered, source) = match root {
-        Some(r) => (render_all(&r)?, r),
-        None if cwd.join("roles").is_dir() => (render_all(&cwd)?, cwd.clone()),
-        None => (render_embedded()?, cwd.clone()),
+    let names = roster.as_deref().map(roster_names).transpose()?;
+    let from_checkout = |r: &Path| -> Res<BTreeMap<String, String>> {
+        let roles = load_roles(&r.join("roles"))?;
+        let p = std::fs::read_to_string(r.join("PROTOCOL.md"))
+            .or_else(|e| fail(DRIFT, format!("PROTOCOL.md: {e}")))?;
+        render_from_roster(&roles, &p, names.as_deref())
     };
-    let dest = out.unwrap_or(source);
+    let (rendered, source) = match root {
+        Some(r) => (from_checkout(&r)?, Some(r)),
+        None if cwd.join("roles").is_dir() => (from_checkout(&cwd)?, Some(cwd.clone())),
+        None => (
+            render_from_roster(&embedded_roles()?, EMBEDDED_PROTOCOL, names.as_deref())?,
+            None,
+        ),
+    };
+    // GEN-1: the embedded sources go only where `--out` says, never into the current directory.
+    let Some(dest) = out.or(source) else {
+        return crate::error::refuse_why(
+            "GEN-1",
+            "build has no roles/ directory here and no --out",
+            "rolekit build --out <dir>",
+        );
+    };
     let mut stale = vec![];
+    for (rel, text) in &rendered {
+        if let Ok(old) = std::fs::read_to_string(dest.join(rel))
+            && old != *text
+            && !is_generated(rel, &old)
+        {
+            return crate::error::refuse_why(
+                "GEN-1",
+                format!(
+                    "{} exists and has no generated-file note",
+                    dest.join(rel).display()
+                ),
+                "rolekit build --out <an empty directory>",
+            );
+        }
+    }
     for (rel, text) in &rendered {
         let target = dest.join(rel);
         if std::fs::read_to_string(&target).ok().as_deref() == Some(text) {
@@ -296,6 +404,9 @@ pub fn main(args: &[String]) -> Res<i32> {
         stale.len(),
         rendered.len() - stale.len()
     );
+    if let Some(n) = &names {
+        println!("roster: {} role(s): {}", n.len(), n.join(" "));
+    }
     Ok(OK)
 }
 

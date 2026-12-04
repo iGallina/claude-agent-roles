@@ -16,10 +16,12 @@ struct Run {
 
 impl Sandbox {
     fn new() -> Sandbox {
-        Sandbox {
+        let s = Sandbox {
             home: tempfile::tempdir().unwrap(),
             user: tempfile::tempdir().unwrap(),
-        }
+        };
+        assert_eq!(s.run(&["init", "--sandbox"]).code, 0);
+        s
     }
     fn home(&self) -> &Path {
         self.home.path()
@@ -51,11 +53,11 @@ impl Sandbox {
     fn run(&self, args: &[&str]) -> Run {
         self.run_env(args, &[])
     }
+    /// `list --json --all`: `entries` (active leases) and `history`.
     fn state(&self) -> serde_json::Value {
-        serde_json::from_str(
-            &std::fs::read_to_string(self.home().join("assignments.json")).unwrap(),
-        )
-        .unwrap()
+        let r = self.run(&["list", "--json", "--all"]);
+        assert_eq!(r.code, 0, "{}", r.err);
+        serde_json::from_str(&r.out).unwrap()
     }
 }
 
@@ -71,7 +73,7 @@ fn set_then_resolve_then_retire() {
     let a = s.agent(&[]);
     let r = s.run(&set_args(WORKER, &a));
     assert_eq!(r.code, 0, "{}", r.err);
-    let e = &s.state()["entries"][WORKER];
+    let e = &s.state()["entries"][0];
     assert_eq!(
         (e["id"].as_str(), e["kind"].as_str(), e["set_at"].as_str()),
         (
@@ -165,7 +167,7 @@ fn sweep_moves_archived_ephemeral_entries_to_history() {
     Fake::persisted(s.home()).unwrap().archive(&a).unwrap();
     assert_eq!(s.run(&["sweep"]).out, "swept 1\n");
     assert_eq!(s.run(&["sweep"]).out, "swept 0\n");
-    assert!(s.state()["entries"].as_object().unwrap().is_empty());
+    assert!(s.state()["entries"].as_array().unwrap().is_empty());
 }
 
 #[test]
@@ -202,30 +204,15 @@ fn a_bad_clock_value_is_an_error_not_a_fallback() {
 fn a_corrupt_store_is_reported_and_left_untouched() {
     let s = Sandbox::new();
     let a = s.agent(&[]);
-    std::fs::write(s.home().join("assignments.json"), "{not json").unwrap();
+    for f in ["rolekit.db-wal", "rolekit.db-shm"] {
+        let _ = std::fs::remove_file(s.home().join(f));
+    }
+    std::fs::write(s.home().join("rolekit.db"), "{not a database").unwrap();
     let r = s.run(&set_args(WORKER, &a));
-    assert_eq!(r.code, 1);
-    assert!(r.err.contains("corrupt"));
+    assert_eq!(r.code, 1, "{}", r.err);
     assert_eq!(
-        std::fs::read_to_string(s.home().join("assignments.json")).unwrap(),
-        "{not json"
-    );
-}
-
-#[test]
-fn a_crash_between_temp_file_and_rename_keeps_the_old_state() {
-    let s = Sandbox::new();
-    let (a, b) = (s.agent(&[]), s.agent(&[]));
-    assert_eq!(s.run(&set_args(WORKER, &a)).code, 0);
-    let before = std::fs::read_to_string(s.home().join("assignments.json")).unwrap();
-    let r = s.run_env(
-        &set_args("task-worker+other", &b),
-        &[("ROLEKIT_FAULT_AFTER_TEMP", "1")],
-    );
-    assert_eq!(r.code, 70);
-    assert_eq!(
-        std::fs::read_to_string(s.home().join("assignments.json")).unwrap(),
-        before
+        std::fs::read_to_string(s.home().join("rolekit.db")).unwrap(),
+        "{not a database"
     );
 }
 

@@ -33,6 +33,14 @@ class ScannerMechanics(unittest.TestCase):
                 kinds = {h.kind for h in leak_scan.scan_text(text)}
                 self.assertIn(name, kinds, f"{name} not flagged")
 
+    def test_private_tool_names_are_flagged(self):
+        samples = ["the pa" + "seo-inbox script", "run rotate" + ".py now", "see watched" + ".json", "read blocked" + ".json",
+                   "see later" + ".json", "a staging" + ".jsonl file", "the decisions" + "-check tool", "Sub" + "-Triage path",
+                   "the pa" + "seo-home shim", "the readers" + "_watch script"]
+        for text in samples:
+            with self.subTest(text=text):
+                self.assertIn("private tool name", {h.kind for h in leak_scan.scan_text(text)})
+
     def test_reports_line_numbers(self):
         found = leak_scan.scan_text("ok\nok\ncall me at a" + "@" + "b.example\n")
         self.assertEqual([f.line for f in found], [3])

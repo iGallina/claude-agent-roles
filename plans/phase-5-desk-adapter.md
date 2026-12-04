@@ -18,12 +18,12 @@ Summary: Phase 5 connects `rolekit` to live harnesses with the `paseo` and `cli`
 
 Each item retires in the same change as its own shadow match, and not before:
 
-- `blocked.json`
+- the legacy blocked list
 - the legacy hand-kept owner-decisions file (the generated `desk.md` replaces it)
-- `later.json`
-- `staging.jsonl`
-- `decisions-check.py`
-- the Sub-Triage owner path
+- the legacy later list
+- the legacy staging file
+- the legacy decision-list checker script
+- the triage-session owner path
 
 ## Dependencies
 

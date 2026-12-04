@@ -43,14 +43,14 @@ Names are in the Field names table of `SPEC.md`. This table adds the SQLite type
 
 ## Retires
 
-In the same change, after the exit test passes: `readers_watch.py`, the reader-to-Account-Manager wakes, and the supervisor session ids in `watched.json`.
+In the same change, after the exit test passes: the pre-existing reader monitor script, the reader-to-Account-Manager wakes, and the supervisor session ids in its watch list.
 
 ## Drill: `rolekit drill blind-reader`
 
 The plan requires: one ok beat with count 0 leaves `ok`. Clock +3 intervals: `tick` prints exactly one alarm, and a second `tick` prints none. 20 failed beats: one alarm, zero model wakes. One ok beat: one recovery line with the cursor. With `ROLEKIT_HOME` unset, every command exits non-zero.
 
 1. Unset `ROLEKIT_HOME`. Run `rolekit tick`, `rolekit beat demo --ok --count 0 --proof p0` and `rolekit drill blind-reader`. Each one exits non-zero and writes no file.
-2. Run `rolekit init --sandbox`. Register `reader-a` with `--scope default --interval 300 --late-after 3`.
+2. Set `ROLEKIT_HOME` to a fresh temporary directory. Run `rolekit init --sandbox`. Register `reader-a` with `--scope default --interval 300 --late-after 3`.
 3. At `T0`, run `rolekit beat reader-a --ok --count 0 --proof cursor-0`. State is `ok`, `last_beat_kind` is `ok`, `last_count` is 0, and no alarm prints.
 4. Run `rolekit tick --now T0+901s`. State is `late`. Stdout has exactly one line `ALARM reader-a late`.
 5. Run `rolekit tick --now T0+1201s`. Stdout has no `ALARM` line. `repeat_count` is 1. The `fake` adapter counts 0 model wakes.
@@ -68,9 +68,9 @@ The plan requires: one ok beat with count 0 leaves `ok`. Clock +3 intervals: `ti
 | GEN-3 | `cargo test cli::exit_codes_0_2_1` |
 | GEN-4 | `cargo test cli::version_prints_sha` |
 | GEN-5 | `drill blind-reader` steps 4 and 5 |
-| KEY-1 | `cargo test key::label_rules` |
-| KEY-2 | `cargo test key::length_limit` |
-| KEY-3 | `cargo test key::refuses_session_id_shapes` |
+| KEY-1 | `cargo test key::tests::label_rules` |
+| KEY-2 | `cargo test key::tests::length_limit` |
+| KEY-3 | `cargo test key::tests::refuses_session_id_shapes` |
 | STO-1 | `cargo test store::one_wal_file` |
 | STO-2 | `cargo test store::scope_not_empty` |
 | STO-3 | `cargo test store::events_append_only` |

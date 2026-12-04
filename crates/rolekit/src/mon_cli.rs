@@ -177,11 +177,27 @@ pub fn run(home: &Path, cmd: &str, rest: &[String]) -> Res<i32> {
             if !f.pos.is_empty() {
                 return fail(ERR, "tick takes only --now");
             }
+            if f.vals.len() > 1 {
+                return fail(ERR, "tick takes --now once");
+            }
             let at = match f.val("--now") {
-                Some(t) => clock::parse_rfc3339(t).ok_or_else(|| Fail {
-                    code: ERR,
-                    msg: format!("--now is not an RFC 3339 time: {t:?}"),
-                })?,
+                Some(t) => {
+                    // GEN-5: the operator sets the clock of a tick; a session does not.
+                    if std::env::var("ROLEKIT_SESSION").is_ok_and(|s| !s.is_empty()) {
+                        return crate::error::refuse_why(
+                            "GEN-5",
+                            "a session does not set the clock",
+                            "rolekit tick",
+                        );
+                    }
+                    let at = clock::parse_rfc3339(t).ok_or_else(|| Fail {
+                        code: ERR,
+                        msg: format!("--now is not an RFC 3339 time: {t:?}"),
+                    })?;
+                    // One clock for the whole tick: the ledger, lifecycle, spawn and desk parts too.
+                    clock::set_now(at);
+                    at
+                }
                 None => clock::now_secs()?,
             };
             print_all(monitor::tick(&mut db::open(home)?, at, Quiet::from_env()?)?)

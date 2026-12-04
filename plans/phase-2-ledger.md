@@ -20,8 +20,8 @@ Summary: Phase 2 adds `roster`, `leases`, `messages` and the session verbs that 
 In the same change, after each exit test passes:
 
 - the JSONL queue for each session id
-- `paseo-inbox.py` (shadow first)
-- session ids written in briefs
+- the legacy inbox script (shadow first)
+- hard-coded session ids in briefs and scripts
 
 ## Dependencies
 
@@ -100,6 +100,6 @@ The plan requires the replay of the 3 audited cases: `two-way` gives `PROCEED` w
 ## Exit test
 
 1. `cargo test`, `rolekit drill lost-reply` and `rolekit drill door-replay` pass on the installed binary.
-2. Shadow: `paseo-inbox.py` writes through `rolekit`. The row counts for each role match the JSONL counts each day before the cutover. Two queues never deliver at the same time. The transitions after the cutover are exported for a rollback.
+2. Shadow: the legacy inbox script writes through `rolekit`. The row counts for each role match the JSONL counts each day before the cutover. Two queues never deliver at the same time. The transitions after the cutover are exported for a rollback.
 3. Live for 7 days: 0 sends to a `retired` session, `hops_per_ask` at most 2 for `one-way` asks, and `two_way_reached_owner` = 0.
 4. The three items under "Retires" are deleted in the same change.

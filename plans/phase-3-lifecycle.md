@@ -15,7 +15,7 @@ Summary: Phase 3 puts each rotation and each archive under `rolekit tick` and th
 
 ## Retires
 
-In the same change, after the exit test passes: `rotate.py` (the rotation skill becomes a thin wrapper first), the closer rule table, and `rotations.jsonl`.
+In the same change, after the exit test passes: the legacy rotation script (the rotation skill becomes a thin wrapper first), the closer rule table, and `rotations.jsonl`.
 
 ## Dependencies
 

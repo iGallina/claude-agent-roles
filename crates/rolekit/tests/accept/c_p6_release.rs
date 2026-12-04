@@ -147,9 +147,12 @@ fn rel_03_ci_workflow_runs_cargo_drills_python_and_leak_scan() {
         "desk-flood",
         "bad-summarizer",
     ] {
+        let script = fs::read_to_string(repo_root().join("scripts/second_adopter.sh"))
+            .expect("read second_adopter.sh");
         assert!(
-            ci.contains(drill) || ci.contains("second-adopter") || ci.contains("drill"),
-            "REL-3: ci.yml must run drill `{drill}`:\n{ci}"
+            ci.contains(&format!("drill {drill}"))
+                || (ci.contains("second_adopter.sh") && script.contains(drill)),
+            "REL-3: ci.yml must run drill `{drill}`, itself or through second_adopter.sh:\n{ci}"
         );
     }
     assert!(
