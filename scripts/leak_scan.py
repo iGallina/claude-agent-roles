@@ -25,6 +25,8 @@ GENERIC = {
     "home path": re.compile("/Us" + "ers/|/ho" + "me/[a-z]|\\bC:\\\\Us" + "ers\\\\"),
     "tilde path": re.compile("(?<![\\w.])~" + "/"),
     "phone": re.compile(r"(?<![\w.-])(?:\+\d[\d\s().-]{8,}\d|\(?\d{2,4}\)?[\s.-]\d{3,5}[\s.-]\d{3,5})(?![\w.-])"),
+    # names of private operator tools; built from halves so this file does not match itself
+    "private tool name": re.compile("pa" + "seo-(?:inbox|home)|readers" + "_watch|rotate" + r"\.py|watched" + r"\.json|blocked" + r"\.json|later" + r"\.json|staging" + r"\.jsonl|decisions" + "-check|Sub" + "-Triage"),
     "slack token": re.compile(r"\bxox[abprs]-"),
     "api key": re.compile(r"\bsk-[A-Za-z0-9_-]{16,}|\bgh[pousr]_[A-Za-z0-9]{20,}|\bgithub_pat_|\bAKIA[0-9A-Z]{16}\b"),
     "private key": re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----"),

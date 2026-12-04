@@ -43,7 +43,7 @@ Names are in the Field names table of `SPEC.md`. This table adds the SQLite type
 
 ## Retires
 
-In the same change, after the exit test passes: `readers_watch.py`, the reader-to-Account-Manager wakes, and the supervisor session ids in `watched.json`.
+In the same change, after the exit test passes: the pre-existing reader monitor script, the reader-to-Account-Manager wakes, and the supervisor session ids in its watch list.
 
 ## Drill: `rolekit drill blind-reader`
 

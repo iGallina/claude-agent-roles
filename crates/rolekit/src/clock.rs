@@ -50,7 +50,7 @@ pub fn now() -> Res<String> {
     now_secs().map(rfc3339)
 }
 
-/// `YYYY-MM-DDTHH:MM:SS` followed by `Z`, `±HHMM` or `±HH:MM` (`rfc3339` writes `Z`; `rotate.py`
+/// `YYYY-MM-DDTHH:MM:SS` followed by `Z`, `±HHMM` or `±HH:MM` (`rfc3339` writes `Z`; the legacy rotation script
 /// writes `%z`, e.g. `-0300`) to seconds since the epoch in UTC (UTC = local minus offset).
 /// Anything else: `None`.
 pub fn parse_rfc3339(s: &str) -> Option<i64> {
