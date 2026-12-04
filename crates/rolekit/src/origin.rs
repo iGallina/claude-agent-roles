@@ -123,7 +123,11 @@ pub fn after_ask(
     let dir = home.join("payloads");
     std::fs::create_dir_all(&dir).map_err(|e| io("payloads", e))?;
     let dest = dir.join(format!("ask-{}.json", m.id));
-    std::fs::copy(options_path, &dest).map_err(|e| io(options_path, e))?;
+    // N-06: a repeat `ask` with the same idempotency key returns the first row; the bytes that an
+    // approval binds stay the bytes of the first call.
+    if !dest.exists() {
+        std::fs::copy(options_path, &dest).map_err(|e| io(options_path, e))?;
+    }
     let dest = dest.to_string_lossy().to_string();
     let hash = sha_file(&dest)?;
     conn.execute(
@@ -315,6 +319,8 @@ pub fn mark_reversible(l: &Ledger, who: &Caller, key: &str) -> Res<()> {
             params![ask.id, l.now_text()],
         )
         .map_err(db)?;
+    l.events
+        .record("door_marked", &ask.scope, &format!("{key} reversible"));
     Ok(())
 }
 
@@ -325,12 +331,13 @@ pub fn false_one_way(conn: &Connection) -> Res<i64> {
 }
 
 /// `rolekit decided` (DOOR-4, DOOR-11): each `decided` row with its undo, until `override_until`.
-pub fn decided_lines(conn: &Connection, now: i64) -> Res<Vec<String>> {
+/// A session sees the rows of its own scope only (STO-2); the operator (`None`) sees all.
+pub fn decided_lines(conn: &Connection, now: i64, scope: Option<&str>) -> Res<Vec<String>> {
     let mut st = conn
-        .prepare("SELECT id, decided FROM messages WHERE kind = 'ask' AND decided IS NOT NULL ORDER BY id")
+        .prepare("SELECT id, decided FROM messages WHERE kind = 'ask' AND decided IS NOT NULL AND (?1 IS NULL OR scope = ?1) ORDER BY id")
         .map_err(db)?;
     let rows: Vec<(i64, String)> = st
-        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+        .query_map([scope], |r| Ok((r.get(0)?, r.get(1)?)))
         .map_err(db)?
         .collect::<Result<_, _>>()
         .map_err(db)?;

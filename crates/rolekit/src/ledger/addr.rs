@@ -33,6 +33,12 @@ pub fn parse(s: &str) -> Res<&str> {
             ),
         ));
     }
+    if s.bytes().any(|c| c.is_ascii_uppercase()) {
+        return Err(refuse(
+            "KEY-3",
+            format!("{s:?} has an uppercase letter; a role key is lowercase (see SPEC Section 3)"),
+        ));
+    }
     if !is_role_key(s) {
         return Err(refuse(
             "KEY-1",

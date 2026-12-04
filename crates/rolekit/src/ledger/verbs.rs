@@ -338,6 +338,16 @@ pub fn answer(
     let Some(ask) = get(l, id)? else {
         return Err(refuse("VRB-1", format!("no row {id}")));
     };
+    // DOOR-5 (D4): the word of a session never closes a one-way ask: its way out is the approval
+    // origin (`approval record`), and the parent escalates.
+    if ask.door.as_deref() == Some("one-way") {
+        return Err(refuse(
+            "DOOR-5",
+            format!(
+                "row {id} is a one-way ask: an answer does not close it. valid: rolekit escalate --payload <PATH>"
+            ),
+        ));
+    }
     if ask.to_role.as_deref() != Some(lease.role_key.as_str()) {
         return Err(refuse(
             "VRB-1",
@@ -409,27 +419,43 @@ pub fn escalate(l: &Ledger, who: &Caller, payload_path: &str, key: Option<&str>)
     )
 }
 
-/// SPN-4, SPN-6: a new session needs a pool that is open, has room and allows the scope. A store
-/// with no pool has no gate (the roster alone admits, as `rolekit spawn` does with no pool file).
-fn pool_gate(l: &Ledger, scope: &str) -> Res<()> {
-    let pools = crate::pools::list_pools(l.conn)?;
+/// SPN-2, SPN-4, SPN-6: a new session needs a pool that allows the scope, is open and has room.
+/// The pool it returns takes the new key (`pools::bind_pool`). A store with no pool has no gate
+/// (the roster alone admits, as `rolekit spawn` does with no pool file): `None`.
+pub fn pool_for(
+    conn: &rusqlite::Connection,
+    now: i64,
+    scope: &str,
+) -> Res<Option<crate::pools::Pool>> {
+    let pools = crate::pools::list_pools(conn)?;
     if pools.is_empty() {
-        return Ok(());
+        return Ok(None);
     }
-    let mut why = format!("no pool allows scope {scope:?}");
-    for p in pools.iter().filter(|p| p.allows_scope(scope)) {
-        match p.is_closed_at(l.now)? {
-            Some(until) => why = format!("pool {:?} is closed until {until}", p.name),
-            None if p.has_capacity() => return Ok(()),
+    let mut why = ("SPN-2", format!("no pool allows scope {scope:?}"));
+    for p in pools.into_iter().filter(|p| p.allows_scope(scope)) {
+        match p.is_closed_at(now)? {
+            Some(until) => {
+                why = (
+                    "SPN-4",
+                    format!("pool {:?} is closed until {until}", p.name),
+                )
+            }
+            None if p.has_capacity() => return Ok(Some(p)),
             None => {
-                why = format!(
-                    "pool {:?} reached its work-in-progress limit ({}/{})",
-                    p.name, p.active_wip, p.wip_limit
+                why = (
+                    "SPN-6",
+                    format!(
+                        "pool {:?} reached its work-in-progress limit ({}/{})",
+                        p.name, p.active_wip, p.wip_limit
+                    ),
                 )
             }
         }
     }
-    Err(refuse("SPN-4", format!("{why}. valid: rolekit pool list")))
+    Err(refuse(
+        why.0,
+        format!("{}. valid: rolekit pool list", why.1),
+    ))
 }
 
 /// `delegate --role <ROLE_KEY> --payload <PATH>`: the only verb that names a receiver, and it names
@@ -465,22 +491,37 @@ pub fn delegate_re(
     // F-26: every gate runs before the row exists and before a session starts.
     match leases::active(l.conn, role)? {
         Some(held) => {
-            if held
-                .spawned_by_role
-                .as_deref()
-                .is_some_and(|p| p != lease.role_key)
-            {
+            if held.spawned_by_role.as_deref() != Some(lease.role_key.as_str()) {
                 return Err(refuse(
                     "SPN-1",
                     format!(
                         "{role} belongs to {}, not to {}. valid: rolekit escalate --payload <PATH>",
-                        held.spawned_by_role.unwrap_or_default(),
+                        held.spawned_by_role.as_deref().unwrap_or("no parent"),
                         lease.role_key
                     ),
                 ));
             }
+            if held.scope != lease.scope {
+                return Err(refuse(
+                    "SPN-2",
+                    format!(
+                        "{role} is in scope {:?}, the caller in scope {:?}. valid: rolekit escalate --payload <PATH>",
+                        held.scope, lease.scope
+                    ),
+                ));
+            }
         }
-        None => pool_gate(l, &lease.scope)?,
+        None => {
+            if leases::is_rotating(l.conn, role)? {
+                return Err(refuse(
+                    "LSE-1",
+                    format!(
+                        "{role} is rotating: it holds the key until the rotation ends. valid: rolekit status"
+                    ),
+                ));
+            }
+            pool_for(l.conn, l.now, &lease.scope)?;
+        }
     }
     let parent = current_parent(l, lease, re)?;
     enqueue(

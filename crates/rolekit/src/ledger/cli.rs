@@ -276,18 +276,29 @@ fn run(cmd: &str, rest: &[String], home: &Path, runner: &dyn Runner) -> Res<i32>
                         .or_else(|_| fail(crate::error::USAGE, "--re is not a row id"))
                 })
                 .transpose()?;
-            let row = verbs::delegate_re(&l, &who, role, need(&p, "--payload")?, key, re)?;
-            crate::origin::brief_with_origin(&conn, home, &row)?;
-            if let Err(e) = crate::wiring::spawn_child(&conn, runner, who.lease("delegate")?, role)
-            {
-                // The row was enqueued first; a session that did not start leaves no row behind.
-                let _ = conn.execute(
-                    "DELETE FROM messages WHERE id = ?1 AND status = 'queued'",
-                    [row.id],
-                );
-                return Err(e);
-            }
-            println!("row {}", row.id)
+            // One write transaction: the row, the session, the pool slot and the lease commit
+            // together, so a refused or failed start leaves no row and no live session.
+            let spawn_roster =
+                crate::spawn::spec::SpawnRoster::from_roster(&crate::state::Roster::load(home)?);
+            conn.execute_batch("BEGIN IMMEDIATE").map_err(super::db)?;
+            let done = (|| -> Res<verbs::Msg> {
+                let row = verbs::delegate_re(&l, &who, role, need(&p, "--payload")?, key, re)?;
+                crate::origin::brief_with_origin(&conn, home, &row)?;
+                let row = verbs::get(&l, row.id)?.expect("row exists");
+                let brief = row.payload_path.clone().unwrap_or_default();
+                crate::wiring::spawn_child(
+                    &conn,
+                    runner,
+                    &spawn_roster,
+                    who.lease("delegate")?,
+                    role,
+                    &brief,
+                )?;
+                Ok(row)
+            })();
+            let end = if done.is_ok() { "COMMIT" } else { "ROLLBACK" };
+            conn.execute_batch(end).map_err(super::db)?;
+            println!("row {}", done?.id)
         }
         "pending" => {
             for m in verbs::pending(&l, &who)? {

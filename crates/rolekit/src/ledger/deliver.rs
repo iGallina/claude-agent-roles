@@ -119,15 +119,30 @@ pub fn deliver(l: &Ledger) -> Res<Delivery> {
             out.refused.push(f.msg);
             continue;
         }
-        let session = lease
-            .holder_session_id
-            .as_deref()
-            .expect("an active lease has a holder");
+        // Test-only fault (LSE-4): a retire between the lease read and the claim.
+        if crate::clock::sandbox_env("ROLEKIT_FAULT_RETIRE_BEFORE_CLAIM")
+            .is_some_and(|v| v == to.as_str())
+        {
+            leases::retire(l.conn, &to, &l.now_text())?;
+        }
+        let lease_generation = lease.generation;
         // MSG-2: claim the row under the write lock, send, then commit. A second `deliver` waits for
         // the lock and finds the row delivered; a crash before the commit rolls back and the
         // restart sends the same delivery id.
         l.conn.execute_batch("BEGIN IMMEDIATE").map_err(db)?;
         let step = (|| -> Res<bool> {
+            // LSE-4: the holder is read again under the lock; a retire or a rebind since the first
+            // read means this pass sends nothing, and the next `deliver` finds the new holder.
+            let Some(lease) = leases::active(l.conn, &to)? else {
+                return Ok(false);
+            };
+            if lease.generation != lease_generation {
+                return Ok(false);
+            }
+            let session = lease
+                .holder_session_id
+                .as_deref()
+                .expect("an active lease has a holder");
             let again = get_status(l, m.id)?;
             let fresh = match again.as_str() {
                 "queued" => true,
@@ -147,7 +162,7 @@ pub fn deliver(l: &Ledger) -> Res<Delivery> {
                 return Ok(false);
             }
             // Test-only fault (MSG-2): a crash after the adapter send, before the delivery commit.
-            if std::env::var_os("ROLEKIT_FAULT_BEFORE_DELIVERY_COMMIT").is_some() {
+            if crate::clock::sandbox_env("ROLEKIT_FAULT_BEFORE_DELIVERY_COMMIT").is_some() {
                 eprintln!("rolekit: injected fault before the delivery commit");
                 std::process::exit(70);
             }

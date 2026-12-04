@@ -18,7 +18,7 @@ const SQL: &str = "CREATE TABLE IF NOT EXISTS holders (
 
 /// The store with the `holders` table.
 pub fn open(home: &Path) -> Res<Connection> {
-    let conn = crate::ledger::open(home)?;
+    let conn = crate::ledger::open_existing(home)?;
     conn.execute_batch(SQL).map_err(db)?;
     Ok(conn)
 }
