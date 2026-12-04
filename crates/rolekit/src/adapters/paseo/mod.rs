@@ -108,6 +108,30 @@ pub trait Daemon {
     fn inspect(&self, id: &str) -> Res<Inspected>;
     fn archive(&self, id: &str) -> Res<()>;
     fn events(&self, cursor: u64) -> Res<(Vec<Obs>, u64)>;
+    /// The turn ends after `cursor`: the session and the text it ended its turn with (DSK-26).
+    /// A daemon that reads no turn text returns none.
+    fn turn_ends(&self, cursor: u64) -> Res<Vec<TurnEnd>> {
+        let _ = cursor;
+        Ok(vec![])
+    }
+}
+
+/// One session turn end: the session and the text of its last message.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TurnEnd {
+    pub session: String,
+    pub text: String,
+}
+
+/// What the desk check made of one turn end (DSK-26, F-101).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TurnVerdict {
+    /// The turn passes: no question to the owner outside the desk.
+    Passed,
+    /// The turn asks the owner outside the desk; the session got the refusal.
+    Refused { role_key: String },
+    /// A retired, vacant or unknown session: nothing to check or send.
+    Ignored,
 }
 
 #[derive(Deserialize)]
@@ -138,6 +162,7 @@ struct FxEvent {
     age_secs: Option<u64>,
     call: Option<String>,
     model: Option<String>,
+    text: Option<String>,
 }
 
 /// A recorded run. `sent` counts each `message` call by session, so a test can prove that a
@@ -297,6 +322,18 @@ impl Daemon for Replay {
             self.fx.events[from..].iter().filter_map(event).collect(),
             self.fx.events.len() as u64,
         ))
+    }
+
+    fn turn_ends(&self, cursor: u64) -> Res<Vec<TurnEnd>> {
+        let from = (cursor as usize).min(self.fx.events.len());
+        Ok(self.fx.events[from..]
+            .iter()
+            .filter(|e| e.kind == "turn_end")
+            .map(|e| TurnEnd {
+                session: sid(e.session.as_deref().unwrap_or_default()),
+                text: e.text.clone().unwrap_or_default(),
+            })
+            .collect())
     }
 }
 
@@ -644,6 +681,35 @@ impl<D: Daemon> PaseoAdapter<D> {
             next,
         ))
     }
+
+    /// F-101 (DSK-26): each session turn end after `cursor` goes through the desk check, the one
+    /// `rolekit desk check-turn` runs. A text that asks the owner outside the desk is refused: the
+    /// session gets the refusal text and no other answer. A URL with a `?` passes.
+    pub fn check_turn_ends(&self, cursor: u64) -> Res<Vec<(TurnEnd, TurnVerdict)>> {
+        let mut out = Vec::new();
+        for turn in self.daemon.turn_ends(cursor)? {
+            let role = self
+                .leases
+                .lock()
+                .unwrap()
+                .get(&turn.session)
+                .filter(|l| l.state == LeaseState::Active)
+                .map(|l| l.role_key.clone());
+            let verdict = match role {
+                None => TurnVerdict::Ignored,
+                Some(role_key) => match crate::desk_executor::exec_cli::check_turn_text(&turn.text)
+                {
+                    Ok(()) => TurnVerdict::Passed,
+                    Err(refusal) => {
+                        self.send(&turn.session, &refusal.msg)?;
+                        TurnVerdict::Refused { role_key }
+                    }
+                },
+            };
+            out.push((turn, verdict));
+        }
+        Ok(out)
+    }
 }
 
 impl<D: Daemon> Adapter for PaseoAdapter<D> {
@@ -765,7 +831,7 @@ mod tests {
                 Reaction::Ignore,
             ]
         );
-        assert_eq!(next, 6);
+        assert_eq!(next, 8);
         assert!(a.observe_reacting(next).unwrap().0.is_empty());
     }
 

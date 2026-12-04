@@ -205,7 +205,11 @@ impl Roster {
     fn check_desk_creators(&self, from: &str) -> Res<()> {
         let creators = self.desk.iter().filter_map(|d| d.creators.as_ref());
         for name in creators.flatten() {
-            if self.roles.get(name).is_some_and(|r| r.kind == Kind::Ephemeral) {
+            if self
+                .roles
+                .get(name)
+                .is_some_and(|r| r.kind == Kind::Ephemeral)
+            {
                 return fail(
                     DRIFT,
                     format!(

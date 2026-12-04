@@ -107,13 +107,21 @@ fn f97_a_promoted_item_keeps_its_created_at_and_the_ceiling_holds() {
     }
     let created: Vec<(String, Value)> = items(&s)
         .iter()
-        .map(|i| (i["key"].as_str().unwrap().to_string(), i["created_at"].clone()))
+        .map(|i| {
+            (
+                i["key"].as_str().unwrap().to_string(),
+                i["created_at"].clone(),
+            )
+        })
         .collect();
     s.set_now("2026-02-01T12:00:01Z");
     s.run(&["tick"]).assert_ok("tick");
     let after = items(&s);
     let queued = after.iter().filter(|i| i["queued"] == true).count();
-    assert!(queued >= 20, "at most 10 promoted in one tick, {queued} left queued");
+    assert!(
+        queued >= 20,
+        "at most 10 promoted in one tick, {queued} left queued"
+    );
     for i in &after {
         let key = i["key"].as_str().unwrap();
         let was = &created.iter().find(|(k, _)| k == key).unwrap().1;
@@ -143,11 +151,27 @@ fn f104_the_owner_flow_for_a_widening_approval_is_in_the_docs() {
 fn f03_desk_refusals_name_an_id_and_a_valid_command() {
     let s = with_roster();
     let cases: Vec<Vec<&str>> = vec![
-        vec!["desk", "advisor", "rule", "--scope", "client-a", "--slice", "proj-a:x", "--direction", "sideways"],
-        vec!["desk", "advisor", "record", "--scope", "client-a", "--slice", "nonsense"],
-        vec!["desk", "advisor", "bogus", "--scope", "client-a", "--slice", "proj-a:x"],
+        vec![
+            "desk",
+            "advisor",
+            "rule",
+            "--scope",
+            "client-a",
+            "--slice",
+            "proj-a:x",
+            "--direction",
+            "sideways",
+        ],
+        vec![
+            "desk", "advisor", "record", "--scope", "client-a", "--slice", "nonsense",
+        ],
+        vec![
+            "desk", "advisor", "bogus", "--scope", "client-a", "--slice", "proj-a:x",
+        ],
         vec!["desk", "exec", "--scope", "client-a"],
-        vec!["desk", "answer", "--scope", "client-a", "--key", "X", "--choice", "zz"],
+        vec![
+            "desk", "answer", "--scope", "client-a", "--key", "X", "--choice", "zz",
+        ],
         vec!["desk", "deliver"],
         vec!["desk", "resolve"],
         vec!["desk", "check-turn"],
@@ -156,9 +180,14 @@ fn f03_desk_refusals_name_an_id_and_a_valid_command() {
         let r = s.run(&args);
         assert_eq!(r.code, 2, "{args:?}: {}", r.combined());
         let all = r.combined();
-        let has_id = ["DSK-", "GEN-", "LSE-", "STO-"].iter().any(|p| all.contains(p));
+        let has_id = ["DSK-", "GEN-", "LSE-", "STO-"]
+            .iter()
+            .any(|p| all.contains(p));
         let has_cmd = all.contains("alid command") || all.contains("Valid:");
-        assert!(has_id && has_cmd, "{args:?}: no id or valid command in\n{all}");
+        assert!(
+            has_id && has_cmd,
+            "{args:?}: no id or valid command in\n{all}"
+        );
     }
 }
 
@@ -168,6 +197,8 @@ fn f04_desk_state_changes_write_one_event_row_each() {
     let s = with_roster();
     s.run(&["desk", "create", "--payload", &payload(&s, "e1", json!({}))])
         .assert_ok("create");
+    s.run(&["desk", "create", "--payload", &payload(&s, "e2", json!({}))])
+        .assert_ok("create");
     let step = |args: &[&str], ctx: &str| -> Run {
         let before = events(&s);
         let r = s.run(args);
@@ -176,22 +207,42 @@ fn f04_desk_state_changes_write_one_event_row_each() {
         r
     };
     step(
-        &["desk", "answer", "--scope", "client-a", "--key", "DESK-1", "--choice", "1"],
+        &[
+            "desk", "answer", "--scope", "client-a", "--key", "DESK-1", "--choice", "1",
+        ],
         "answer",
     );
     step(
-        &["desk", "close", "--key", "DESK-1", "--outcome", "done"],
+        &["desk", "close", "--key", "DESK-2", "--outcome", "done"],
         "close",
     );
     step(
         &[
-            "desk", "advisor", "record", "--scope", "client-a", "--slice", "proj-a:deploy",
-            "--item", "DESK-1", "--agreed",
+            "desk",
+            "advisor",
+            "record",
+            "--scope",
+            "client-a",
+            "--slice",
+            "proj-a:deploy",
+            "--item",
+            "DESK-1",
+            "--agreed",
         ],
         "advisor record",
     );
     step(
-        &["desk", "advisor", "tighten", "--scope", "client-a", "--slice", "proj-a:deploy"],
+        &[
+            "desk",
+            "advisor",
+            "rule",
+            "--direction",
+            "tighten",
+            "--scope",
+            "client-a",
+            "--slice",
+            "proj-a:deploy",
+        ],
         "advisor tighten",
     );
 }

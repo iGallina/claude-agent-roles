@@ -8,6 +8,14 @@ pub mod shadow;
 pub mod view;
 
 use crate::error::{DRIFT, Fail, NONE, Res, fail};
+
+/// F-03 (GEN-3): an exit-2 refusal of a desk command names its requirement id and one valid command.
+pub(crate) fn refused(id: &str, why: impl std::fmt::Display, valid: &str) -> Fail {
+    Fail {
+        code: NONE,
+        msg: format!("{id}: {why}; valid command: {valid}"),
+    }
+}
 use crate::runner::{Fake, Runner};
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use std::collections::BTreeMap;
@@ -98,10 +106,11 @@ impl Registry {
     /// Register immutable, versioned template IDs so prior executions keep their original inverse.
     pub fn register(&mut self, id: &str, template: Template) -> Res<()> {
         if id.is_empty() || self.0.contains_key(id) {
-            return fail(
-                NONE,
+            return Err(refused(
+                "DSK-20",
                 "desk action template ID is empty or already registered",
-            );
+                "rolekit desk exec --template job-pause --key KEY --idempotency-key ID",
+            ));
         }
         self.0.insert(id.into(), template);
         Ok(())
@@ -139,13 +148,18 @@ pub fn execute(
         policy_version,
     } = request;
     if gate != Gate::Enforced || idempotency_key.trim().is_empty() {
-        return fail(
-            NONE,
+        return Err(refused(
+            "DSK-25",
             "desk execution needs an enforced gate and an idempotency key",
-        );
+            "rolekit doctor",
+        ));
     }
     let Some(handler) = registry.0.get(template) else {
-        return fail(NONE, "desk action template is unregistered");
+        return Err(refused(
+            "DSK-20",
+            "desk action template is unregistered",
+            "rolekit desk exec --template job-pause --key KEY --idempotency-key ID",
+        ));
     };
     let tx = transaction(db)?;
     let previous: Option<(String, String, String, String)> = sql(tx.query_row(
@@ -163,7 +177,11 @@ pub fn execute(
         {
             Ok(Execution::Replay)
         } else {
-            fail(NONE, "desk idempotency key was used by another execution")
+            Err(refused(
+                "DSK-20",
+                "desk idempotency key was used by another execution",
+                "rolekit desk exec inspect --idempotency-key ID",
+            ))
         };
     }
     let current: bool = sql(tx.query_row(
@@ -261,7 +279,11 @@ pub fn override_answer(
         )
         .optional())?
     else {
-        return fail(NONE, "desk execution does not exist");
+        return Err(refused(
+            "DSK-23",
+            "desk execution does not exist",
+            "rolekit desk exec inspect --idempotency-key ID",
+        ));
     };
     match state.as_str() {
         // A recovery that the owner answered has ended: a new override tries the inverse again (F-94).
