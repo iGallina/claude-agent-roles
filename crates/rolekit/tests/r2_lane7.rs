@@ -172,3 +172,18 @@ fn n15_caps_count_inside_the_scope_of_the_item() {
     let a = items(&s).into_iter().find(|i| i["scope"] == "client-a").unwrap();
     assert_eq!(a["queued"], false, "client-b items fill no slot of client-a");
 }
+
+#[test]
+fn a10_an_ephemeral_role_is_no_desk_creator_and_the_preset_has_no_project_manager_creator() {
+    let s = Sandbox::new();
+    s.init_sandbox();
+    let mut r: Value = serde_json::from_str(ROSTER).unwrap();
+    r["desk"]["creators"] = json!(["worker"]);
+    s.write_file("roster.json", &r.to_string());
+    let out = s.run(&["desk", "list"]);
+    assert_eq!(out.code, 1, "{}", out.combined());
+    let preset: Value =
+        serde_json::from_str(include_str!("../../../presets/six-roles.json")).unwrap();
+    let creators = preset["desk"]["creators"].as_array().unwrap();
+    assert!(!creators.iter().any(|c| c == "project-manager"), "{creators:?}");
+}

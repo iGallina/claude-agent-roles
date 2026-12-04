@@ -46,6 +46,17 @@ fn load_config(home: &Path) -> Res<(DeskRoster, Caps)> {
         Ok(text) => {
             let v: Value = serde_json::from_str(&text)
                 .or_else(|e| fail(ERR, format!("{}: {e}", path.display())))?;
+            // A10 (D6): an ephemeral role type never creates desk items; only the owner-facing
+            // chain speaks to the owner.
+            let creators = v["desk"]["creators"].as_array().into_iter().flatten();
+            for name in creators.filter_map(Value::as_str) {
+                if v["roles"][name]["kind"] == "ephemeral" {
+                    return fail(
+                        ERR,
+                        format!("{}: desk.creators names `{name}`, an ephemeral role; valid: perennial roles only", path.display()),
+                    );
+                }
+            }
             match v.get("desk") {
                 Some(d) => serde_json::from_value(d.clone())
                     .or_else(|e| fail(ERR, format!("{}: desk: {e}", path.display())))?,
