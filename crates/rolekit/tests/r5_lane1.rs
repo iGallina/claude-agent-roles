@@ -128,10 +128,7 @@ impl Home {
     fn spawn_and_bind(&self, key: &str) -> String {
         let fake = Fake::persisted(self.path()).unwrap();
         let sid = fake
-            .spawn(&[
-                format!("role={key}"),
-                "scope=default".to_string(),
-            ])
+            .spawn(&[format!("role={key}"), "scope=default".to_string()])
             .unwrap();
         let r = self.run(
             &["set", key, &sid, "--name", key, "--desc", "r5 lane 1"],
@@ -160,7 +157,6 @@ fn live_with_retired() -> (Home, String) {
 #[test]
 fn h02_h03_gate_matrix_refuses_every_session_shape_on_a_live_home() {
     let (h, retired) = live_with_retired();
-    let uuid = "00000000-0000-4000-8000-000000000000";
     let commands: Vec<Vec<&str>> = vec![
         vec!["status"],
         vec!["list"],
@@ -168,14 +164,24 @@ fn h02_h03_gate_matrix_refuses_every_session_shape_on_a_live_home() {
         vec!["pending"],
         vec!["pool", "list"],
         vec!["resolve", "pm+x"],
-        vec!["set", "pm+x", uuid, "--name", "n", "--desc", "d"],
+        vec!["set", "pm+x", &retired, "--name", "n", "--desc", "d"],
         vec!["retire", "pm+x"],
         vec!["sweep"],
         vec!["rotate", "--role", "pm+x"],
         vec!["archive", "--role", "pm+x"],
         vec!["approval", "record", "--key", "k", "--origin", "o"],
         vec!["outward", "approve", "--id", "1"],
-        vec!["monitor", "register", "m", "--scope", "s", "--interval", "60", "--late-after", "10"],
+        vec![
+            "monitor",
+            "register",
+            "m",
+            "--scope",
+            "s",
+            "--interval",
+            "60",
+            "--late-after",
+            "10",
+        ],
         vec!["desk", "view", "--scope", "s"],
         vec!["desk", "close", "--key", "DESK-9", "--outcome", "x"],
         vec!["spawn", "--role", "worker+x", "--scope", "s"],
@@ -185,7 +191,9 @@ fn h02_h03_gate_matrix_refuses_every_session_shape_on_a_live_home() {
     let shapes: Vec<Option<&str>> = vec![None, Some(""), Some(" "), Some("bogus-session")];
     for args in &commands {
         for shape in &shapes {
-            let env: Vec<(&str, &str)> = shape.map(|s| vec![("ROLEKIT_SESSION", s)]).unwrap_or_default();
+            let env: Vec<(&str, &str)> = shape
+                .map(|s| vec![("ROLEKIT_SESSION", s)])
+                .unwrap_or_default();
             let r = h.run(args, &env);
             assert_eq!(r.code, 2, "{args:?} session={shape:?}\n{}", r.all());
         }
@@ -226,7 +234,12 @@ fn h01_operator_init_refuses_to_replace_a_token_on_record() {
     // Token A still proves the operator.
     let env_a = [("ROLEKIT_OPERATOR_TOKEN_FILE", token_a.to_str().unwrap())];
     let r = h.run(&["sweep"], &env_a);
-    assert_eq!(r.code, 0, "token A no longer proves the operator\n{}", r.all());
+    assert_eq!(
+        r.code,
+        0,
+        "token A no longer proves the operator\n{}",
+        r.all()
+    );
 }
 
 /// H-04: a relative token path is anchored to the current directory; a `..` after a link cannot
@@ -241,7 +254,10 @@ fn h04_relative_and_link_parent_token_paths_stay_inside_the_home() {
         &[("ROLEKIT_OPERATOR_TOKEN_FILE", "tok")],
     );
     assert_eq!(r.code, 2, "{}", r.all());
-    assert!(!h.path().join("tok").exists(), "the token was written in the home");
+    assert!(
+        !h.path().join("tok").exists(),
+        "the token was written in the home"
+    );
 
     // `<out>/link/../tok`, with `link` pointing at `<home>/sub`, resolves to `<home>/tok`.
     let h = Home::init_live();
@@ -273,14 +289,23 @@ fn h08_ok_2_sites_add_one_refused_row_and_check_stays_pure() {
     let worker = h.spawn_and_bind("worker+build");
 
     let before = h.refused();
-    let r = h.run(&["desk", "close", "--key", "DESK-999", "--outcome", "x"], &[]);
+    let r = h.run(
+        &["desk", "close", "--key", "DESK-999", "--outcome", "x"],
+        &[],
+    );
     assert_eq!(r.code, 2, "{}", r.all());
     assert_eq!(h.refused() - before, 1, "desk close\n{}", r.all());
 
-    let r = h.run(&["guard", "deploy", "prod"], &[("ROLEKIT_SESSION", &worker)]);
+    let r = h.run(
+        &["guard", "deploy", "prod"],
+        &[("ROLEKIT_SESSION", &worker)],
+    );
     assert_eq!(r.code, 2, "{}", r.all());
     let before = h.refused();
-    let r = h.run(&["guard", "deploy", "prod"], &[("ROLEKIT_SESSION", &worker)]);
+    let r = h.run(
+        &["guard", "deploy", "prod"],
+        &[("ROLEKIT_SESSION", &worker)],
+    );
     assert_eq!(r.code, 2, "{}", r.all());
     assert_eq!(h.refused() - before, 1, "second guard\n{}", r.all());
 
@@ -300,15 +325,19 @@ fn h09_operator_init_uses_the_cli_clock_and_writes_an_event_with_a_scope() {
     assert_eq!(r.code, 0, "{}", r.all());
     let set_at: String = h
         .db()
-        .query_row("SELECT set_at FROM operator_proof WHERE id = 1", [], |r| r.get(0))
+        .query_row("SELECT set_at FROM operator_proof WHERE id = 1", [], |r| {
+            r.get(0)
+        })
         .unwrap();
     assert_eq!(set_at, T0, "set_at is not the injected clock");
     assert_eq!(h.events() - before, 1, "no audit row\n{}", r.all());
     let scope: String = h
         .db()
-        .query_row("SELECT scope FROM events ORDER BY id DESC LIMIT 1", [], |r| {
-            r.get(0)
-        })
+        .query_row(
+            "SELECT scope FROM events ORDER BY id DESC LIMIT 1",
+            [],
+            |r| r.get(0),
+        )
         .unwrap();
     assert_eq!(scope, "default");
 }

@@ -237,8 +237,7 @@ fn lease_gate(cmd: &str, rest: &[String]) -> bool {
 /// F-05: each call with no session needs the operator proof, except the closed list.
 fn needs_proof(cmd: &str, rest: &[String]) -> bool {
     match cmd {
-        "doctor" | "beat" | "check" | "drill" | "operator" | "init" | "presets"
-        | "preset" => false,
+        "doctor" | "beat" | "check" | "drill" | "operator" | "init" | "presets" | "preset" => false,
         "tick" => operator_verb(cmd, rest),
         _ => true,
     }
@@ -334,9 +333,7 @@ fn run(args: &[String]) -> Res<i32> {
     let raw_session = std::env::var("ROLEKIT_SESSION").ok();
     // H-02, H-03: a set-but-blank variable is no session; a set non-blank one must name an
     // active lease. The raw non-empty form still refuses `init` and `operator`.
-    let session_set = raw_session
-        .as_deref()
-        .is_some_and(|s| !s.trim().is_empty());
+    let session_set = raw_session.as_deref().is_some_and(|s| !s.trim().is_empty());
     let raw_session_set = raw_session.as_deref().is_some_and(|s| !s.is_empty());
     if cmd == "init" {
         init_gate(&home, rest, has_store, raw_session_set)?;
