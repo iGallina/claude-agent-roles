@@ -9,15 +9,16 @@ First release. `rolekit` is the code-controlled CLI of the six-role chain ([SPEC
 ### Added
 
 - Role keys: `role+scope` names, one holder per key, the lease of a session and its `ROLEKIT_SESSION` id.
-- The ledger: an append-only SQLite store with `set`, `report`, `list`, `resolve`, `sweep` and the `events` and `refused` rows.
+- The ledger: a SQLite store with an append-only `events` log.
 - Leases, rotation and archive: `rotate` and `archive` keep one holder per key and never strand a message.
 - Spawn admission: pools with a work-in-progress limit, scope and provider checks, and `closed until <T>` when a pool has no capacity.
 - The Owner Desk: dedupe key, caps and an inflow ceiling, advisor promotion, a typed executor and an owner view with expiry.
-- The door crate (`rolekit-door`): a classifier for tool calls with a two-way and one-way table, `require_approval` rows, and receipts for outward sends.
+- The door crate (`rolekit-door`): a classifier for tool calls with a two-way and one-way table.
+- `rolekit`: `require_approval` rows (`src/presets/mod.rs`) and receipts for outward sends (`src/receipt/`).
 - Operator proof: a token file outside `ROLEKIT_HOME` whose SHA-256 the store keeps; `rolekit operator init` creates it. Sandbox homes need no token.
 - Adapters: `fake` for offline runs, `paseo` and a generic CLI adapter, with an adapter guide in `docs/`.
 - Presets: `presets/solo.json` and `presets/six-roles.json`, and `rolekit presets generate`.
-- `rolekit build`: generates `PROTOCOL.md` and the role prompts from the roster; `build --check` fails on a difference.
+- `rolekit build`: generates the role prompts and the roster block of `PROTOCOL.md` from `roles/*.md`; `build --check` fails on a difference.
 - Drills that run offline: `blind-reader`, `lost-reply`, `door-replay`, `replace-holder`, `spawn-gates`, `closed-pool`, `desk-flood`, `bad-summarizer` and `adapter`.
 - `rolekit doctor`, a monitor with `beat` and `tick`, a runbook and an anonymized failure catalog.
 - CI on each push (tests, clippy, Python tests, leak scan, `build --check`, second-adopter script) and a release workflow for a tag `v*`.

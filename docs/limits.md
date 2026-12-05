@@ -34,8 +34,8 @@ The store write lock stays held while the adapter starts the session during `spa
 
 Each limit fails closed or gives no authority inside `rolekit`. The release accepts them.
 
-- **R-1, blank session.** A blank `ROLEKIT_SESSION` counts as no session for the proof gate only. An operator verb still refuses a set variable, blank or not.
-- **R-2, requirement id in a refusal.** A refusal exits 2 and names the requirement id of the verb (`GEN-6`, `LIF-1`, `STO-5`, `ORG-1`, `DOOR-5`, `DOOR-6`, `LSE-1`). Do not match one id across verbs.
+- **R-1, blank session.** Most operator verbs still refuse a blank `ROLEKIT_SESSION`; `outward approve|send|probe|reconcile`, `approval record`, `door mark-reversible` and `operator init` treat a blank value as no session (the caller then needs the token as the operator).
+- **R-2, requirement id in a refusal.** A refusal exits 2 and names the requirement id of the verb, among others (`GEN-6`, `LIF-1`, `STO-5`, `ORG-1`, `DOOR-5`, `DOOR-6`, `LSE-1`). Do not match one id across verbs.
 - **R-3, first use of `operator init`.** On a live home with no token on record, any caller with no session runs `operator init` and becomes the operator. The token file check tests the group and other bits only (0400 and 0700 pass).
 - **R-4, no central caller resolve.** Each verb checks its own caller. `cli::run` does not resolve a set session for every command, so a verb added later needs its own check. The refusal matrix covers 19 of about 60 verb forms and asserts exit 2 only.
 - **R-5, payload copy before the caller check.** `store_payloads` copies a payload into `$ROLEKIT_HOME/payloads` before `report` resolves the caller. A refused call can leave that copy.

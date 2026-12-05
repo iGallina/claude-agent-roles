@@ -1,9 +1,9 @@
+#![cfg(target_os = "macos")]
 //! Release prep, Step 6: on macOS `/System/Volumes/Data<path>` is a firmlink alias of `<path>`
 //! that `canonicalize` keeps. A token file named through it must still count as inside the home.
 use std::process::Command;
 
 #[test]
-#[cfg(target_os = "macos")]
 fn token_file_through_data_volume_alias_is_inside_home() {
     if !std::path::Path::new("/System/Volumes/Data").is_dir() {
         return;
