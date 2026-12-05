@@ -73,23 +73,63 @@ pub fn token_path(sandbox: bool) -> Res<PathBuf> {
     Ok(base.join("rolekit").join("operator-token"))
 }
 
-fn in_sandbox() -> Option<(PathBuf, bool)> {
-    let home = PathBuf::from(std::env::var_os(crate::guard::HOME_VAR).filter(|v| !v.is_empty())?);
-    let sb = crate::db::is_sandbox(&home);
-    Some((home, sb))
+/// Lexical clean (`.`, `..`), then the symlink target of the deepest existing ancestor, so a
+/// path that does not exist yet still resolves under a linked prefix (macOS `/var`).
+fn real_path(p: &Path) -> PathBuf {
+    use std::path::Component;
+    let mut clean = PathBuf::new();
+    for c in p.components() {
+        match c {
+            Component::ParentDir => {
+                clean.pop();
+            }
+            Component::CurDir => {}
+            other => clean.push(other.as_os_str()),
+        }
+    }
+    let mut tail = Vec::new();
+    let mut base = clean.as_path();
+    loop {
+        if let Ok(real) = base.canonicalize() {
+            return tail.iter().rev().fold(real, |acc, t| acc.join(t));
+        }
+        match (base.parent(), base.file_name()) {
+            (Some(parent), Some(name)) => {
+                tail.push(name.to_owned());
+                base = parent;
+            }
+            _ => return clean,
+        }
+    }
 }
 
 /// True when `path` (which may not exist yet) lies under `home`.
 fn inside(path: &Path, home: &Path) -> bool {
-    let full = match (path.parent(), path.file_name()) {
-        (Some(dir), Some(name)) => dir.canonicalize().map(|d| d.join(name)).ok(),
-        _ => None,
-    };
-    home.canonicalize()
-        .is_ok_and(|h| full.unwrap_or_else(|| path.to_path_buf()).starts_with(h))
+    real_path(path).starts_with(real_path(home))
 }
 
-/// `Ok` when the token file holds a token and no other account can read it.
+/// SHA-256 of the token text, as lower-case hex: what the store keeps (D8).
+fn token_hash(token: &str) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(token.as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+/// The hash that `rolekit operator init` stored, if any. A store without the table has none.
+fn stored_hash(home: &Path) -> Option<String> {
+    let conn = crate::db::open(home).ok()?;
+    conn.query_row(
+        "SELECT token_sha256 FROM operator_proof WHERE id = 1",
+        [],
+        |r| r.get(0),
+    )
+    .ok()
+}
+
+/// `Ok` when the token file holds the token whose hash the store keeps and no other account can
+/// read it (F-01): a file that only has the right shape is no proof.
 fn check_token(path: &Path, home: &Path) -> Result<(), String> {
     if inside(path, home) {
         return Err(format!("{} sits inside ROLEKIT_HOME", path.display()));
@@ -109,14 +149,22 @@ fn check_token(path: &Path, home: &Path) -> Result<(), String> {
     let text = std::fs::read_to_string(path)
         .map_err(|e| format!("{} cannot be read: {e}", path.display()))?;
     let t = text.trim();
-    if t.len() < TOKEN_HEX_LEN || !t.bytes().all(|b| b.is_ascii_hexdigit()) {
+    if t.len() != TOKEN_HEX_LEN || !t.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Err(format!("{} holds no operator token", path.display()));
     }
-    Ok(())
+    match stored_hash(home) {
+        Some(h) if h == token_hash(t) => Ok(()),
+        Some(_) => Err(format!(
+            "{} does not match the token of this ROLEKIT_HOME",
+            path.display()
+        )),
+        None => Err("this ROLEKIT_HOME has no operator token on record".to_string()),
+    }
 }
 
-/// F-01: a caller with no `ROLEKIT_SESSION` is the operator only in a sandbox home or with a
-/// valid token file. A session that unsets the variable gets no authority.
+/// F-01: a caller with no `ROLEKIT_SESSION` is the operator only in a sandbox home or with the
+/// token file that `operator init` made for this home. A session that unsets the variable gets no
+/// authority.
 pub fn require_operator(home: &Path) -> Res<()> {
     let sandbox = crate::db::is_sandbox(home);
     if sandbox {
@@ -130,8 +178,9 @@ pub fn require_operator(home: &Path) -> Res<()> {
         })
 }
 
-/// `rolekit operator init`: creates the token file (mode 0600), prints its path, never the token.
-pub fn init_token() -> Res<PathBuf> {
+/// `rolekit operator init`: creates the token file (mode 0600) and stores its SHA-256 in the store
+/// of `home`; prints its path, never the token. The home must have a store.
+pub fn init_token(home: &Path) -> Res<PathBuf> {
     if std::env::var(SESSION_VAR).is_ok_and(|s| !s.is_empty()) {
         return crate::error::refuse_why(
             "GEN-6",
@@ -139,11 +188,9 @@ pub fn init_token() -> Res<PathBuf> {
             "rolekit operator init, run by the operator",
         );
     }
-    let sandbox = in_sandbox().is_some_and(|(_, sb)| sb);
-    let path = token_path(sandbox)?;
-    if let Some((home, _)) = in_sandbox()
-        && check_token(&path, &home).is_err_and(|e| e.contains("inside ROLEKIT_HOME"))
-    {
+    let conn = crate::db::open(home)?;
+    let path = token_path(crate::db::is_sandbox(home))?;
+    if inside(&path, home) {
         return fail(
             crate::error::NONE,
             "refused GEN-6: the token file must sit outside ROLEKIT_HOME. Valid: \
@@ -184,6 +231,20 @@ pub fn init_token() -> Res<PathBuf> {
     };
     f.write_all(hex.as_bytes()).map_err(io)?;
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).map_err(io)?;
+    // The file exists now: record its hash; on a store error remove the file again.
+    let stored = crate::db::migrate(&conn).and_then(|()| {
+        conn.execute(
+            "INSERT INTO operator_proof (id, token_sha256, set_at) VALUES (1, ?1, datetime('now')) \
+             ON CONFLICT(id) DO UPDATE SET token_sha256 = excluded.token_sha256, set_at = excluded.set_at",
+            [token_hash(&hex)],
+        )
+        .map(|_| ())
+        .or_else(|e| fail(crate::error::ERR, format!("store: {e}")))
+    });
+    if let Err(e) = stored {
+        let _ = std::fs::remove_file(&path);
+        return Err(e);
+    }
     Ok(path)
 }
 

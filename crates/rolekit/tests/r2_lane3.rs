@@ -314,7 +314,7 @@ fn f04_set_retire_sweep_mark_reversible_and_answer_write_one_events_row_each() {
     // sweep: a gone holder becomes vacant on the next command that sweeps.
     s.fake_archive(&w);
     let e2 = events(&s);
-    s.ok(&["list"]);
+    s.ok(&["sweep"]); // G-03: `list` no longer vacates; `sweep` does
     assert_eq!(events(&s) - e2, 1, "sweep");
     // retire
     let e3 = events(&s);
