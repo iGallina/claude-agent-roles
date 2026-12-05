@@ -1,12 +1,12 @@
 //! Round 5, lane 4 (Owner Desk): the red test of H-07, H-18 and H-19. Each test drives the
 //! `rolekit` binary offline (temp home, fake adapter). The H-07 gate test uses a LIVE home: the
 //! sandbox returns before the admission check.
-#[path = "accept/mod_c.rs"]
-#[allow(dead_code)]
-mod mod_c;
 #[path = "common/mod.rs"]
 #[allow(dead_code)]
 mod common;
+#[path = "accept/mod_c.rs"]
+#[allow(dead_code)]
+mod mod_c;
 
 use mod_c::Sandbox;
 use serde_json::{Value, json};
@@ -149,19 +149,12 @@ fn h07_a_waiter_with_a_dummy_trigger_is_checked_for_scope_and_roster() {
         )
         .unwrap();
 
-    for (waiter, req) in [
-        ("task-worker+b", "DSK-33"),
-        ("ghost-role+x", "KEY-4"),
-    ] {
+    for (waiter, req) in [("task-worker+b", "DSK-33"), ("ghost-role+x", "KEY-4")] {
         let before = refused_rows(&l.db());
         let p = create_payload(l.home.path(), "h07", waiter);
         let r = l.run(&["desk", "create", "--payload", p.to_str().unwrap()]);
         assert_eq!(r.code, 2, "{waiter}: expected {req}\n{}", r.all());
-        assert!(
-            r.all().contains(req),
-            "{waiter}: no {req} in\n{}",
-            r.all()
-        );
+        assert!(r.all().contains(req), "{waiter}: no {req} in\n{}", r.all());
         assert_eq!(desk_items(&l.db()), 0, "{waiter}: a desk item was written");
         assert_eq!(
             refused_rows(&l.db()),
@@ -180,7 +173,9 @@ fn h18_shadow_refusals_name_dsk_40_and_a_valid_command() {
     s.init_sandbox();
     let legacy = s.write_file("legacy-retire.json", r#"{"items":[]}"#);
     let l = legacy.to_str().unwrap();
-    let sync = ["desk", "shadow", "sync", "--scope", "client-a", "--legacy", l];
+    let sync = [
+        "desk", "shadow", "sync", "--scope", "client-a", "--legacy", l,
+    ];
     let retire = [
         "desk",
         "shadow",
@@ -192,7 +187,8 @@ fn h18_shadow_refusals_name_dsk_40_and_a_valid_command() {
     ];
     s.run(&sync).assert_ok("first shadow sync");
     s.set_now("2026-02-07T12:00:00Z");
-    s.run(&sync).assert_ok("matching shadow sync after one week");
+    s.run(&sync)
+        .assert_ok("matching shadow sync after one week");
     s.run(&retire).assert_ok("retire the legacy list");
     s.set_now("2026-02-07T12:00:01Z");
     assert_dsk40(&s.run(&sync), "advance on a retired list");
@@ -207,7 +203,9 @@ fn h18_shadow_refusals_name_dsk_40_and_a_valid_command() {
     ])
     .assert_ok("seed the shadow cursor");
     back.set_now("2026-01-31T11:59:59Z");
-    let sync = ["desk", "shadow", "sync", "--scope", "client-a", "--legacy", l];
+    let sync = [
+        "desk", "shadow", "sync", "--scope", "client-a", "--legacy", l,
+    ];
     let retire = [
         "desk",
         "shadow",
@@ -218,17 +216,14 @@ fn h18_shadow_refusals_name_dsk_40_and_a_valid_command() {
         l,
     ];
     let rollback = [
-        "desk",
-        "shadow",
-        "rollback",
-        "--scope",
-        "client-a",
-        "--legacy",
-        l,
+        "desk", "shadow", "rollback", "--scope", "client-a", "--legacy", l,
     ];
     assert_dsk40(&back.run(&sync), "advance with a clock that moved back");
     assert_dsk40(&back.run(&retire), "retire with a clock that moved back");
-    assert_dsk40(&back.run(&rollback), "rollback with a clock that moved back");
+    assert_dsk40(
+        &back.run(&rollback),
+        "rollback with a clock that moved back",
+    );
 }
 
 #[test]

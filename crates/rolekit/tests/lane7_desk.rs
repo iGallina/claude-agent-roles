@@ -221,6 +221,8 @@ fn f88_list_and_events_fail_closed_and_stay_in_scope() {
 fn f89_caller_cannot_assert_the_trigger_the_evidence_or_the_lookup() {
     let s = Sandbox::new();
     s.init_sandbox();
+    // R5 H-07: a waiter is checked against the roster even with a trigger, so the roster names `am`.
+    s.write_file("roster.json", ROSTER);
     let p = payload(
         &s,
         "trig",
