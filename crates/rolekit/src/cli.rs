@@ -144,13 +144,50 @@ fn usage() -> String {
 }
 
 pub fn main(args: Vec<String>) -> i32 {
+    let before = refused_count();
     match run(&args) {
         Ok(code) => code,
         Err(Fail { code, msg }) => {
             eprintln!("rolekit: {msg}");
+            if code == crate::error::NONE {
+                record_exit_2(&args, &msg, before);
+            }
             code
         }
     }
+}
+
+/// The `refused` rows of the store of `ROLEKIT_HOME`; `None` when there is no store to count.
+fn refused_count() -> Option<i64> {
+    let home = guard::check().ok()?;
+    let conn = crate::db::open(&home).ok()?;
+    conn.query_row("SELECT count(*) FROM events WHERE kind = 'refused'", [], |r| {
+        r.get(0)
+    })
+    .ok()
+}
+
+/// F-04 (STO-3): one writer for each exit 2 on an existing store. A site that wrote its own
+/// `refused` row during this run keeps its row and gets no second one.
+fn record_exit_2(args: &[String], msg: &str, before: Option<i64>) {
+    let Ok(home) = guard::check() else { return };
+    let Some(after) = refused_count() else { return };
+    if before.is_some_and(|b| after > b) {
+        return;
+    }
+    // `refused <ID>: ...` or `refused <ID>. Valid: ...`: the id is the requirement; the text of a
+    // refusal never reaches the row (it can name a session id, STO-5).
+    let req: String = msg
+        .strip_prefix("refused ")
+        .map(|t| {
+            t.chars()
+                .take_while(|c| c.is_ascii_alphanumeric() || *c == '-')
+                .collect()
+        })
+        .filter(|r: &String| !r.is_empty())
+        .unwrap_or_else(|| "exit-2".to_string());
+    let cmd = args.first().map(String::as_str).unwrap_or("");
+    record_refused(&home, cmd, &req, None);
 }
 
 /// Commands that only the operator runs (`GEN-6`).
@@ -168,17 +205,61 @@ fn operator_verb(cmd: &str, rest: &[String]) -> bool {
                     && matches!(rest.get(1).map(String::as_str), Some("record" | "promote")))
         }
         "pool" => matches!(sub, "upsert" | "close" | "reopen"),
+        "monitor" => matches!(sub, "register" | "require-canary"),
         "tick" => rest.iter().any(|a| a == "--now"),
         _ => false,
     }
 }
 
+/// F-05: each call with no session needs the operator proof, except the closed list.
+fn needs_proof(cmd: &str, rest: &[String]) -> bool {
+    match cmd {
+        "doctor" | "beat" | "check" | "drill" | "operator" | "init" => false,
+        "tick" => operator_verb(cmd, rest),
+        _ => true,
+    }
+}
+
+/// G-01: `init` makes a home. A session never runs it, a live home never turns into a sandbox,
+/// and `init` of an existing live home needs the operator proof.
+fn init_gate(
+    home: &std::path::Path,
+    rest: &[String],
+    has_store: bool,
+    session_set: bool,
+) -> Res<()> {
+    if session_set {
+        return refuse_cmd(
+            home,
+            "init",
+            "GEN-6",
+            "`init` is an operator verb and the caller is a session",
+            "rolekit operator init, run by the operator",
+            None,
+        );
+    }
+    if !has_store || crate::db::is_sandbox(home) {
+        return Ok(());
+    }
+    if rest.iter().any(|a| a == "--sandbox") {
+        return refuse_cmd(
+            home,
+            "init",
+            "GEN-6",
+            "a live home is never turned into a sandbox",
+            "ROLEKIT_HOME=$(mktemp -d) rolekit init --sandbox",
+            None,
+        );
+    }
+    crate::ledger::caller::require_operator(home)
+}
+
 /// `rolekit operator init`: create the operator token file; print its path, never the token.
-fn operator_cmd(rest: &[String]) -> Res<i32> {
+fn operator_cmd(home: &std::path::Path, rest: &[String]) -> Res<i32> {
     if rest != ["init"] {
         return fail(USAGE, "usage: rolekit operator init");
     }
-    let path = crate::ledger::caller::init_token()?;
+    let path = crate::ledger::caller::init_token(home)?;
     println!("operator token written to {} (mode 0600)", path.display());
     Ok(OK)
 }
@@ -208,16 +289,43 @@ fn run(args: &[String]) -> Res<i32> {
     if cmd == "build" {
         return crate::build::main(rest);
     }
-    // `operator init` writes the token file outside any home: no store, no roster.
-    if cmd == "operator" {
-        return operator_cmd(rest);
-    }
     let home = guard::check()?;
     clock::trust_env(crate::db::is_sandbox(&home));
-    // F-01: no session and no operator proof is no operator.
+    // N-03: a command on a home with no store is exit 1 and makes no store. `init` makes it.
+    let has_store = home.join(crate::db::DB_FILE).exists();
+    if !has_store && !matches!(cmd.as_str(), "init" | "doctor" | "check" | "drill") {
+        return fail(
+            USAGE,
+            format!(
+                "no store at {}: run rolekit init",
+                home.join(crate::db::DB_FILE).display()
+            ),
+        );
+    }
     let session_set = std::env::var("ROLEKIT_SESSION").is_ok_and(|s| !s.is_empty());
-    if operator_verb(cmd, rest) && !session_set {
+    if cmd == "init" {
+        init_gate(&home, rest, has_store, session_set)?;
+    }
+    // GEN-6: a session never runs `operator init` or a monitor registration.
+    if session_set && cmd == "monitor" && operator_verb(cmd, rest) {
+        return refuse_cmd(
+            &home,
+            cmd,
+            "GEN-6",
+            format!("`{cmd} {}` is an operator verb and the caller is a session", rest[0]),
+            "rolekit report --status <STATE> --payload <PATH>",
+            None,
+        );
+    }
+    // F-01, F-05: no session and no operator proof is no operator. The closed list of commands
+    // that run with no proof: `init` on a new home (gated above), `doctor`, `beat`, `check`,
+    // `drill` (its own sandbox gate), `tick` without `--now`, and `operator init` (it makes the
+    // proof).
+    if !session_set && needs_proof(cmd, rest) {
         crate::ledger::caller::require_operator(&home)?;
+    }
+    if cmd == "operator" {
+        return operator_cmd(&home, rest);
     }
     if cmd == "init"
         && let Some(code) =
@@ -505,10 +613,11 @@ fn kind_of(roster: &Roster, role: &str) -> Kind {
     roster.roles.get(role).map_or(Kind::Perennial, |r| r.kind)
 }
 
-fn open_swept(ctx: &Ctx, roster: &Roster) -> Res<rusqlite::Connection> {
-    let conn = holders::open(&ctx.home)?;
-    sweep_ephemeral(ctx.runner, &conn, roster, false)?;
-    Ok(conn)
+/// G-03: `list`, `resolve` and `set` do not vacate the lease of an archived child: the `tick`
+/// reads `active` leases, so a vacated one would give no `stopped-no-report` row (MSG-5) and no
+/// `vacant` alarm (LIF-7). Only `sweep` and `tick` end it.
+fn open_swept(ctx: &Ctx, _roster: &Roster) -> Res<rusqlite::Connection> {
+    holders::open(&ctx.home)
 }
 
 /// What the match on (holders, entry) decided: an id to print, or a drift from the match.
