@@ -40,17 +40,23 @@ fn workflow_environments(yml: &str) -> Vec<String> {
     envs
 }
 
-/// Extract finding IDs (`F-nn[a-z]?`, `N-nn[a-z]?`, `G-nn[a-z]?`, `P-n`, `D-n`) bounded by
-/// non-identifier characters.
+/// Extract finding IDs (`F-nn[a-z]?`, `N-nn[a-z]?`, `G-nn[a-z]?`, `P-n`, `D-n`, `Dn`) bounded by
+/// non-identifier characters. The owner decisions use `D` followed by digits with no hyphen.
 fn extract_finding_ids(text: &str) -> BTreeSet<String> {
     let b = text.as_bytes();
     let mut ids = BTreeSet::new();
     let mut i = 0;
-    while i + 2 < b.len() {
+    while i + 1 < b.len() {
         let is_prefix = matches!(b[i], b'F' | b'N' | b'G' | b'P' | b'D');
         let prev_ok = i == 0 || (!b[i - 1].is_ascii_alphanumeric() && b[i - 1] != b'_');
-        if is_prefix && prev_ok && b[i + 1] == b'-' && b[i + 2].is_ascii_digit() {
-            let mut j = i + 2;
+        let digits = if b[i + 1] == b'-' && i + 2 < b.len() && b[i + 2].is_ascii_digit() {
+            Some(i + 2)
+        } else if b[i] == b'D' && b[i + 1].is_ascii_digit() {
+            Some(i + 1)
+        } else {
+            None
+        };
+        if is_prefix && prev_ok && let Some(mut j) = digits {
             while j < b.len() && b[j].is_ascii_digit() {
                 j += 1;
             }
@@ -151,9 +157,9 @@ fn p9_finding_ids_index_covers_every_id_in_code() {
         }
     }
 
-    // Owner decisions of council round 3 (D3-D7, D10) are a different series from the door-crate
-    // `D1`-`D7` of plans/review-findings.md; the index must resolve each of them.
-    for id in ["D3", "D4", "D5", "D6", "D7", "D10"] {
+    // Owner decisions of council rounds 3 and 4 are a different series from the door-crate
+    // findings of reviewer C in plans/review-findings.md; the index must resolve each of them.
+    for id in ["D3", "D4", "D5", "D6", "D7", "D8", "D9", "D10"] {
         assert!(
             indexed.contains(id),
             "P-9: docs/finding-ids.md must define owner decision {id}"

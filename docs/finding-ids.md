@@ -1,8 +1,8 @@
 # Review Finding IDs
 
-Summary: one-line index of the internal review finding IDs (`F-nn`, `N-nn`, `G-nn`, `P-n`, `D-n`, `B-25b`) referenced in code comments and tests. Each ID traces a defect found during pre-release code reviews to its fix and regression test. Spec and door-crate checklist IDs (`A1`-`A15`, `N1`-`N10`) live in [plans/review-findings.md](../plans/review-findings.md). The `D1`-`D7` in that file are the door-crate findings of reviewer C, a different series from the owner decisions below.
+Summary: one-line index of the internal review finding IDs (`F-nn`, `N-nn`, `G-nn`, `P-n`, `Dn`, `B-25b`) referenced in code comments and tests. Each ID traces a defect found during pre-release code reviews to its fix and regression test. Spec and door-crate checklist IDs (`A1`-`A15`, `N1`-`N10`) live in [plans/review-findings.md](../plans/review-findings.md). The door-crate findings of reviewer C in that file are a different series from the owner decisions below.
 
-## Owner decisions (council round 3)
+## Owner decisions (council rounds 3 and 4)
 
 | ID | Summary |
 |---|---|
@@ -11,6 +11,8 @@ Summary: one-line index of the internal review finding IDs (`F-nn`, `N-nn`, `G-n
 | `D5` | `DSK-34` rank and expiry are code-computed fields, never the creator's (`F-89c`). |
 | `D6` | No ephemeral role type in `desk.creators` (`A10`). |
 | `D7` | `desk record-lookup` is operator-only (`F-89a`). |
+| `D8` | The store keeps the SHA-256 of the operator token; `check_token` compares it (`F-01`). |
+| `D9` | `done_when` comes from the roster only (`G-06`, `LIF-8`). |
 | `D10` | Keep the internal finding IDs and add this index (`P-9`). |
 
 ## Core, CLI, Monitor, Release (`F-01` to `F-21`)
