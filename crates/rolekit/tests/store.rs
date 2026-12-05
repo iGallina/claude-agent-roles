@@ -29,8 +29,12 @@ mod store {
         let b = Box_::bare();
         assert_eq!(b.run(&["init"]).code, 0);
         assert!(!b.path().join(".sandbox").exists());
-        assert_eq!(b.run(&["init", "--sandbox"]).code, 0);
-        assert!(b.path().join(".sandbox").exists());
+        // G-01: a live home is never turned into a sandbox.
+        assert_eq!(b.run(&["init", "--sandbox"]).code, 2);
+        assert!(!b.path().join(".sandbox").exists());
+        let s = Box_::bare();
+        assert_eq!(s.run(&["init", "--sandbox"]).code, 0);
+        assert!(s.path().join(".sandbox").exists());
         let n: i64 = b
             .db()
             .query_row(

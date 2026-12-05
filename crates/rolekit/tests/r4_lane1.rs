@@ -19,7 +19,10 @@ struct Out {
 
 impl Out {
     fn all(&self) -> String {
-        format!("exit {}\n--- out\n{}--- err\n{}", self.code, self.out, self.err)
+        format!(
+            "exit {}\n--- out\n{}--- err\n{}",
+            self.code, self.out, self.err
+        )
     }
 }
 
@@ -78,6 +81,8 @@ impl Live {
     }
 }
 
+const SID: &str = "agent-session-1";
+
 fn forged_token(dir: &Path) -> PathBuf {
     let p = dir.join("forged");
     std::fs::write(&p, "0".repeat(64)).unwrap();
@@ -135,14 +140,11 @@ fn g01_init_sandbox_on_a_live_home_is_refused_and_a_session_cannot_init() {
     let r = l.run(&["init", "--sandbox"], &[]);
     assert_eq!(r.code, 2, "{}", r.all());
     assert!(!l.home.path().join(".sandbox").exists());
-    let r = l.run(&["init"], &[("ROLEKIT_SESSION", "00000000-0000-4000-8000-000000000001")]);
+    let r = l.run(&["init"], &[("ROLEKIT_SESSION", SID)]);
     assert_eq!(r.code, 2, "{}", r.all());
     // A session cannot make a sandbox of a new home either.
     let n = Live::bare();
-    let r = n.run(
-        &["init", "--sandbox"],
-        &[("ROLEKIT_SESSION", "00000000-0000-4000-8000-000000000001")],
-    );
+    let r = n.run(&["init", "--sandbox"], &[("ROLEKIT_SESSION", SID)]);
     assert_eq!(r.code, 2, "{}", r.all());
     assert!(!n.home.path().join(".sandbox").exists());
 }
@@ -185,9 +187,19 @@ fn f05_the_closed_list_needs_no_proof() {
 #[test]
 fn f05_a_session_cannot_run_the_monitor_registration() {
     let s = Sandbox::new();
-    let sid = "00000000-0000-4000-8000-000000000002";
+    let sid = SID;
     for args in [
-        vec!["monitor", "register", "m", "--scope", "a", "--interval", "60", "--late-after", "10"],
+        vec![
+            "monitor",
+            "register",
+            "m",
+            "--scope",
+            "a",
+            "--interval",
+            "60",
+            "--late-after",
+            "10",
+        ],
         vec!["monitor", "require-canary", "m"],
     ] {
         let r = s.as_session(sid, &args);
@@ -251,7 +263,11 @@ fn g03_list_does_not_hide_an_archived_child_from_the_tick() {
     let rows = s.sql("SELECT * FROM messages WHERE kind = 'stopped-no-report'");
     assert_eq!(rows.len(), 1, "{rows:?}\n{}", r.all());
     assert_eq!(rows[0]["to_role"], "pm+x");
-    let alarms: Vec<String> = r.lines("ALARM").into_iter().filter(|l| l.contains("vacant")).collect();
+    let alarms: Vec<String> = r
+        .lines("ALARM")
+        .into_iter()
+        .filter(|l| l.contains("vacant"))
+        .collect();
     assert_eq!(alarms.len(), 1, "{}", r.all());
     assert!(alarms[0].contains("worker+a"), "{alarms:?}");
 }
@@ -261,7 +277,11 @@ fn g03_list_does_not_hide_an_archived_child_from_the_tick() {
 fn refused_rows(s: &Sandbox) -> i64 {
     rusqlite::Connection::open(s.store())
         .unwrap()
-        .query_row("SELECT count(*) FROM events WHERE kind = 'refused'", [], |r| r.get(0))
+        .query_row(
+            "SELECT count(*) FROM events WHERE kind = 'refused'",
+            [],
+            |r| r.get(0),
+        )
         .unwrap()
 }
 
@@ -295,7 +315,10 @@ fn f04_each_exit_2_adds_exactly_one_refused_row() {
     assert_eq!(refused_rows(&s) - before, 1, "rotate by a session");
     // outward approve by a session.
     let before = refused_rows(&s);
-    let r = s.as_session(&pm, &["outward", "approve", "--id", "1", "--source-rev", "r"]);
+    let r = s.as_session(
+        &pm,
+        &["outward", "approve", "--id", "1", "--source-rev", "r"],
+    );
     assert_eq!(r.code, 2, "{}", r.all());
     assert_eq!(refused_rows(&s) - before, 1, "outward approve by a session");
     // desk check-turn refusal (a free-text question to the owner).

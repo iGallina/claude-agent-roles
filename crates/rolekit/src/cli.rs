@@ -161,9 +161,11 @@ pub fn main(args: Vec<String>) -> i32 {
 fn refused_count() -> Option<i64> {
     let home = guard::check().ok()?;
     let conn = crate::db::open(&home).ok()?;
-    conn.query_row("SELECT count(*) FROM events WHERE kind = 'refused'", [], |r| {
-        r.get(0)
-    })
+    conn.query_row(
+        "SELECT count(*) FROM events WHERE kind = 'refused'",
+        [],
+        |r| r.get(0),
+    )
     .ok()
 }
 
@@ -214,7 +216,7 @@ fn operator_verb(cmd: &str, rest: &[String]) -> bool {
 /// F-05: each call with no session needs the operator proof, except the closed list.
 fn needs_proof(cmd: &str, rest: &[String]) -> bool {
     match cmd {
-        "doctor" | "beat" | "check" | "drill" | "operator" | "init" => false,
+        "doctor" | "beat" | "check" | "drill" | "operator" | "init" | "presets" => false,
         "tick" => operator_verb(cmd, rest),
         _ => true,
     }
@@ -293,7 +295,12 @@ fn run(args: &[String]) -> Res<i32> {
     clock::trust_env(crate::db::is_sandbox(&home));
     // N-03: a command on a home with no store is exit 1 and makes no store. `init` makes it.
     let has_store = home.join(crate::db::DB_FILE).exists();
-    if !has_store && !matches!(cmd.as_str(), "init" | "doctor" | "check" | "drill") {
+    if !has_store
+        && !matches!(
+            cmd.as_str(),
+            "init" | "doctor" | "check" | "drill" | "presets"
+        )
+    {
         return fail(
             USAGE,
             format!(
@@ -312,7 +319,10 @@ fn run(args: &[String]) -> Res<i32> {
             &home,
             cmd,
             "GEN-6",
-            format!("`{cmd} {}` is an operator verb and the caller is a session", rest[0]),
+            format!(
+                "`{cmd} {}` is an operator verb and the caller is a session",
+                rest[0]
+            ),
             "rolekit report --status <STATE> --payload <PATH>",
             None,
         );

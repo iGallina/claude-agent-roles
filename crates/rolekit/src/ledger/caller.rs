@@ -120,9 +120,11 @@ fn token_hash(token: &str) -> String {
 /// The hash that `rolekit operator init` stored, if any. A store without the table has none.
 fn stored_hash(home: &Path) -> Option<String> {
     let conn = crate::db::open(home).ok()?;
-    conn.query_row("SELECT token_sha256 FROM operator_proof WHERE id = 1", [], |r| {
-        r.get(0)
-    })
+    conn.query_row(
+        "SELECT token_sha256 FROM operator_proof WHERE id = 1",
+        [],
+        |r| r.get(0),
+    )
     .ok()
 }
 
