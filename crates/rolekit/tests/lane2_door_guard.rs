@@ -843,7 +843,7 @@ fn f51_client_b_overflow_does_not_block_client_a_session_spawn() {
         "F-51: client-b session should be blocked by client-b overflow:\n{}",
         rb.all()
     );
-    assert!(rb.out.contains("DSK-7"), "{}", rb.all());
+    assert!(rb.err.contains("DSK-7"), "{}", rb.all());
 
     // `client-a` session spawns with NO `--scope` flag: must be admitted (exit 0)!
     let r = e.as_session(&pm_a, &["spawn", "--role", "worker+a1"]);
