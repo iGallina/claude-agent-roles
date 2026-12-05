@@ -348,11 +348,27 @@ fn dsk_09_inflow_ceiling_from_roster_and_status_prints_7d_counters() {
         "DSK-9: status must print closed_by_owner_7d:\n{}",
         st.out
     );
-    assert!(
-        st.out.contains("inflow_ceiling") || st.out.contains("10"),
-        "DSK-9: status should expose computed inflow_ceiling:\n{}",
-        st.out
+    // F-09: the exact value, not any line that happens to hold the digit 10.
+    let ceiling = |out: &str, want: &str| {
+        let line = format!("inflow_ceiling {want}");
+        assert!(
+            out.lines().any(|l| l.trim() == line),
+            "DSK-9: status must print `{line}`:\n{out}"
+        );
+    };
+    ceiling(&st.out, "10");
+
+    // The same status on a roster with 6 / 0.5 = 12.
+    s.write_file(
+        "roster.json",
+        r#"{"roles":{"owner-desk":{"kind":"perennial","area_required":false,"provider":"default","pool":"default","scope":"default"}},
+            "provider_model_map":{"default":{"options":[],"models":[]}},
+            "desk":{"owner_role":"owner-desk","creators":[],"projects":["proj-a"],
+                    "caps":{"owner_throughput_per_day":6,"owner_share":0.5}}}"#,
     );
+    let st = s.run(&["status"]);
+    st.assert_ok("DSK-9: status with roster caps");
+    ceiling(&st.out, "12");
 }
 
 #[test]

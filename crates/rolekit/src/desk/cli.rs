@@ -588,7 +588,9 @@ pub(super) fn create_as(
         if let Some(Err(e)) = req.waiter.as_deref().map(crate::ledger::addr::parse) {
             s.log_on("refused", &log_scope, role, &e.msg, now);
             if !muted() {
-                eprintln!("refused {}", e.msg);
+                // `key::parse` already prefixes its message with `refused`; the addr errors do not.
+                let msg = e.msg.strip_prefix("refused ").unwrap_or(e.msg.as_str());
+                eprintln!("refused {msg}");
             }
             return Ok(e.code);
         }

@@ -121,6 +121,19 @@ fn desk_items(db: &rusqlite::Connection) -> i64 {
         .unwrap()
 }
 
+fn assert_dsk40(r: &mod_c::Run, ctx: &str) {
+    assert_eq!(r.code, 2, "{ctx}: expected exit 2\n{}", r.combined());
+    let all = r.combined();
+    assert!(
+        all.contains("refused DSK-40"),
+        "{ctx}: no `refused DSK-40` in\n{all}"
+    );
+    assert!(
+        all.contains("valid command") && all.contains("rolekit desk shadow"),
+        "{ctx}: no valid command in\n{all}"
+    );
+}
+
 // ---------------------------------------------------------------- H-07 (first)
 
 #[test]
@@ -156,4 +169,108 @@ fn h07_a_waiter_with_a_dummy_trigger_is_checked_for_scope_and_roster() {
             "{waiter}: the create must add one refused row"
         );
     }
+}
+
+// ---------------------------------------------------------------- H-18
+
+#[test]
+fn h18_shadow_refusals_name_dsk_40_and_a_valid_command() {
+    // Advance on a retired list.
+    let mut s = Sandbox::new();
+    s.init_sandbox();
+    let legacy = s.write_file("legacy-retire.json", r#"{"items":[]}"#);
+    let l = legacy.to_str().unwrap();
+    let sync = ["desk", "shadow", "sync", "--scope", "client-a", "--legacy", l];
+    let retire = [
+        "desk",
+        "shadow",
+        "retire-legacy",
+        "--scope",
+        "client-a",
+        "--legacy",
+        l,
+    ];
+    s.run(&sync).assert_ok("first shadow sync");
+    s.set_now("2026-02-07T12:00:00Z");
+    s.run(&sync).assert_ok("matching shadow sync after one week");
+    s.run(&retire).assert_ok("retire the legacy list");
+    s.set_now("2026-02-07T12:00:01Z");
+    assert_dsk40(&s.run(&sync), "advance on a retired list");
+
+    // A clock that moved back: advance, retire and rollback each refuse.
+    let mut back = Sandbox::new();
+    back.init_sandbox();
+    let legacy = back.write_file("legacy-back.json", r#"{"items":[]}"#);
+    let l = legacy.to_str().unwrap();
+    back.run(&[
+        "desk", "shadow", "sync", "--scope", "client-a", "--legacy", l,
+    ])
+    .assert_ok("seed the shadow cursor");
+    back.set_now("2026-01-31T11:59:59Z");
+    let sync = ["desk", "shadow", "sync", "--scope", "client-a", "--legacy", l];
+    let retire = [
+        "desk",
+        "shadow",
+        "retire-legacy",
+        "--scope",
+        "client-a",
+        "--legacy",
+        l,
+    ];
+    let rollback = [
+        "desk",
+        "shadow",
+        "rollback",
+        "--scope",
+        "client-a",
+        "--legacy",
+        l,
+    ];
+    assert_dsk40(&back.run(&sync), "advance with a clock that moved back");
+    assert_dsk40(&back.run(&retire), "retire with a clock that moved back");
+    assert_dsk40(&back.run(&rollback), "rollback with a clock that moved back");
+}
+
+#[test]
+fn h18_bad_waiter_prints_one_refused_key_3() {
+    let s = Sandbox::new();
+    s.init_sandbox();
+    let p = create_payload(s.home(), "h18-bad-waiter", "BAD_WAITER");
+    let r = s.run(&["desk", "create", "--payload", p.to_str().unwrap()]);
+    assert_eq!(r.code, 2, "{}", r.combined());
+    let all = r.combined();
+    assert!(all.contains("refused KEY-3"), "{all}");
+    assert_eq!(all.matches("refused").count(), 1, "{all}");
+    assert!(!all.contains("refused refused"), "{all}");
+}
+
+// ---------------------------------------------------------------- H-19
+
+fn assert_ceiling(out: &str, want: u32) {
+    let line = format!("inflow_ceiling {want}");
+    assert!(
+        out.lines().any(|l| l.trim() == line),
+        "status must print `{line}`:\n{out}"
+    );
+}
+
+fn roster_with_caps(throughput: f64, share: f64) -> String {
+    let mut v: Value = serde_json::from_str(ROSTER).unwrap();
+    v["desk"]["caps"] = json!({
+        "owner_throughput_per_day": throughput,
+        "owner_share": share
+    });
+    v.to_string()
+}
+
+#[test]
+fn h19_status_prints_the_ceiling_from_the_roster_caps() {
+    let s = Sandbox::new();
+    s.init_sandbox();
+    assert_ceiling(&s.run(&["status"]).out, 10);
+
+    s.write_file("roster.json", &roster_with_caps(6.0, 0.5));
+    let st = s.run(&["status"]);
+    st.assert_ok("status with roster caps");
+    assert_ceiling(&st.out, 12);
 }
