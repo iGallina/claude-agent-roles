@@ -107,7 +107,19 @@ fn real_path(p: &Path) -> PathBuf {
             }
         }
     }
-    out
+    strip_data_volume(out)
+}
+
+/// macOS keeps `/System/Volumes/Data<path>` as a firmlink alias of `<path>` and `canonicalize`
+/// does not fold it, so a token path named through the alias would pass as outside the home.
+/// Both sides of a comparison go through here, so the fold stays consistent.
+fn strip_data_volume(p: PathBuf) -> PathBuf {
+    if cfg!(target_os = "macos") {
+        if let Ok(rest) = p.strip_prefix("/System/Volumes/Data") {
+            return Path::new("/").join(rest);
+        }
+    }
+    p
 }
 
 /// True when `path` (which may not exist yet) lies under `home`.
