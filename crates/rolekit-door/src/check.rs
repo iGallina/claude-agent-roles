@@ -242,18 +242,7 @@ fn map_git(args: &[&str]) -> &'static str {
                 "worktree-write"
             }
         }
-        "branch" => {
-            if rest.iter().any(|&a| {
-                matches!(a, "-D" | "-d" | "--delete" | "-f" | "--force" | "-M")
-                    || (a.starts_with('-')
-                        && !a.starts_with("--")
-                        && a[1..].chars().any(|c| matches!(c, 'd' | 'D' | 'f' | 'M')))
-            }) {
-                "destructive-delete"
-            } else {
-                "worktree-write"
-            }
-        }
+        "branch" => map_git_branch(rest),
         "push" => map_git_push(rest),
         "merge" => "protected-merge",
         "reset" => {
@@ -268,6 +257,51 @@ fn map_git(args: &[&str]) -> &'static str {
     }
 }
 
+/// Classify `git branch` (H-12): reads and unprotected renames/copies stay `worktree-write`;
+/// deletes, force-moves, and force-copies (`-M`, `-C`) are one-way. `-m`, `-c`, `--move`, and
+/// `--copy` are denied when any branch operand is protected, so a session cannot rename `main`
+/// away or overwrite it.
+fn map_git_branch(args: &[&str]) -> &'static str {
+    let mut destructive = false;
+    let mut move_or_copy = false;
+    let mut operands: Vec<&str> = Vec::new();
+    let mut i = 0;
+    while i < args.len() {
+        let a = args[i];
+        i += 1;
+        if a == "--" {
+            operands.extend_from_slice(&args[i..]);
+            break;
+        }
+        if let Some(long) = a.strip_prefix("--") {
+            match long.split('=').next().unwrap_or(long) {
+                "delete" | "force" => destructive = true,
+                "move" | "copy" => move_or_copy = true,
+                _ => {}
+            }
+            continue;
+        }
+        if a.starts_with('-') && a.len() >= 2 {
+            for ch in a[1..].chars() {
+                match ch {
+                    'd' | 'D' | 'f' | 'M' | 'C' => destructive = true,
+                    'm' | 'c' => move_or_copy = true,
+                    _ => {}
+                }
+            }
+            continue;
+        }
+        operands.push(a);
+    }
+    if destructive {
+        return "destructive-delete";
+    }
+    if move_or_copy && operands.iter().any(|o| is_protected_ref(o)) {
+        return "destructive-delete";
+    }
+    "worktree-write"
+}
+
 /// Classify `git checkout` and `git switch` (G-09):
 /// - Force-create/reset (`-B`, `-C`, `--force-create`) and force-discard (`-f`, `--force`,
 ///   `--discard-changes`) are one-way (`protected-merge` or `destructive-delete`).
@@ -279,6 +313,7 @@ fn map_git_checkout_or_switch(sub: &str, args: &[&str]) -> &'static str {
     let is_switch = sub == "switch";
     let mut i = 0;
     let mut has_double_dash = false;
+    let mut track = false;
     let mut detach = false;
     let mut saw_force_create = false;
     let mut force_protected = false;
@@ -291,6 +326,11 @@ fn map_git_checkout_or_switch(sub: &str, args: &[&str]) -> &'static str {
         i += 1;
         if a == "--" {
             has_double_dash = true;
+            if is_switch {
+                // H-12: `git switch -- <branch>` still names a branch; `--` only ends option
+                // parsing (unlike `git checkout -- <path>`).
+                positionals.extend_from_slice(&args[i..]);
+            }
             break;
         }
         if a == "--force" || (is_switch && a == "--discard-changes") {
@@ -356,6 +396,10 @@ fn map_git_checkout_or_switch(sub: &str, args: &[&str]) -> &'static str {
             }
             continue;
         }
+        if a == "--track" || a.starts_with("--track=") {
+            track = true;
+            continue;
+        }
         if a == "--conflict" || (!is_switch && a == "--pathspec-from-file") {
             if i < args.len() {
                 i += 1;
@@ -372,6 +416,7 @@ fn map_git_checkout_or_switch(sub: &str, args: &[&str]) -> &'static str {
                 match (is_switch, ch) {
                     (_, 'f') => return "destructive-delete",
                     (_, 'd') => detach = true,
+                    (_, 't') => track = true,
                     (false, 'B') | (true, 'C') => {
                         saw_force_create = true;
                         let branch = if !tail.is_empty() {
@@ -425,8 +470,8 @@ fn map_git_checkout_or_switch(sub: &str, args: &[&str]) -> &'static str {
     if created_branch {
         return "worktree-write";
     }
-    if !has_double_dash
-        && !detach
+    if !detach
+        && (!has_double_dash || is_switch)
         && positionals
             .first()
             .copied()
@@ -434,7 +479,35 @@ fn map_git_checkout_or_switch(sub: &str, args: &[&str]) -> &'static str {
     {
         return "protected-merge";
     }
+    // H-12: `-t`/`--track` makes the local branch take the remote-tracking branch's name, so
+    // `git checkout -t origin/main` targets the protected branch even though `origin/main` is
+    // not itself in the protected list.
+    if track
+        && !detach
+        && positionals
+            .first()
+            .copied()
+            .is_some_and(is_remote_tracking_protected)
+    {
+        return "protected-merge";
+    }
     "worktree-write"
+}
+
+/// True when `raw` is a remote-tracking ref whose branch part is protected (H-12). Bare
+/// `origin/main` is not a protected ref for ordinary detached checkout, so this is used only
+/// after `-t`/`--track`, where the local branch inherits the remote branch name.
+fn is_remote_tracking_protected(raw: &str) -> bool {
+    let lower = raw.trim().to_ascii_lowercase();
+    if is_protected_ref(&lower) {
+        return true;
+    }
+    if let Some((remote, branch)) = lower.split_once('/') {
+        if !remote.is_empty() && !branch.is_empty() {
+            return is_protected_ref(branch);
+        }
+    }
+    false
 }
 
 /// The `git fetch` flags that cannot run a command or reach another repository (F-38).
