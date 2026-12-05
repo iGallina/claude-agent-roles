@@ -61,8 +61,13 @@ pub fn groups(items: impl IntoIterator<Item = Item>) -> Vec<Group> {
 }
 
 impl GroupKey {
-    /// The key of a group in a summary file: `task/role/kind`.
+    /// The key of a group in a summary file or route event: `scope/task/role/kind`.
     pub fn text(&self) -> String {
+        format!("{}/{}/{}/{}", self.scope, self.task, self.role, self.kind)
+    }
+
+    /// Legacy unscoped key (`task/role/kind`), used only when unambiguous across all groups.
+    pub(crate) fn unscoped_text(&self) -> String {
         format!("{}/{}/{}", self.task, self.role, self.kind)
     }
 }

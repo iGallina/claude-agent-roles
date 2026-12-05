@@ -4,14 +4,18 @@ use super::{Group, Item, Router, Summarizer, groups, route, summarize};
 use crate::error::{ERR, OK, Res, USAGE, fail};
 use crate::ledger::caller::{self, Caller};
 use rusqlite::Connection;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
-/// A summary file is one JSON object: group key (`task/role/kind`) to one summary string. Any
+/// A summary file is one JSON object: group key (`scope/task/role/kind`) to one summary string.
+/// An unscoped `task/role/kind` entry matches only when unique across the groups in view. Any
 /// other text gives no summary for any group (TRI-2).
-struct FileSummary(BTreeMap<String, String>);
+struct FileSummary {
+    map: BTreeMap<String, String>,
+    unique_unscoped: BTreeSet<String>,
+}
 impl FileSummary {
-    fn parse(text: Option<String>) -> Self {
+    fn parse(text: Option<String>, groups: &[Group]) -> Self {
         let map = text
             .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
             .and_then(|v| match v {
@@ -24,15 +28,32 @@ impl FileSummary {
                     .collect()
             })
             .unwrap_or_default();
-        FileSummary(map)
+        let mut counts: BTreeMap<String, usize> = BTreeMap::new();
+        for g in groups {
+            *counts.entry(g.key.unscoped_text()).or_default() += 1;
+        }
+        let unique_unscoped = counts
+            .into_iter()
+            .filter_map(|(k, n)| (n == 1).then_some(k))
+            .collect();
+        FileSummary {
+            map,
+            unique_unscoped,
+        }
     }
 }
 impl Summarizer for FileSummary {
     fn summarize(&mut self, key: &super::GroupKey, _: &[Item]) -> Result<String, String> {
-        self.0
-            .get(&key.text())
-            .cloned()
-            .ok_or_else(|| "no summary supplied".into())
+        if let Some(s) = self.map.get(&key.text()) {
+            return Ok(s.clone());
+        }
+        let unscoped = key.unscoped_text();
+        if self.unique_unscoped.contains(&unscoped)
+            && let Some(s) = self.map.get(&unscoped)
+        {
+            return Ok(s.clone());
+        }
+        Err("no summary supplied".into())
     }
 }
 
@@ -147,7 +168,8 @@ fn run(args: &[String], home: &Path) -> Res<i32> {
             .is_some_and(|(candidate, home)| candidate.starts_with(home));
         if allowed {
             let text = std::fs::read_to_string(candidate).ok();
-            summarize(&mut groups, &mut FileSummary::parse(text));
+            let mut summary = FileSummary::parse(text, &groups);
+            summarize(&mut groups, &mut summary);
         }
     }
     if routing {
@@ -216,7 +238,8 @@ mod tests {
             closed: false,
             raw: "raw".into(),
         }]);
-        summarize(&mut view, &mut FileSummary::parse(None));
+        let mut summary = FileSummary::parse(None, &view);
+        summarize(&mut view, &mut summary);
         assert_eq!(view[0].summary, None);
     }
 }
