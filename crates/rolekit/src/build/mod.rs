@@ -350,44 +350,73 @@ fn clone_role(r: &Role) -> Role {
     }
 }
 
-/// The role entries and prompt overrides of a roster file (`{"roles": {<name>: ...}}`), sorted.
+/// The role entries and prompt overrides of a roster file, parsed with the roster schema and
+/// sorted. A top-level `thinking` key is an unknown field here exactly as in `Roster::load`: the
+/// value lives under `options` (F-19).
 fn load_roster(path: &Path) -> Res<Vec<RosterRole>> {
     let text = std::fs::read_to_string(path)
         .or_else(|e| fail(DRIFT, format!("{}: {e}", path.display())))?;
-    let v: serde_json::Value =
-        serde_json::from_str(&text).or_else(|e| fail(DRIFT, format!("{}: {e}", path.display())))?;
-    let Some(m) = v.get("roles").and_then(|r| r.as_object()) else {
-        return fail(DRIFT, format!("{}: no \"roles\" object", path.display()));
-    };
-    let mut out: Vec<RosterRole> = m
+    let roster: crate::state::Roster = serde_json::from_str(&text)
+        .or_else(|e| fail(DRIFT, format!("roster invalid ({}): {e}", path.display())))?;
+    let mut out: Vec<RosterRole> = roster
+        .roles
         .iter()
-        .map(|(name, spec)| {
-            let model = spec
-                .get("model")
-                .and_then(|v| v.as_str())
-                .filter(|s| !s.is_empty())
-                .map(str::to_string);
-            let thinking = spec
+        .map(|(name, role)| RosterRole {
+            name: name.clone(),
+            model: role.model.clone().filter(|s| !s.is_empty()),
+            thinking: role
+                .options
                 .get("thinking")
-                .or_else(|| spec.get("options").and_then(|o| o.get("thinking")))
                 .and_then(|v| v.as_str())
                 .filter(|s| !s.is_empty())
-                .map(str::to_string);
-            let provider = spec
-                .get("provider")
-                .and_then(|v| v.as_str())
-                .filter(|s| !s.is_empty() && *s != "default")
-                .map(str::to_string);
-            RosterRole {
-                name: name.clone(),
-                model,
-                thinking,
-                provider,
-            }
+                .map(str::to_string),
+            provider: role
+                .provider
+                .clone()
+                .filter(|s| !s.is_empty() && s != "default"),
         })
         .collect();
+    for entry in &out {
+        validate_roster_overrides(path, entry)?;
+    }
     out.sort_by(|a, b| a.name.cmp(&b.name));
     Ok(out)
+}
+
+/// Same checks as `parse` for a roster override (F-19): `thinking` is one of `THINKING`; `model`
+/// is one of `MODELS` unless the entry sets a non-default `provider`; no override holds a line
+/// break, which would add front matter lines to the generated prompt.
+fn validate_roster_overrides(path: &Path, entry: &RosterRole) -> Res<()> {
+    let whence = path.display();
+    for (field, value) in [
+        ("model", &entry.model),
+        ("thinking", &entry.thinking),
+        ("provider", &entry.provider),
+    ] {
+        if let Some(v) = value
+            && (v.contains('\n') || v.contains('\r'))
+        {
+            return fail(
+                DRIFT,
+                format!("{whence}: {field} {v:?} must stay on one line"),
+            );
+        }
+    }
+    if let Some(thinking) = &entry.thinking
+        && !THINKING.contains(&thinking.as_str())
+    {
+        return fail(
+            DRIFT,
+            format!("{whence}: thinking {thinking:?} is not allowed"),
+        );
+    }
+    if entry.provider.is_none()
+        && let Some(model) = &entry.model
+        && !MODELS.contains(&model.as_str())
+    {
+        return fail(DRIFT, format!("{whence}: model {model:?} is not allowed"));
+    }
+    Ok(())
 }
 
 /// A file `build` may replace: it is absent, or it carries a generated-file note.

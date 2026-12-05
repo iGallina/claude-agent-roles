@@ -50,7 +50,7 @@ Each exits `0` offline.
 
 ## 5. Generate the prompts
 
-`rolekit build` writes `.claude/agents/*.md`, `paseo/*.md` and the roster block of `PROTOCOL.md` from `roles/*.md`. Pass `--roster <file>` to filter roles and apply per-role overrides (`model`, `thinking`, `provider`) from a roster JSON file. `rolekit build --check` exits `1` and names each stale file. `scripts/build.py` gives the same prompt output and stays until the fleet runs `rolekit build`.
+`rolekit build` writes `.claude/agents/*.md`, `paseo/*.md` and the roster block of `PROTOCOL.md` from `roles/*.md`. Pass `--roster <file>` to filter roles and apply per-role overrides (`model`, `options.thinking`, `provider`) from a roster JSON file. `rolekit build --check` exits `1` and names each stale file. `scripts/build.py` gives the same prompt output and stays until the fleet runs `rolekit build`.
 
 ## 6. Daily reading
 

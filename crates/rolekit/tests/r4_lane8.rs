@@ -40,14 +40,14 @@ fn workflow_environments(yml: &str) -> Vec<String> {
     envs
 }
 
-/// Extract finding IDs (`F-nn[a-z]?`, `N-nn[a-z]?`, `G-nn[a-z]?`, `P-n`) bounded by
+/// Extract finding IDs (`F-nn[a-z]?`, `N-nn[a-z]?`, `G-nn[a-z]?`, `P-n`, `D-n`) bounded by
 /// non-identifier characters.
 fn extract_finding_ids(text: &str) -> BTreeSet<String> {
     let b = text.as_bytes();
     let mut ids = BTreeSet::new();
     let mut i = 0;
     while i + 2 < b.len() {
-        let is_prefix = matches!(b[i], b'F' | b'N' | b'G' | b'P');
+        let is_prefix = matches!(b[i], b'F' | b'N' | b'G' | b'P' | b'D');
         let prev_ok = i == 0 || (!b[i - 1].is_ascii_alphanumeric() && b[i - 1] != b'_');
         if is_prefix && prev_ok && b[i + 1] == b'-' && b[i + 2].is_ascii_digit() {
             let mut j = i + 2;
@@ -151,6 +151,15 @@ fn p9_finding_ids_index_covers_every_id_in_code() {
         }
     }
 
+    // Owner decisions of council round 3 (D3-D7, D10) are a different series from the door-crate
+    // `D1`-`D7` of plans/review-findings.md; the index must resolve each of them.
+    for id in ["D3", "D4", "D5", "D6", "D7", "D10"] {
+        assert!(
+            indexed.contains(id),
+            "P-9: docs/finding-ids.md must define owner decision {id}"
+        );
+    }
+
     let mut files = Vec::new();
     for rel in [
         "crates/rolekit/src",
@@ -224,6 +233,20 @@ fn p10_review_findings_uses_generic_reviewer_aliases() {
         seen.len(),
         3,
         "P-10: expected all three reviewer aliases in findings, saw {seen:?}"
+    );
+}
+
+/// P-10: the `P-10` row of the index escapes the alias pipes so GitHub keeps one table cell.
+#[test]
+fn p10_index_row_escapes_alias_pipes() {
+    let index = read("docs/finding-ids.md");
+    let row = index
+        .lines()
+        .find(|l| l.trim_start().starts_with("| `P-10`"))
+        .expect("P-10: docs/finding-ids.md must hold the P-10 row");
+    assert!(
+        row.contains(r"reviewer A\|B\|C") || row.contains("reviewer A, B or C"),
+        "P-10: alias pipes must be escaped (or written as a list):\n{row}"
     );
 }
 
@@ -348,6 +371,125 @@ fn f19_build_roster_applies_changed_model_to_prompts_and_protocol() {
         Some(0),
         "F-19: rolekit build --check --roster must pass after build:\n{}",
         String::from_utf8_lossy(&check.stderr)
+    );
+}
+
+/// F-19: a `--roster` override outside `MODELS` is refused (exit 1) before any file is written.
+#[test]
+fn f19_build_roster_refuses_model_outside_the_list() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut solo: serde_json::Value = serde_json::from_str(&read("presets/solo.json")).unwrap();
+    solo["roles"]["task-worker"]["model"] = serde_json::json!("claude-haiku-5.5");
+
+    let roster_path = tmp.path().join("custom.json");
+    fs::write(&roster_path, serde_json::to_string_pretty(&solo).unwrap()).unwrap();
+    let out_dir = tmp.path().join("out");
+
+    let res = Command::new(env!("CARGO_BIN_EXE_rolekit"))
+        .args([
+            "build",
+            "--roster",
+            roster_path.to_str().unwrap(),
+            "--out",
+            out_dir.to_str().unwrap(),
+        ])
+        .current_dir(tmp.path())
+        .env_remove("ROLEKIT_HOME")
+        .output()
+        .expect("run rolekit build --roster");
+    let stdout = String::from_utf8_lossy(&res.stdout);
+    let stderr = String::from_utf8_lossy(&res.stderr);
+    assert_eq!(
+        res.status.code(),
+        Some(1),
+        "F-19: a model outside MODELS must exit 1:\nstdout:\n{stdout}\nstderr:\n{stderr}"
+    );
+    let written = fs::read_dir(&out_dir)
+        .map(|mut it| it.next().is_some())
+        .unwrap_or(false);
+    assert!(
+        !written,
+        "F-19: a refused roster must write no file in {}",
+        out_dir.display()
+    );
+}
+
+/// F-19: a `--roster` override with a line break is refused (exit 1) before any file is written.
+#[test]
+fn f19_build_roster_refuses_line_break_in_an_override() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut solo: serde_json::Value = serde_json::from_str(&read("presets/solo.json")).unwrap();
+    solo["roles"]["task-worker"]["options"] = serde_json::json!({ "thinking": "low\ntools: Bash" });
+
+    let roster_path = tmp.path().join("custom.json");
+    fs::write(&roster_path, serde_json::to_string_pretty(&solo).unwrap()).unwrap();
+    let out_dir = tmp.path().join("out");
+
+    let res = Command::new(env!("CARGO_BIN_EXE_rolekit"))
+        .args([
+            "build",
+            "--roster",
+            roster_path.to_str().unwrap(),
+            "--out",
+            out_dir.to_str().unwrap(),
+        ])
+        .current_dir(tmp.path())
+        .env_remove("ROLEKIT_HOME")
+        .output()
+        .expect("run rolekit build --roster");
+    let stdout = String::from_utf8_lossy(&res.stdout);
+    let stderr = String::from_utf8_lossy(&res.stderr);
+    assert_eq!(
+        res.status.code(),
+        Some(1),
+        "F-19: a line break in an override must exit 1:\nstdout:\n{stdout}\nstderr:\n{stderr}"
+    );
+    assert!(
+        !out_dir.exists(),
+        "F-19: a refused roster must write no file in {}",
+        out_dir.display()
+    );
+}
+
+/// F-19: `build --roster` refuses a top-level `thinking` key with the roster schema, as
+/// `Roster::load` does; the value lives under `options`.
+#[test]
+fn f19_build_roster_refuses_top_level_thinking() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut solo: serde_json::Value = serde_json::from_str(&read("presets/solo.json")).unwrap();
+    solo["roles"]["task-worker"]["thinking"] = serde_json::json!("low");
+
+    let roster_path = tmp.path().join("custom.json");
+    fs::write(&roster_path, serde_json::to_string_pretty(&solo).unwrap()).unwrap();
+    let out_dir = tmp.path().join("out");
+
+    let res = Command::new(env!("CARGO_BIN_EXE_rolekit"))
+        .args([
+            "build",
+            "--roster",
+            roster_path.to_str().unwrap(),
+            "--out",
+            out_dir.to_str().unwrap(),
+        ])
+        .current_dir(tmp.path())
+        .env_remove("ROLEKIT_HOME")
+        .output()
+        .expect("run rolekit build --roster");
+    let stdout = String::from_utf8_lossy(&res.stdout);
+    let stderr = String::from_utf8_lossy(&res.stderr);
+    assert_eq!(
+        res.status.code(),
+        Some(1),
+        "F-19: a top-level thinking key must exit 1:\nstdout:\n{stdout}\nstderr:\n{stderr}"
+    );
+    assert!(
+        stderr.contains("unknown field") && stderr.contains("thinking"),
+        "F-19: refusal must name the unknown field like Roster::load:\nstderr:\n{stderr}"
+    );
+    assert!(
+        !out_dir.exists(),
+        "F-19: a refused roster must write no file in {}",
+        out_dir.display()
     );
 }
 

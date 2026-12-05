@@ -1,6 +1,17 @@
 # Review Finding IDs
 
-Summary: one-line index of the internal review finding IDs (`F-nn`, `N-nn`, `G-nn`, `P-n`, `B-25b`) referenced in code comments and tests. Each ID traces a defect found during pre-release code reviews to its fix and regression test. Spec and door-crate checklist IDs (`A1`-`A15`, `N1`-`N10`, `D1`-`D7`) live in [plans/review-findings.md](../plans/review-findings.md).
+Summary: one-line index of the internal review finding IDs (`F-nn`, `N-nn`, `G-nn`, `P-n`, `D-n`, `B-25b`) referenced in code comments and tests. Each ID traces a defect found during pre-release code reviews to its fix and regression test. Spec and door-crate checklist IDs (`A1`-`A15`, `N1`-`N10`) live in [plans/review-findings.md](../plans/review-findings.md). The `D1`-`D7` in that file are the door-crate findings of reviewer C, a different series from the owner decisions below.
+
+## Owner decisions (council round 3)
+
+| ID | Summary |
+|---|---|
+| `D3` | `build` is exempt from `GEN-1` (`F-15`). |
+| `D4` | `answer` is refused on a one-way ask (`DOOR-5`). |
+| `D5` | `DSK-34` rank and expiry are code-computed fields, never the creator's (`F-89c`). |
+| `D6` | No ephemeral role type in `desk.creators` (`A10`). |
+| `D7` | `desk record-lookup` is operator-only (`F-89a`). |
+| `D10` | Keep the internal finding IDs and add this index (`P-9`). |
 
 ## Core, CLI, Monitor, Release (`F-01` to `F-21`)
 
@@ -187,5 +198,5 @@ Summary: one-line index of the internal review finding IDs (`F-nn`, `N-nn`, `G-n
 | `P-7` | Quickstart and runbook include `rolekit pool upsert` before `rolekit spawn`. |
 | `P-8` | `release.yml` names no unconfigured GitHub environment and `docs/runbook.md` documents release approval. |
 | `P-9` | `docs/finding-ids.md` indexes internal finding IDs referenced in source and test comments. |
-| `P-10` | `plans/review-findings.md` uses generic `reviewer A|B|C` aliases instead of internal names. |
+| `P-10` | `plans/review-findings.md` uses generic `reviewer A\|B\|C` aliases instead of internal names. |
 | `B-25b` | Receipt model transitions `Approved` back to `PendingApproval` on revision update (`OUT-1`). |
