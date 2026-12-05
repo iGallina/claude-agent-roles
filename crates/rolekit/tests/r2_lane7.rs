@@ -494,7 +494,7 @@ fn f89_lookup_waiter_and_rank_fields_are_not_the_callers() {
     );
     refused(
         &s.run(&["desk", "create", "--payload", &p]),
-        "DSK-2",
+        "DSK-33", // r5 H-07: the waiter scope check now runs before the DSK-2 trigger check
         "waiter of client-b on a client-a item",
     );
     // F-89c: the rank and the expiry are code fields.
