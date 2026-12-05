@@ -24,7 +24,9 @@ Summary: how to add a runner adapter. An adapter turns the six calls of `rolekit
   - `open`: neither.
 - The adapter pins its runner version.
 - Claim only what the level supports. Never write "enforced" for a `detected` or `open` verb (`ADP-5`).
-- A `send` to a `retired` session never leaves the adapter (`ADP-3`).
+- A `send` to a `retired` session never leaves the adapter (`ADP-3`). When the lease store cannot be opened or read, `send` fails closed and refuses with `ADP-3`.
+- Label updates (`set` and `retire`) propagate to the harness (`paseo agent update <id> --label ...`), and id resolution for `inspect` and `archive` includes archived sessions (`paseo ls -g -a --json`).
+- Turn-end checks (`DSK-26`): wire `hooks/check-turn-end.py` as a harness Stop or turn-end hook to run `rolekit desk check-turn` on each assistant turn. The `paseo` adapter also inspects live sessions' latest text turns via `paseo logs --filter text --tail 1 --json` during `rolekit tick`, sending the `DSK-26` refusal and recording one `refused` row in `events`.
 
 ## The three adapters
 

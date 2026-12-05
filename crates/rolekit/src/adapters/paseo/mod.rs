@@ -7,8 +7,9 @@ pub mod drill;
 use super::{Adapter, Capabilities, Inspected, Level, Listed, Obs, SpawnSpec, check_labels};
 use crate::error::{DRIFT, ERR, Res, fail, refuse_why};
 use crate::runner::Agent;
-use rusqlite::OptionalExtension;
+use rusqlite::{OptionalExtension, params};
 use serde::Deserialize;
+use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -108,6 +109,11 @@ pub trait Daemon {
     fn inspect(&self, id: &str) -> Res<Inspected>;
     fn archive(&self, id: &str) -> Res<()>;
     fn events(&self, cursor: u64) -> Res<(Vec<Obs>, u64)>;
+    /// Add or replace labels on a live session (G-10).
+    fn set_labels(&self, id: &str, labels: &[String]) -> Res<()> {
+        let _ = (id, labels);
+        Ok(())
+    }
     /// The turn ends after `cursor`: the session and the text it ended its turn with (DSK-26).
     /// A daemon that reads no turn text returns none.
     fn turn_ends(&self, cursor: u64) -> Res<Vec<TurnEnd>> {
@@ -172,6 +178,7 @@ pub struct Replay {
     next: Mutex<u64>,
     sent: Mutex<BTreeMap<String, usize>>,
     archived: Mutex<Vec<String>>,
+    label_overrides: Mutex<BTreeMap<String, Vec<String>>>,
 }
 
 impl Replay {
@@ -183,6 +190,7 @@ impl Replay {
             next: Mutex::new(100),
             sent: Mutex::new(BTreeMap::new()),
             archived: Mutex::new(vec![]),
+            label_overrides: Mutex::new(BTreeMap::new()),
         })
     }
 
@@ -264,6 +272,7 @@ impl Daemon for Replay {
 
     fn agents(&self) -> Res<Vec<Listed>> {
         let gone = self.archived.lock().unwrap();
+        let overrides = self.label_overrides.lock().unwrap();
         Ok(self
             .fx
             .agents
@@ -272,9 +281,10 @@ impl Daemon for Replay {
                 let expanded = sid(&a.id);
                 a.lease != "retired" && !gone.contains(&expanded)
             })
-            .map(|a| Listed {
-                id: sid(&a.id),
-                labels: a.labels.clone(),
+            .map(|a| {
+                let id = sid(&a.id);
+                let labels = merge_labels(&a.labels, overrides.get(&id));
+                Listed { id, labels }
             })
             .collect())
     }
@@ -282,6 +292,7 @@ impl Daemon for Replay {
     fn inspect(&self, id: &str) -> Res<Inspected> {
         let target = sid(id);
         let gone = self.archived.lock().unwrap();
+        let overrides = self.label_overrides.lock().unwrap();
         Ok(match self.fx.agents.iter().find(|a| sid(&a.id) == target) {
             None => Inspected {
                 state: Agent::NotFound,
@@ -301,10 +312,22 @@ impl Daemon for Replay {
                     context_size: a.context_size.unwrap_or(0),
                     turn_healthy: !archived && a.turn_healthy.unwrap_or(true),
                     open_prompt_age_secs: a.open_prompt_age_secs,
-                    labels: a.labels.clone(),
+                    labels: merge_labels(&a.labels, overrides.get(&target)),
                 }
             }
         })
+    }
+
+    fn set_labels(&self, id: &str, labels: &[String]) -> Res<()> {
+        let target = sid(id);
+        let mut overrides = self.label_overrides.lock().unwrap();
+        let entry = overrides.entry(target).or_default();
+        for l in labels {
+            let name = l.split('=').next().unwrap_or(l);
+            entry.retain(|x| x.split('=').next() != Some(name));
+            entry.push(l.clone());
+        }
+        Ok(())
     }
 
     fn archive(&self, id: &str) -> Res<()> {
@@ -352,10 +375,11 @@ impl ShellDaemon {
     }
 
     /// The paseo agent id of a rolekit session: the agent that carries its `rolekit_session`
-    /// label. An id with no such agent goes to paseo as it is.
+    /// label, including archived agents (`-a`, G-11). An id with no such agent goes to paseo as
+    /// it is.
     fn agent_id(&self, session: &str) -> Res<String> {
         let want = format!("{SESSION_LABEL}={session}");
-        let text = self.sh(&["ls", "-g", "--json"])?;
+        let text = self.sh(&["ls", "-g", "-a", "--json"])?;
         let v: serde_json::Value =
             serde_json::from_str(&text).or_else(|e| fail(DRIFT, format!("paseo ls: {e}")))?;
         let found = v.as_array().and_then(|rows| {
@@ -368,6 +392,23 @@ impl ShellDaemon {
             })
         });
         Ok(found.unwrap_or_else(|| session.to_string()))
+    }
+
+    /// Live paseo agents as `(rolekit_session_or_agent_id, paseo_agent_id)`.
+    fn live_agent_ids(&self) -> Res<Vec<(String, String)>> {
+        let text = self.sh(&["ls", "-g", "--json"])?;
+        let v: serde_json::Value =
+            serde_json::from_str(&text).or_else(|e| fail(DRIFT, format!("paseo ls: {e}")))?;
+        let rows = v.as_array().cloned().unwrap_or_default();
+        Ok(rows
+            .iter()
+            .filter_map(|r| {
+                let agent = r.get("id")?.as_str()?.to_string();
+                let labels = parse_labels(r.get("labels"));
+                let session = session_of(&labels).unwrap_or_else(|| agent.clone());
+                Some((session, agent))
+            })
+            .collect())
     }
 
     fn sh(&self, args: &[&str]) -> Res<String> {
@@ -566,12 +607,99 @@ impl Daemon for ShellDaemon {
 
     fn archive(&self, id: &str) -> Res<()> {
         let agent = self.agent_id(id)?;
-        self.sh(&["archive", &agent]).map(|_| ())
+        match self.sh(&["archive", &agent]) {
+            Ok(_) => Ok(()),
+            Err(e) if e.msg.to_lowercase().contains("already archived") => Ok(()),
+            Err(e) => Err(e),
+        }
+    }
+
+    fn set_labels(&self, id: &str, labels: &[String]) -> Res<()> {
+        if labels.is_empty() {
+            return Ok(());
+        }
+        let agent = self.agent_id(id)?;
+        let mut owned: Vec<String> = vec!["agent".into(), "update".into(), agent];
+        for l in labels {
+            owned.push("--label".into());
+            owned.push(l.clone());
+        }
+        let refs: Vec<&str> = owned.iter().map(String::as_str).collect();
+        self.sh(&refs).map(|_| ())
     }
 
     fn events(&self, cursor: u64) -> Res<(Vec<Obs>, u64)> {
         Ok((vec![], cursor))
     }
+
+    /// F-101 (DSK-26): read the latest assistant text entry of each live agent via `paseo logs`.
+    fn turn_ends(&self, _cursor: u64) -> Res<Vec<TurnEnd>> {
+        let mut out = Vec::new();
+        for (session, agent) in self.live_agent_ids()? {
+            let Ok(raw) = self.sh(&["logs", "--filter", "text", "--tail", "1", "--json", &agent])
+            else {
+                continue;
+            };
+            if let Some(text) = extract_last_assistant_text(&raw) {
+                out.push(TurnEnd { session, text });
+            }
+        }
+        Ok(out)
+    }
+}
+
+fn merge_labels(base: &[String], overrides: Option<&Vec<String>>) -> Vec<String> {
+    let mut merged = base.to_vec();
+    if let Some(extra) = overrides {
+        for l in extra {
+            let name = l.split('=').next().unwrap_or(l);
+            merged.retain(|x| x.split('=').next() != Some(name));
+            merged.push(l.clone());
+        }
+    }
+    merged
+}
+
+fn entry_assistant_text(v: &serde_json::Value) -> Option<String> {
+    let obj = v.as_object()?;
+    if let Some(role) = obj.get("role").and_then(|r| r.as_str())
+        && matches!(role.to_lowercase().as_str(), "user" | "system")
+    {
+        return None;
+    }
+    let text = obj
+        .get("text")
+        .or_else(|| obj.get("content"))
+        .or_else(|| obj.get("message"))
+        .or_else(|| obj.get("data").and_then(|d| d.get("text")))
+        .or_else(|| obj.get("data").and_then(|d| d.get("content")))
+        .and_then(|t| t.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())?;
+    Some(text.to_string())
+}
+
+fn extract_last_assistant_text(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Ok(v) = serde_json::from_str::<serde_json::Value>(trimmed) {
+        if let Some(arr) = v.as_array() {
+            return arr.iter().rev().find_map(entry_assistant_text);
+        }
+        for key in ["entries", "events", "logs", "messages"] {
+            if let Some(arr) = v.get(key).and_then(|x| x.as_array()) {
+                return arr.iter().rev().find_map(entry_assistant_text);
+            }
+        }
+        return entry_assistant_text(&v);
+    }
+    trimmed
+        .lines()
+        .rev()
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .find_map(|v| entry_assistant_text(&v))
 }
 
 fn version_matches(reported: &str) -> bool {
@@ -597,20 +725,77 @@ fn delivered_marker(home: &Path, session: &str, delivery_id: &str) -> PathBuf {
 }
 
 fn is_retired_in_store(home: &Path, session_id: &str) -> Res<bool> {
-    let db_path = home.join(crate::db::DB_FILE);
-    if !db_path.exists() {
-        return Ok(false);
-    }
-    let conn = crate::db::open(home)?;
-    let state: Option<String> = conn
+    // G-11 (ADP-3): never fail open on a store error. If leases cannot be opened or queried,
+    // refuse the send so a retired session never receives a message.
+    let conn = match crate::db::open(home) {
+        Ok(c) => c,
+        Err(e) => {
+            return refuse_why(
+                "ADP-3",
+                format!("cannot open lease store to verify retired state ({e})"),
+                "rolekit doctor",
+            );
+        }
+    };
+    let state: Option<String> = match conn
         .query_row(
             "SELECT state FROM leases WHERE holder_session_id = ?1 ORDER BY generation DESC LIMIT 1",
             [session_id],
             |r| r.get(0),
         )
         .optional()
-        .unwrap_or(None);
+    {
+        Ok(s) => s,
+        Err(e) => {
+            return refuse_why(
+                "ADP-3",
+                format!("cannot read lease store to verify retired state ({e})"),
+                "rolekit doctor",
+            );
+        }
+    };
     Ok(state.as_deref() == Some("retired"))
+}
+
+fn active_lease_in_store(home: &Path, session_id: &str) -> Res<Option<(String, String)>> {
+    let db_path = home.join(crate::db::DB_FILE);
+    if !db_path.exists() {
+        return Ok(None);
+    }
+    let conn = crate::db::open(home)?;
+    let row: Option<(String, String)> = conn
+        .query_row(
+            "SELECT role_key, scope FROM leases WHERE holder_session_id = ?1 AND state = 'active' ORDER BY generation DESC LIMIT 1",
+            [session_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()
+        .or_else(|e| fail(ERR, format!("leases: {e}")))?;
+    Ok(row)
+}
+
+fn turn_marker(home: &Path, session: &str, text: &str) -> PathBuf {
+    let mut h = Sha256::new();
+    h.update(text.as_bytes());
+    let digest = h
+        .finalize()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect::<String>();
+    home.join("paseo-turns")
+        .join(format!("{session}__{digest}"))
+}
+
+fn record_turn_refusal(home: &Path, scope: &str, role_key: &str) -> Res<()> {
+    let conn = crate::db::open(home)?;
+    let now = crate::clock::now()?;
+    let detail = serde_json::json!({"requirement": "DSK-26", "role": role_key}).to_string();
+    conn.execute(
+        "INSERT INTO events (scope, kind, subject, detail_json, created_at) VALUES (?1, 'refused', 'desk_check_turn', ?2, ?3)",
+        params![scope, detail, now],
+    )
+    .or_else(|e| fail(ERR, format!("events: {e}")))?;
+    Ok(())
 }
 
 /// The adapter over a daemon. It checks the pinned version before the first call.
@@ -684,28 +869,56 @@ impl<D: Daemon> PaseoAdapter<D> {
 
     /// F-101 (DSK-26): each session turn end after `cursor` goes through the desk check, the one
     /// `rolekit desk check-turn` runs. A text that asks the owner outside the desk is refused: the
-    /// session gets the refusal text and no other answer. A URL with a `?` passes.
+    /// session gets the refusal text and no other answer, and (when backed by a home) one
+    /// `refused` row is recorded in `events`. A URL with a `?` passes.
     pub fn check_turn_ends(&self, cursor: u64) -> Res<Vec<(TurnEnd, TurnVerdict)>> {
         let mut out = Vec::new();
         for turn in self.daemon.turn_ends(cursor)? {
-            let role = self
+            let marker = self
+                .home
+                .as_ref()
+                .map(|h| turn_marker(h, &turn.session, &turn.text));
+            if marker.as_ref().is_some_and(|m| m.exists()) {
+                continue;
+            }
+            let lease_info = self
                 .leases
                 .lock()
                 .unwrap()
                 .get(&turn.session)
                 .filter(|l| l.state == LeaseState::Active)
-                .map(|l| l.role_key.clone());
-            let verdict = match role {
-                None => TurnVerdict::Ignored,
-                Some(role_key) => match crate::desk_executor::exec_cli::check_turn_text(&turn.text)
-                {
-                    Ok(()) => TurnVerdict::Passed,
-                    Err(refusal) => {
-                        self.send(&turn.session, &refusal.msg)?;
-                        TurnVerdict::Refused { role_key }
-                    }
+                .map(|l| (l.role_key.clone(), "default".to_string()));
+            let lease_info = match lease_info {
+                Some(info) => Some(info),
+                None => match &self.home {
+                    Some(h) => active_lease_in_store(h, &turn.session)?,
+                    None => None,
                 },
             };
+            let verdict = match lease_info {
+                None => TurnVerdict::Ignored,
+                Some((role_key, scope)) => {
+                    match crate::desk_executor::exec_cli::check_turn_text(&turn.text) {
+                        Ok(()) => TurnVerdict::Passed,
+                        Err(refusal) => {
+                            self.send(&turn.session, &refusal.msg)?;
+                            if let Some(h) = &self.home {
+                                record_turn_refusal(h, &scope, &role_key)?;
+                            }
+                            TurnVerdict::Refused { role_key }
+                        }
+                    }
+                }
+            };
+            if let Some(m) = marker
+                && verdict != TurnVerdict::Ignored
+            {
+                if let Some(dir) = m.parent() {
+                    let _ = std::fs::create_dir_all(dir);
+                }
+                std::fs::write(&m, b"")
+                    .or_else(|e| fail(DRIFT, format!("{}: {e}", m.display())))?;
+            }
             out.push((turn, verdict));
         }
         Ok(out)
@@ -786,7 +999,14 @@ impl<D: Daemon> Adapter for PaseoAdapter<D> {
     }
 
     fn observe(&self, cursor: u64) -> Res<(Vec<Obs>, u64)> {
+        if self.home.is_some() {
+            self.check_turn_ends(cursor)?;
+        }
         self.daemon.events(cursor)
+    }
+
+    fn set_labels(&self, id: &str, labels: &[String]) -> Res<()> {
+        self.daemon.set_labels(id, labels)
     }
 }
 
