@@ -50,7 +50,7 @@ Each exits `0` offline.
 
 ## 5. Generate the prompts
 
-`rolekit build` writes `.claude/agents/*.md`, `paseo/*.md` and the roster block of `PROTOCOL.md` from `roles/*.md`. `rolekit build --check` exits `1` and names each stale file. `scripts/build.py` gives the same prompt output and stays until the fleet runs `rolekit build`.
+`rolekit build` writes `.claude/agents/*.md`, `paseo/*.md` and the roster block of `PROTOCOL.md` from `roles/*.md`. Pass `--roster <file>` to filter roles and apply per-role overrides (`model`, `thinking`, `provider`) from a roster JSON file. `rolekit build --check` exits `1` and names each stale file. `scripts/build.py` gives the same prompt output and stays until the fleet runs `rolekit build`.
 
 ## 6. Daily reading
 
@@ -74,6 +74,6 @@ A rule that sends fewer desk items to the owner needs an owner approval bound to
 ## 7. Release
 
 1. `ci.yml` passes on the commit.
-2. An owner approves the release (publishing is an owner gate).
-3. Push a tag `v<version>`. `release.yml` builds the static binaries and attaches them.
+2. Push a tag `v<version>`. `release.yml` runs the gate, builds the static binaries, and creates a draft release (`gh release create --draft`).
+3. The repository owner reviews the draft release and approves publishing it on the GitHub Releases page (click Publish release). `release.yml` uses no GitHub Actions deployment environment; if a fork adds one, configure required reviewers in repository Settings -> Environments first.
 4. Install the tagged binary. Run one drill on the installed copy. Only then is the phase done.
