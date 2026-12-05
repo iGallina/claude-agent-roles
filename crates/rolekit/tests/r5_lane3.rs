@@ -231,7 +231,7 @@ fn h02_pool_list_shows_only_pools_that_allow_the_caller_scope() {
 // ---------------------------------------------------------------- H-03 second site
 
 #[test]
-fn h03_admit_spawn_refuses_a_whitespace_only_session() {
+fn h03_spawn_cli_refuses_a_whitespace_only_session() {
     let b = live();
     write_roster(&b, spawn_roster());
     insert_pool(&b, "pool-b", "client-b", &["client-b"], 5);
@@ -254,6 +254,31 @@ fn h03_admit_spawn_refuses_a_whitespace_only_session() {
         0,
         "a whitespace session must start no child"
     );
+}
+
+#[test]
+fn h03_admit_spawn_refuses_a_whitespace_only_session() {
+    use rolekit::spawn::admit::{SpawnRequest, admit_spawn};
+    use rolekit::spawn::spec::SpawnRoster;
+
+    let b = live();
+    let runner = Fake::in_memory();
+    let request = SpawnRequest {
+        role_key: "worker+b".into(),
+        caller_session: Some(" ".into()),
+        scope: Some("client-b".into()),
+        pool: None,
+        brief_text: String::new(),
+        operator_origin: None,
+        re: None,
+        now_secs: rolekit::clock::parse_rfc3339(T).unwrap(),
+        briefs_dir: b.path().join("briefs"),
+    };
+    let refusal = admit_spawn(&b.db(), &runner, &SpawnRoster::default_roster(), &request)
+        .unwrap()
+        .unwrap_err();
+    assert_eq!(refusal.requirement, "LSE-3");
+    assert!(runner.list(&[]).unwrap().is_empty());
 }
 
 // ---------------------------------------------------------------- H-05
