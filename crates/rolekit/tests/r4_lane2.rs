@@ -63,7 +63,7 @@ fn own_worktree(s: &Sandbox) -> std::path::PathBuf {
         );
     };
     git(&["init", "-b", "feature/r4-lane2"]);
-    git(&["config", "user.email", "test@example.com"]);
+    git(&["config", "user.email", "t"]);
     git(&["config", "user.name", "Test"]);
     std::fs::write(dir.join("f.txt"), "hello\n").unwrap();
     git(&["add", "f.txt"]);
@@ -118,7 +118,10 @@ fn f26_delegate_refuses_unattended_without_preset_and_closed_own_provider_pool()
     upsert_pool(&s, "pool-b", "provider-b", "default", "5");
 
     let brief = s.file("brief.md", "do task");
-    let r = s.as_session(&pm, &["delegate", "--role", "worker+a", "--payload", &brief]);
+    let r = s.as_session(
+        &pm,
+        &["delegate", "--role", "worker+a", "--payload", &brief],
+    );
     assert_eq!(r.code, 2, "expected refusal\n{}", r.all());
     assert!(
         r.err.contains("SPN-4") || r.err.contains("SPN-5"),
@@ -168,7 +171,10 @@ fn f26_delegate_refuses_closed_own_pool_even_with_other_open_provider_in_scope()
     upsert_pool(&s, "pool-b", "provider-b", "default", "5");
 
     let brief = s.file("brief.md", "do task");
-    let r = s.as_session(&pm, &["delegate", "--role", "worker+a", "--payload", &brief]);
+    let r = s.as_session(
+        &pm,
+        &["delegate", "--role", "worker+a", "--payload", &brief],
+    );
     assert_eq!(r.code, 2, "expected SPN-4 refusal\n{}", r.all());
     assert!(r.err.contains("SPN-4"), "expected SPN-4:\n{}", r.all());
     assert_eq!(s.sessions(&["role=worker+a"]).len(), 0);
@@ -199,7 +205,10 @@ fn f26_delegate_enforces_spn3_max_depth_and_desk_gate() {
     let pm = s.bind("pm+x");
     upsert_pool(&s, "pool-a", "provider-a", "default", "5");
     let brief = s.file("brief.md", "do task");
-    let r = s.as_session(&pm, &["delegate", "--role", "worker+a", "--payload", &brief]);
+    let r = s.as_session(
+        &pm,
+        &["delegate", "--role", "worker+a", "--payload", &brief],
+    );
     assert_eq!(r.code, 2, "SPN-3\n{}", r.all());
     assert!(r.err.contains("SPN-3"), "SPN-3\n{}", r.all());
     assert_eq!(s.sessions(&["role=worker+a"]).len(), 0);
@@ -462,12 +471,19 @@ fn g05_rebound_role_in_new_scope_is_isolated_from_old_scope() {
         &s,
         "SELECT COUNT(*) FROM messages WHERE kind='delegate' AND to_role='worker+b' AND origin IS NULL",
     );
-    assert_eq!(child_origin_is_null, 1, "delegate row must carry no client-a origin");
+    assert_eq!(
+        child_origin_is_null, 1,
+        "delegate row must carry no client-a origin"
+    );
 
     // 3. ack of client-a row from client-b holder exits 2 (MSG-6).
     let ack_r = s.as_session(&sid_b, &["ack", "--id", &row_a_id]);
     assert_eq!(ack_r.code, 2, "ack cross-scope\n{}", ack_r.all());
-    assert!(ack_r.err.contains("MSG-6"), "expected MSG-6:\n{}", ack_r.all());
+    assert!(
+        ack_r.err.contains("MSG-6"),
+        "expected MSG-6:\n{}",
+        ack_r.all()
+    );
 
     // 4. answer of client-a ask from client-b holder exits 2 (MSG-6).
     let ans_p = s.file("ans.md", "answer");
@@ -476,7 +492,11 @@ fn g05_rebound_role_in_new_scope_is_isolated_from_old_scope() {
         &["answer", "--id", &ask_to_pm_id, "--payload", &ans_p],
     );
     assert_eq!(ans_r.code, 2, "answer cross-scope\n{}", ans_r.all());
-    assert!(ans_r.err.contains("MSG-6"), "expected MSG-6:\n{}", ans_r.all());
+    assert!(
+        ans_r.err.contains("MSG-6"),
+        "expected MSG-6:\n{}",
+        ans_r.all()
+    );
 
     // 5. approval check across scopes exits 2 (MSG-6).
     let opt = s.options("deploy-a.json", &[("deploy", "deploy", None)], 0);
@@ -615,7 +635,10 @@ fn f37_archive_ephemeral_waits_for_standing_child_and_failing_done_when() {
     // Ephemeral child worker+a submits DONE report, but done_when ("false") fails: must WAIT.
     let worker = s.delegate(&pm, "worker+a");
     let done_w = s.file("done-w.md", "done");
-    s.ok_as(&worker, &["report", "--status", "DONE", "--payload", &done_w]);
+    s.ok_as(
+        &worker,
+        &["report", "--status", "DONE", "--payload", &done_w],
+    );
     let r_fail_dw = ask_in(&s, &wt, &pm, &["ask", "--options", &opt]);
     assert_eq!(r_fail_dw.code, 0, "{}", r_fail_dw.all());
     assert!(
@@ -659,7 +682,12 @@ fn ca12c_ask_two_way_with_owner_topic_waits() {
     let w = s.delegate(&pm, "worker+a");
     let wt = own_worktree(&s);
     let opt = s.options("read.json", &[("read", "read", Some("none"))], 0);
-    let r = ask_in(&s, &wt, &w, &["ask", "--options", &opt, "--topic", "pricing"]);
+    let r = ask_in(
+        &s,
+        &wt,
+        &w,
+        &["ask", "--options", &opt, "--topic", "pricing"],
+    );
     assert_eq!(r.code, 0, "{}", r.all());
     assert!(
         r.first_line().starts_with("WAIT "),

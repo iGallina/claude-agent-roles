@@ -534,7 +534,10 @@ pub fn pool_for_role(
         if let Some(until) = p.is_closed_at(now)? {
             return Err(refuse(
                 "SPN-4",
-                format!("pool {:?} is closed until {until}. valid: rolekit pool list", p.name),
+                format!(
+                    "pool {:?} is closed until {until}. valid: rolekit pool list",
+                    p.name
+                ),
             ));
         }
         if !p.has_capacity() {
@@ -724,7 +727,10 @@ pub fn check_delegate_spawn(
                 "unattended role {target_type:?} names permission preset {preset:?}; presets generate makes {target_type:?} for it"
             )
         };
-        return Err(refuse("SPN-5", format!("{why}. valid: rolekit presets generate")));
+        return Err(refuse(
+            "SPN-5",
+            format!("{why}. valid: rolekit presets generate"),
+        ));
     }
     let allowed_providers = target_spec.effective_allowed_providers();
     pool_for_role(

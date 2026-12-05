@@ -64,8 +64,13 @@ pub fn spawn_child(
     if leases::active(conn, child)?.is_some() {
         return Ok(None);
     }
-    let pool =
-        crate::ledger::verbs::check_delegate_spawn(conn, clock::now_secs()?, roster, parent, child)?;
+    let pool = crate::ledger::verbs::check_delegate_spawn(
+        conn,
+        clock::now_secs()?,
+        roster,
+        parent,
+        child,
+    )?;
     spawn_child_with_pool(conn, runner, roster, parent, child, brief, pool)
 }
 
