@@ -386,7 +386,7 @@ fn g11_paseo_send_fails_closed_when_store_cannot_be_opened() {
         PaseoAdapter::with_home(daemon, BTreeMap::new(), missing_home.path().to_path_buf())
             .unwrap();
     let err = adapter
-        .send("00000001-0000-0000-0000-000000000001", "hello")
+        .send("session-without-store", "hello")
         .expect_err("G-11: missing store must refuse send");
     assert_eq!(err.code, rolekit::error::NONE);
     assert!(err.msg.contains("ADP-3"), "got: {}", err.msg);
