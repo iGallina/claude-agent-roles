@@ -594,11 +594,7 @@ pub(super) fn create_as(
         }
         // F-89b (KEY-4, DSK-33): a waiter named in the payload is a role type of the roster and
         // holds no active lease in another scope, with or without a trigger.
-        if let Some(w) = req
-            .waiter
-            .as_deref()
-            .filter(|w| *w != role && req.trigger.is_none())
-        {
+        if let Some(w) = req.waiter.as_deref().filter(|w| *w != role) {
             let known = crate::state::Roster::load(home)?
                 .roles
                 .contains_key(crate::ledger::addr::role_type(w));
