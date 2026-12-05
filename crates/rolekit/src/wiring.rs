@@ -1,6 +1,6 @@
 //! Glue between the lane modules: code that joins two lanes lives here, not in a lane module.
 use crate::clock;
-use crate::error::{NONE, Res, fail};
+use crate::error::Res;
 use crate::leases;
 use std::path::Path;
 
@@ -64,7 +64,29 @@ pub fn spawn_child(
     if leases::active(conn, child)?.is_some() {
         return Ok(None);
     }
-    let pool = crate::ledger::verbs::pool_for(conn, clock::now_secs()?, &parent.scope)?;
+    let pool = crate::ledger::verbs::check_delegate_spawn(
+        conn,
+        clock::now_secs()?,
+        roster,
+        parent,
+        child,
+    )?;
+    spawn_child_with_pool(conn, runner, roster, parent, child, brief, pool)
+}
+
+/// Starts a child session for `delegate` using the pool already selected by admission (F-26).
+pub fn spawn_child_with_pool(
+    conn: &rusqlite::Connection,
+    runner: &dyn crate::runner::Runner,
+    roster: &crate::spawn::spec::SpawnRoster,
+    parent: &leases::Lease,
+    child: &str,
+    brief: &str,
+    pool: Option<crate::pools::Pool>,
+) -> Res<Option<String>> {
+    if leases::active(conn, child)?.is_some() {
+        return Ok(None);
+    }
     let role = roster
         .roles
         .get(crate::ledger::addr::role_type(child))
@@ -171,11 +193,10 @@ pub fn refuse_live_lease(
         return Ok(());
     };
     if holder != id && runner.inspect(&holder)? == crate::runner::Agent::Live {
-        return fail(
-            NONE,
-            format!(
-                "LSE-1: {role_key} has a live lease holder: {holder}. rolekit retire {role_key} first"
-            ),
+        return crate::error::refuse_why(
+            "LSE-1",
+            format!("{role_key} has a live lease holder: {holder}"),
+            &format!("rolekit retire {role_key}"),
         );
     }
     Ok(())

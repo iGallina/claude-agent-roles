@@ -82,6 +82,11 @@ pub fn brief_with_origin(conn: &Connection, home: &Path, m: &Msg) -> Res<()> {
     let (Some(origin), Some(path)) = (&m.origin, &m.payload_path) else {
         return Ok(());
     };
+    let dir = home.join("briefs");
+    // F-26: a brief already written under `<home>/briefs` was stamped once; never wrap it twice.
+    if Path::new(path).starts_with(&dir) {
+        return Ok(());
+    }
     let o: Value = serde_json::from_str(origin).unwrap_or(Value::Null);
     let s = |k: &str| o.get(k).and_then(Value::as_str).unwrap_or("").to_string();
     let mut body = format!(
@@ -98,7 +103,6 @@ pub fn brief_with_origin(conn: &Connection, home: &Path, m: &Msg) -> Res<()> {
         .take(8)
         .map(|b| format!("{b:02x}"))
         .collect();
-    let dir = home.join("briefs");
     std::fs::create_dir_all(&dir).map_err(|e| io("briefs", e))?;
     let dest = dir.join(format!("{name}.md"));
     std::fs::write(&dest, &body).map_err(|e| io("brief", e))?;
@@ -140,8 +144,18 @@ pub fn after_ask(
         params![m.id, rule, topic, hash],
     )
     .map_err(db)?;
+    // G-04: on a repeat idempotency key, print the rule stored on the original ask.
+    let stored_rule: String = conn
+        .query_row(
+            "SELECT rule FROM door_asks WHERE ask_id = ?1",
+            [m.id],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(db)?
+        .unwrap_or_else(|| rule.to_string());
     Ok(if m.door.as_deref() == Some("one-way") {
-        vec![CONTINUE_LINE.into(), format!("rule {rule}")]
+        vec![CONTINUE_LINE.into(), format!("rule {stored_rule}")]
     } else {
         vec![]
     })
@@ -262,16 +276,25 @@ fn record_rows(
 /// exists. The asker, who executes, calls it and needs no second approval.
 pub fn approval_check(l: &Ledger, who: &Caller, key: &str) -> Res<()> {
     let ask = ask_row(l, key, "ORG-5")?;
-    if let Caller::Session(lease) = who
-        && lease.role_key != ask.from_role
-    {
-        return Err(refuse(
-            "ORG-5",
-            format!(
-                "{key} belongs to {}, not to {}",
-                ask.from_role, lease.role_key
-            ),
-        ));
+    if let Caller::Session(lease) = who {
+        if lease.role_key != ask.from_role {
+            return Err(refuse(
+                "ORG-5",
+                format!(
+                    "{key} belongs to {}, not to {}",
+                    ask.from_role, lease.role_key
+                ),
+            ));
+        }
+        if lease.scope != ask.scope {
+            return Err(refuse(
+                "MSG-6",
+                format!(
+                    "{key} has scope {:?}, the caller {} has scope {:?}",
+                    ask.scope, lease.role_key, lease.scope
+                ),
+            ));
+        }
     }
     let bound: Option<String> = l
         .conn
