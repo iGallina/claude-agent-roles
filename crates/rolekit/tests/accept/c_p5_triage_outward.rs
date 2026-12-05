@@ -165,6 +165,19 @@ fn out_03_uncertain_never_replays_on_ticks() {
         st.out
     );
 
+    let mail_log = s.home().join("fake-mail.log");
+    let count_sends = || {
+        std::fs::read_to_string(&mail_log)
+            .expect("OUT-3: fake-mail.log must exist after initial send")
+            .lines()
+            .count()
+    };
+    assert_eq!(
+        count_sends(),
+        1,
+        "OUT-3: initial send must write exactly 1 line to fake-mail.log"
+    );
+
     // 3 subsequent ticks must neither replay the send nor raise extra alarms for the same episode.
     for ts in [
         "2026-01-31T12:05:00Z",
@@ -174,11 +187,22 @@ fn out_03_uncertain_never_replays_on_ticks() {
         let tick = s.run(&["tick", "--now", ts]);
         tick.assert_ok(&format!("OUT-3: tick at {ts}"));
         assert!(
+            !tick.combined().contains("ALARM"),
+            "OUT-3: tick must not raise extra ALARM for uncertain outward row:\n{}",
+            tick.combined()
+        );
+        assert!(
             !tick.out.contains("replayed") && !tick.out.contains("sent"),
             "OUT-3: tick must never replay an uncertain outward row:\n{}",
             tick.out
         );
     }
+
+    assert_eq!(
+        count_sends(),
+        1,
+        "OUT-3: fake-mail.log must keep 1 line after three ticks"
+    );
 
     let after = s.run(&["outward", "status", "--id", &id]);
     after.assert_ok("OUT-3: status after 3 ticks");
