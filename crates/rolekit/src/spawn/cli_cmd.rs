@@ -420,6 +420,23 @@ fn cmd_pool(rest: &[String], home: &Path) -> Res<i32> {
         "list" => {
             let json_mode = args.iter().any(|a| a == "--json");
             let pools = list_pools(&conn)?;
+            // H-02 (scope part): a session sees only the pools it may use; the operator sees all.
+            let pools = match env_session() {
+                Some(sid) => {
+                    let Some(lease) = lookup_active_lease(&conn, &sid)? else {
+                        return refuse_why(
+                            "LSE-3",
+                            "the caller session holds no active lease",
+                            "rolekit pool list",
+                        );
+                    };
+                    pools
+                        .into_iter()
+                        .filter(|p| p.allows_scope(&lease.scope))
+                        .collect()
+                }
+                None => pools,
+            };
             if json_mode {
                 println!(
                     "{}",

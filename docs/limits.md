@@ -15,6 +15,7 @@ Summary: what `rolekit` shows and does not fix. Each row names what the operator
 | Read external channels or draw the UI | Readers and the UI stay external. Each reader owes one `beat`. |
 | Report the failure of its own host | A documented limit. A local monitor needs an independent observer. |
 | Build itself with the fleet that it runs | The fleet runs a tagged release (`REL-4`). |
+| Filter `status` by the scope of the caller | `rolekit status` under a real session prints the counters of each scope; it refuses a session with no active lease. |
 
 ## What to do with each limit
 

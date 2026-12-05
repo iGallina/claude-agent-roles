@@ -676,6 +676,10 @@ pub fn check_delegate_spawn(
             format!("role type {target_type:?} is not in the roster"),
         ));
     };
+    let parsed = crate::spawn::spec::validate_role_key(role).map_err(|e| refuse("KEY-1", e))?;
+    if let Err((why, valid)) = roster.check_shape(&parsed) {
+        return Err(refuse("KEY-4", format!("{why}. valid: {valid}")));
+    }
     match spawn_chain_depth_safe(conn, &parent.role_key, target_type)? {
         Err(why) => {
             return Err(refuse(
@@ -846,6 +850,13 @@ pub fn delegate_re_admitted(
             "KEY-4",
             format!("role type {:?} is not in the roster", addr::role_type(role)),
         ));
+    }
+    // H-10 (KEY-4): a delegate must not bind a key whose shape its role forbids (a bare
+    // ephemeral role, or a part on a role that takes no area). `retire` refuses such a key, so
+    // binding it here would leave a lease no verb can close.
+    let parsed = crate::spawn::spec::validate_role_key(role).map_err(|e| refuse("KEY-1", e))?;
+    if let Err((why, valid)) = spawn_roster.check_shape(&parsed) {
+        return Err(refuse("KEY-4", format!("{why}. valid: {valid}")));
     }
     l.admission.admit(&lease.role_key, role)?;
     if let Some(ref k) = skey

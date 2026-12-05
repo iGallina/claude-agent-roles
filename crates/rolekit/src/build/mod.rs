@@ -383,9 +383,10 @@ fn load_roster(path: &Path) -> Res<Vec<RosterRole>> {
     Ok(out)
 }
 
-/// Same checks as `parse` for a roster override (F-19): `thinking` is one of `THINKING`; `model`
-/// is one of `MODELS` unless the entry sets a non-default `provider`; no override holds a line
-/// break, which would add front matter lines to the generated prompt.
+/// Same checks as `parse` for a roster override (F-19, H-20): `thinking` is one of `THINKING`;
+/// `model` is one of `MODELS` for the built-in `claude` provider (or no provider); a non-Claude
+/// provider keeps its own catalog; no override holds a line break, which would add front matter
+/// lines to the generated prompt.
 fn validate_roster_overrides(path: &Path, entry: &RosterRole) -> Res<()> {
     let whence = path.display();
     for (field, value) in [
@@ -410,7 +411,11 @@ fn validate_roster_overrides(path: &Path, entry: &RosterRole) -> Res<()> {
             format!("{whence}: thinking {thinking:?} is not allowed"),
         );
     }
-    if entry.provider.is_none()
+    // H-20: an explicit `provider: claude` must not bypass the built-in model catalog.
+    if entry
+        .provider
+        .as_deref()
+        .is_none_or(|p| p.trim().eq_ignore_ascii_case("claude"))
         && let Some(model) = &entry.model
         && !MODELS.contains(&model.as_str())
     {

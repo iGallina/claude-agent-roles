@@ -25,8 +25,14 @@ pub const USAGE: &str =
   send --to-role <ROLE_KEY> --payload <P> [--scope S] [--origin F]   operator only
   deliver | status | drill lost-reply";
 
+/// One role of the file roster: its parent type and whether that role takes an area.
+struct RosterRole {
+    parent: Option<String>,
+    area_required: Option<bool>,
+}
+
 /// Roster for the CLI: `<home>/roster.json` or the `solo` preset; an optional `parent` for each role.
-pub struct FileRoster(BTreeMap<String, Option<String>>);
+pub struct FileRoster(BTreeMap<String, RosterRole>);
 
 impl FileRoster {
     pub fn load(home: &Path) -> Res<FileRoster> {
@@ -49,7 +55,10 @@ impl FileRoster {
                 .map(|(k, r)| {
                     (
                         k.clone(),
-                        r.get("parent").and_then(|p| p.as_str()).map(String::from),
+                        RosterRole {
+                            parent: r.get("parent").and_then(|p| p.as_str()).map(String::from),
+                            area_required: r.get("area_required").and_then(|a| a.as_bool()),
+                        },
                     )
                 })
                 .collect(),
@@ -62,9 +71,18 @@ impl RosterView for FileRoster {
         self.0.contains_key(t)
     }
     fn parent(&self, key: &str) -> Option<String> {
+        // H-15: the child's suffix is the parent's area only when the parent role takes one.
+        // On the solo preset owner-desk takes no area, so `task-worker+a` routes to `owner-desk`,
+        // not to the key `owner-desk+a` that `retire` and `checked_key` refuse.
         let t = addr::role_type(key);
         let rest = key.strip_prefix(t).unwrap_or("");
-        self.0.get(t)?.as_ref().map(|p| format!("{p}{rest}"))
+        let p = self.0.get(t)?.parent.as_ref()?;
+        let parent_takes_area = self.0.get(p)?.area_required == Some(true);
+        if parent_takes_area {
+            Some(format!("{p}{rest}"))
+        } else {
+            Some(p.clone())
+        }
     }
 }
 
@@ -314,6 +332,9 @@ fn run(cmd: &str, rest: &[String], home: &Path, runner: &dyn Runner) -> Res<i32>
                 )?;
                 if created {
                     crate::origin::brief_with_origin(&conn, home, &row)?;
+                    let row = verbs::get(&l, row.id)?.expect("row exists");
+                    // H-11 (SPN-7): the child's prompt ends with the fixed report line.
+                    crate::origin::delegate_prompt(&conn, home, &row)?;
                     let row = verbs::get(&l, row.id)?.expect("row exists");
                     let brief = row.payload_path.clone().unwrap_or_default();
                     crate::wiring::spawn_child_with_pool(
