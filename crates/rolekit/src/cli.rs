@@ -146,7 +146,14 @@ fn usage() -> String {
 pub fn main(args: Vec<String>) -> i32 {
     let before = refused_count();
     match run(&args) {
-        Ok(code) => code,
+        Ok(code) => {
+            // H-08 (STO-3): a handler may return Ok(2) after printing its refusal. The one
+            // writer covers it; `check` and `push-guard` stay pure (GRD-1).
+            if code == crate::error::NONE && !pure_command(&args) {
+                record_exit_2(&args, "", before);
+            }
+            code
+        }
         Err(Fail { code, msg }) => {
             eprintln!("rolekit: {msg}");
             if code == crate::error::NONE {
@@ -155,6 +162,14 @@ pub fn main(args: Vec<String>) -> i32 {
             code
         }
     }
+}
+
+/// Commands that must leave no row, even when they refuse (GRD-1).
+fn pure_command(args: &[String]) -> bool {
+    matches!(
+        args.first().map(String::as_str),
+        Some("check" | "push-guard")
+    )
 }
 
 /// The `refused` rows of the store of `ROLEKIT_HOME`; `None` when there is no store to count.
@@ -213,10 +228,17 @@ fn operator_verb(cmd: &str, rest: &[String]) -> bool {
     }
 }
 
+/// H-02: `status` and `pool list` had no caller gate of their own. Each resolves a set session
+/// to an active lease; the other commands already refuse a session with no active lease.
+fn lease_gate(cmd: &str, rest: &[String]) -> bool {
+    cmd == "status" || (cmd == "pool" && rest.first().is_some_and(|s| s == "list"))
+}
+
 /// F-05: each call with no session needs the operator proof, except the closed list.
 fn needs_proof(cmd: &str, rest: &[String]) -> bool {
     match cmd {
-        "doctor" | "beat" | "check" | "drill" | "operator" | "init" | "presets" => false,
+        "doctor" | "beat" | "check" | "drill" | "operator" | "init" | "presets"
+        | "preset" => false,
         "tick" => operator_verb(cmd, rest),
         _ => true,
     }
@@ -298,7 +320,7 @@ fn run(args: &[String]) -> Res<i32> {
     if !has_store
         && !matches!(
             cmd.as_str(),
-            "init" | "doctor" | "check" | "drill" | "presets"
+            "init" | "doctor" | "check" | "drill" | "presets" | "preset"
         )
     {
         return fail(
@@ -309,12 +331,18 @@ fn run(args: &[String]) -> Res<i32> {
             ),
         );
     }
-    let session_set = std::env::var("ROLEKIT_SESSION").is_ok_and(|s| !s.is_empty());
+    let raw_session = std::env::var("ROLEKIT_SESSION").ok();
+    // H-02, H-03: a set-but-blank variable is no session; a set non-blank one must name an
+    // active lease. The raw non-empty form still refuses `init` and `operator`.
+    let session_set = raw_session
+        .as_deref()
+        .is_some_and(|s| !s.trim().is_empty());
+    let raw_session_set = raw_session.as_deref().is_some_and(|s| !s.is_empty());
     if cmd == "init" {
-        init_gate(&home, rest, has_store, session_set)?;
+        init_gate(&home, rest, has_store, raw_session_set)?;
     }
     // GEN-6: a session never runs `operator init` or a monitor registration.
-    if session_set && cmd == "monitor" && operator_verb(cmd, rest) {
+    if raw_session_set && cmd == "monitor" && operator_verb(cmd, rest) {
         return refuse_cmd(
             &home,
             cmd,
@@ -327,12 +355,22 @@ fn run(args: &[String]) -> Res<i32> {
             None,
         );
     }
-    // F-01, F-05: no session and no operator proof is no operator. The closed list of commands
-    // that run with no proof: `init` on a new home (gated above), `doctor`, `beat`, `check`,
-    // `drill` (its own sandbox gate), `tick` without `--now`, and `operator init` (it makes the
-    // proof).
-    if !session_set && needs_proof(cmd, rest) {
+    // F-01, F-05: with no session, every command outside the closed list needs the operator
+    // proof. `init` and `operator` carry their own gate.
+    if !matches!(cmd.as_str(), "init" | "operator") && !session_set && needs_proof(cmd, rest) {
         crate::ledger::caller::require_operator(&home)?;
+    }
+    // H-02, H-03: the two read commands that had no caller gate of their own resolve a set
+    // session to an active lease before dispatch. The other commands already refuse a session
+    // with no active lease (or refuse every session), each with its own requirement id.
+    if session_set && lease_gate(cmd, rest) {
+        let conn = crate::db::open(&home)?;
+        match crate::ledger::caller::resolve(&conn, raw_session.as_deref())? {
+            crate::ledger::caller::Caller::Session(_) => {}
+            crate::ledger::caller::Caller::Operator => {
+                unreachable!("a set, non-blank session resolves to a lease")
+            }
+        }
     }
     if cmd == "operator" {
         return operator_cmd(&home, rest);
