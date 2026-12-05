@@ -164,6 +164,8 @@ fn operator_verb(cmd: &str, rest: &[String]) -> bool {
         "desk" => {
             matches!(sub, "close" | "answer" | "probe-moot" | "resolve")
                 || sub.starts_with("record-")
+                || (sub == "advisor"
+                    && matches!(rest.get(1).map(String::as_str), Some("record" | "promote")))
         }
         "pool" => matches!(sub, "upsert" | "close" | "reopen"),
         "tick" => rest.iter().any(|a| a == "--now"),

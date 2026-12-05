@@ -44,6 +44,10 @@ const VERBS: &[&[&str]] = &[
     &["desk", "answer", "--key", "k1", "--choice", "1"],
     &["desk", "probe-moot", "--key", "k1"],
     &["desk", "resolve", "--key", "k1"],
+    &[
+        "desk", "advisor", "record", "--slice", "p:c", "--item", "k1", "--agreed",
+    ],
+    &["desk", "advisor", "promote", "--slice", "p:c"],
 ];
 
 #[test]
