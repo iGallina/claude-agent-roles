@@ -283,13 +283,18 @@ fn admit_inner(
     let parsed_target = match validate_role_key(&req.role_key) {
         Ok(k) => k,
         Err(why) => {
+            // F-07: the parser names its own requirement (KEY-1..3); print that one, once.
+            let (id, rest) = match why.split_once(": ") {
+                Some((id, rest)) if id.starts_with("KEY-") => (id.to_string(), rest.to_string()),
+                _ => ("KEY-1".to_string(), why.clone()),
+            };
             return refuse(
                 conn,
                 fallback_scope,
                 "operator",
                 &now_str,
-                "KEY-3",
-                why,
+                &id,
+                rest,
                 "rolekit spawn --role <ROLE_KEY>",
             );
         }
@@ -308,6 +313,18 @@ fn admit_inner(
             "rolekit spawn --role <ROSTER_ROLE_KEY>",
         );
     };
+
+    if let Err((why, valid)) = roster.check_shape(&parsed_target) {
+        return refuse(
+            conn,
+            fallback_scope,
+            "operator",
+            &now_str,
+            "KEY-4",
+            why,
+            &valid,
+        );
+    }
 
     // 2. Resolve caller from ROLEKIT_SESSION (GEN-6), enforce SPN-1 / SPN-8 / ORG-1 / LSE-3.
     let (caller_role, scope, origin, sender_generation) = match &req.caller_session {

@@ -24,7 +24,8 @@
         "read",
         "sandbox-test",
         "report"
-      ]
+      ],
+      "done_when": "true"
     },
     "researcher": {
       "kind": "ephemeral",
@@ -39,7 +40,8 @@
         "read",
         "sandbox-test",
         "report"
-      ]
+      ],
+      "done_when": "true"
     }
   },
   "provider_model_map": {
