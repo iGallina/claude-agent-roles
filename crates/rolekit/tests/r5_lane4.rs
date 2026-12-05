@@ -2,7 +2,6 @@
 //! `rolekit` binary offline (temp home, fake adapter). The H-07 gate test uses a LIVE home: the
 //! sandbox returns before the admission check.
 #[path = "common/mod.rs"]
-#[allow(dead_code)]
 mod common;
 #[path = "accept/mod_c.rs"]
 #[allow(dead_code)]
