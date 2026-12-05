@@ -146,3 +146,76 @@ fn f47_modified_door_table_changes_classification() {
     };
     assert_eq!(table.door("worktree-write", &ctx), Door::OneWay);
 }
+
+/// F-43: `is_bare_create_command` detects `paseo agent run`, `paseo agent import`, and `paseo import`,
+/// including with options between `agent` and the subcommand.
+#[test]
+fn f43_is_bare_create_detects_paseo_agent_run_and_import() {
+    for args in [
+        &["agent", "run", "x"][..],
+        &["agent", "--host", "local", "run", "x"][..],
+        &["agent", "--host=local", "run", "x"][..],
+        &["agent", "import", "s1"][..],
+        &["agent", "--host", "local", "import", "s1"][..],
+        &["import", "s1"][..],
+        &["--host", "local", "import", "s1"][..],
+    ] {
+        assert!(
+            rolekit_door::is_bare_create_command("paseo", args),
+            "F-43: expected bare create for paseo {args:?}"
+        );
+        assert!(
+            matches!(check("paseo", args), CheckResult::Deny { .. }),
+            "F-43: expected Deny for paseo {args:?}"
+        );
+    }
+    for args in [
+        &["ls"][..],
+        &["agent", "ls"][..],
+        &["agent", "--host", "local", "ls"][..],
+        &["agent", "inspect", "s1"][..],
+    ] {
+        assert!(
+            !rolekit_door::is_bare_create_command("paseo", args),
+            "F-43 control: paseo {args:?} is not a bare create"
+        );
+    }
+}
+
+/// G-09: `git checkout` and `git switch` deny force-create/reset (`-B`, `-C`, `--force-create`)
+/// and protected branch targets, while allowing `git checkout -b feature-2`.
+#[test]
+fn g09_checkout_and_switch_flag_and_branch_checks() {
+    for args in [
+        &["checkout", "-B", "main"][..],
+        &["checkout", "-Bmain"][..],
+        &["switch", "-C", "main"][..],
+        &["switch", "--force-create", "main"][..],
+        &["switch", "--force-create=main"][..],
+        &["checkout", "-b", "main"][..],
+        &["switch", "-c", "main"][..],
+        &["checkout", "main"][..],
+        &["switch", "main"][..],
+        &["checkout", "-f", "feature-2"][..],
+        &["switch", "--discard-changes", "feature-2"][..],
+    ] {
+        assert!(
+            matches!(check("git", args), CheckResult::Deny { .. }),
+            "G-09: expected Deny for git {args:?}"
+        );
+    }
+    for args in [
+        &["checkout", "-b", "feature-2"][..],
+        &["checkout", "-b", "feature-2", "main"][..],
+        &["checkout", "-bmy-fix"][..],
+        &["switch", "-c", "feature-2"][..],
+        &["checkout", "--", "src/lib.rs"][..],
+        &["checkout", "main", "--", "src/lib.rs"][..],
+    ] {
+        assert_eq!(
+            check("git", args),
+            CheckResult::Allow,
+            "G-09 control: expected Allow for git {args:?}"
+        );
+    }
+}
