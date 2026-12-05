@@ -66,18 +66,30 @@ pub struct Sandbox {
     home: tempfile::TempDir,
     user: tempfile::TempDir,
     cwd: tempfile::TempDir,
+    /// `XDG_CONFIG_HOME`: holds the operator token file (F-01), apart from every checked dir.
+    cfg: tempfile::TempDir,
     now: RefCell<String>,
 }
 
 impl Sandbox {
     /// A temp home with no `init`.
     pub fn bare() -> Sandbox {
-        Sandbox {
+        let s = Sandbox {
             home: tempfile::tempdir().unwrap(),
             user: tempfile::tempdir().unwrap(),
             cwd: tempfile::tempdir().unwrap(),
+            cfg: tempfile::tempdir().unwrap(),
             now: RefCell::new(T0.to_string()),
-        }
+        };
+        // F-01: a live home (no sandbox mark) needs the operator token. This one is the
+        // operator's account: a 0600 file under `XDG_CONFIG_HOME`, outside `ROLEKIT_HOME`.
+        let dir = s.cfg.path().join("rolekit");
+        std::fs::create_dir_all(&dir).unwrap();
+        let tok = dir.join("operator-token");
+        std::fs::write(&tok, "ab".repeat(32)).unwrap();
+        std::fs::set_permissions(&tok, std::os::unix::fs::PermissionsExt::from_mode(0o600))
+            .unwrap();
+        s
     }
 
     /// A temp home after `rolekit init --sandbox`.
@@ -110,6 +122,7 @@ impl Sandbox {
             .env_clear()
             .env("PATH", std::env::var("PATH").unwrap_or_default())
             .env("HOME", self.user_home())
+            .env("XDG_CONFIG_HOME", self.cfg.path())
             .env("ROLEKIT_RUNNER", "fake")
             .env("ROLEKIT_NOW", self.now.borrow().as_str());
         if let Some(h) = home {

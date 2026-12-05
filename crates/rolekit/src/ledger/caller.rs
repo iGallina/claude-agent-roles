@@ -1,8 +1,12 @@
-//! GEN-6: the caller lease comes from `ROLEKIT_SESSION`. No variable means an operator call.
+//! GEN-6: the caller lease comes from `ROLEKIT_SESSION`. With no variable the caller is the
+//! operator only in a sandbox home or when it holds the operator token file (F-01).
 use super::refuse;
-use crate::error::Res;
+use crate::error::{Res, fail};
 use crate::leases::{self, Lease};
 use rusqlite::Connection;
+use std::io::Write;
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
+use std::path::{Path, PathBuf};
 
 pub const SESSION_VAR: &str = "ROLEKIT_SESSION";
 
@@ -31,8 +35,156 @@ pub fn resolve(conn: &Connection, session: Option<&str>) -> Res<Caller> {
     }
 }
 
+/// The caller of this process. With no `ROLEKIT_SESSION` the caller is the operator only when
+/// the home is a sandbox or the operator token file is valid (F-01).
 pub fn from_env(conn: &Connection) -> Res<Caller> {
-    resolve(conn, std::env::var(SESSION_VAR).ok().as_deref())
+    let session = std::env::var(SESSION_VAR).ok();
+    if session.as_deref().is_none_or(str::is_empty)
+        && let Some(db) = conn.path().filter(|p| !p.is_empty())
+        && let Some(home) = Path::new(db).parent()
+    {
+        require_operator(home)?;
+    }
+    resolve(conn, session.as_deref())
+}
+
+pub const TOKEN_FILE_VAR: &str = "ROLEKIT_OPERATOR_TOKEN_FILE";
+const TOKEN_HEX_LEN: usize = 64;
+const VALID: &str = "rolekit operator init, then run the command again";
+
+/// Where the operator token lives: `$ROLEKIT_OPERATOR_TOKEN_FILE` outside a sandbox home, else
+/// `$XDG_CONFIG_HOME/rolekit/operator-token` (default `$HOME/.config/rolekit/operator-token`).
+pub fn token_path(sandbox: bool) -> Res<PathBuf> {
+    let env = |k: &str| std::env::var_os(k).filter(|v| !v.is_empty());
+    if !sandbox && let Some(p) = env(TOKEN_FILE_VAR) {
+        return Ok(PathBuf::from(p));
+    }
+    let base = match (env("XDG_CONFIG_HOME"), env("HOME")) {
+        (Some(x), _) if Path::new(&x).is_absolute() => PathBuf::from(x),
+        (_, Some(h)) if Path::new(&h).is_absolute() => PathBuf::from(h).join(".config"),
+        _ => {
+            return fail(
+                crate::error::NONE,
+                "refused GEN-6: neither XDG_CONFIG_HOME nor HOME is an absolute path. Valid: set \
+                 ROLEKIT_OPERATOR_TOKEN_FILE=/absolute/path",
+            );
+        }
+    };
+    Ok(base.join("rolekit").join("operator-token"))
+}
+
+fn in_sandbox() -> Option<(PathBuf, bool)> {
+    let home = PathBuf::from(std::env::var_os(crate::guard::HOME_VAR).filter(|v| !v.is_empty())?);
+    let sb = crate::db::is_sandbox(&home);
+    Some((home, sb))
+}
+
+/// True when `path` (which may not exist yet) lies under `home`.
+fn inside(path: &Path, home: &Path) -> bool {
+    let full = match (path.parent(), path.file_name()) {
+        (Some(dir), Some(name)) => dir.canonicalize().map(|d| d.join(name)).ok(),
+        _ => None,
+    };
+    home.canonicalize()
+        .is_ok_and(|h| full.unwrap_or_else(|| path.to_path_buf()).starts_with(h))
+}
+
+/// `Ok` when the token file holds a token and no other account can read it.
+fn check_token(path: &Path, home: &Path) -> Result<(), String> {
+    if inside(path, home) {
+        return Err(format!("{} sits inside ROLEKIT_HOME", path.display()));
+    }
+    let meta = std::fs::symlink_metadata(path)
+        .map_err(|_| format!("no operator token file at {}", path.display()))?;
+    if !meta.is_file() {
+        return Err(format!("{} is not a regular file", path.display()));
+    }
+    if meta.mode() & 0o077 != 0 {
+        return Err(format!(
+            "{} has mode {:o}; group and other bits must be clear (chmod 600)",
+            path.display(),
+            meta.mode() & 0o777
+        ));
+    }
+    let text = std::fs::read_to_string(path)
+        .map_err(|e| format!("{} cannot be read: {e}", path.display()))?;
+    let t = text.trim();
+    if t.len() < TOKEN_HEX_LEN || !t.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(format!("{} holds no operator token", path.display()));
+    }
+    Ok(())
+}
+
+/// F-01: a caller with no `ROLEKIT_SESSION` is the operator only in a sandbox home or with a
+/// valid token file. A session that unsets the variable gets no authority.
+pub fn require_operator(home: &Path) -> Res<()> {
+    let sandbox = crate::db::is_sandbox(home);
+    if sandbox {
+        return Ok(());
+    }
+    token_path(false)
+        .map_err(|e| e.msg)
+        .and_then(|p| check_token(&p, home))
+        .or_else(|why| {
+            crate::error::refuse_why("GEN-6", format!("no operator proof: {why}"), VALID)
+        })
+}
+
+/// `rolekit operator init`: creates the token file (mode 0600), prints its path, never the token.
+pub fn init_token() -> Res<PathBuf> {
+    if std::env::var(SESSION_VAR).is_ok_and(|s| !s.is_empty()) {
+        return crate::error::refuse_why(
+            "GEN-6",
+            "a session cannot create the operator token",
+            "rolekit operator init, run by the operator",
+        );
+    }
+    let sandbox = in_sandbox().is_some_and(|(_, sb)| sb);
+    let path = token_path(sandbox)?;
+    if let Some((home, _)) = in_sandbox()
+        && check_token(&path, &home).is_err_and(|e| e.contains("inside ROLEKIT_HOME"))
+    {
+        return fail(
+            crate::error::NONE,
+            "refused GEN-6: the token file must sit outside ROLEKIT_HOME. Valid: \
+             ROLEKIT_OPERATOR_TOKEN_FILE=/path/outside/home rolekit operator init",
+        );
+    }
+    let io = |e: std::io::Error| crate::error::Fail {
+        code: crate::error::ERR,
+        msg: format!("{}: {e}", path.display()),
+    };
+    if let Some(dir) = path.parent() {
+        std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(dir)
+            .map_err(io)?;
+    }
+    let mut bytes = [0u8; TOKEN_HEX_LEN / 2];
+    std::fs::File::open("/dev/urandom")
+        .and_then(|mut f| std::io::Read::read_exact(&mut f, &mut bytes))
+        .map_err(io)?;
+    let hex: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+    let mut f = match std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&path)
+    {
+        Ok(f) => f,
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+            return crate::error::refuse_why(
+                "GEN-6",
+                format!("{} exists; it is never overwritten", path.display()),
+                "rm the file yourself, then rolekit operator init",
+            );
+        }
+        Err(e) => return Err(io(e)),
+    };
+    f.write_all(hex.as_bytes()).map_err(io)?;
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).map_err(io)?;
+    Ok(path)
 }
 
 impl Caller {

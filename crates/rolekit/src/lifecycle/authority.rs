@@ -10,14 +10,25 @@ pub const SESSION_VAR: &str = "ROLEKIT_SESSION";
 pub enum Caller {
     Operator,
     Session(String),
+    /// No `ROLEKIT_SESSION` and no operator proof (F-01): no authority.
+    Anonymous,
 }
 
 impl Caller {
-    /// `ROLEKIT_SESSION` set and non-empty is a session; anything else is the operator (`GEN-6`).
+    /// `ROLEKIT_SESSION` set and non-empty is a session. With no session the caller is the
+    /// operator only in a sandbox home or with the operator token file (`GEN-6`, F-01).
     pub fn from_env() -> Caller {
         match std::env::var(SESSION_VAR) {
             Ok(s) if !s.is_empty() => Caller::Session(s),
-            _ => Caller::Operator,
+            _ => match std::env::var_os(crate::guard::HOME_VAR) {
+                Some(h)
+                    if crate::ledger::caller::require_operator(std::path::Path::new(&h))
+                        .is_ok() =>
+                {
+                    Caller::Operator
+                }
+                _ => Caller::Anonymous,
+            },
         }
     }
 }
@@ -37,6 +48,11 @@ fn operator_only(caller: &Caller, verb: &str, role_key: &str) -> Res<()> {
     }
     match caller {
         Caller::Operator => Ok(()),
+        Caller::Anonymous => refuse(
+            "GEN-6",
+            &format!("{verb} needs the operator: no session and no operator token"),
+            "rolekit operator init, then run the command again",
+        ),
         Caller::Session(_) => refuse(
             "LIF-1",
             &format!("a session cannot {verb}: {verb} is an operator verb"),

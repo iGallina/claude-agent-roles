@@ -130,6 +130,8 @@ rolekit build --check                        # prompts and PROTOCOL.md match rol
 sh scripts/second_adopter.sh                 # every step above, one line each
 ```
 
+Outside a sandbox home, operator commands (`rotate`, `archive`, `sweep`, `outward approve` and the like) need proof that the caller is the operator: run `rolekit operator init` once. It writes a token file (mode 0600) under `$XDG_CONFIG_HOME/rolekit/` and prints the path. See `SECURITY.md`.
+
 ## Worked example
 
 Goal: a flaky checkout test fails one run in ten.
