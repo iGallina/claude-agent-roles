@@ -526,12 +526,16 @@ pub fn spawn_chain_depth(
     Ok(Ok(depth))
 }
 
-/// Fetches the latest immutable `origin` recorded on a row targeting `role_key` (for `ORG-2`).
-pub fn latest_origin_for_role(conn: &Connection, role_key: &str) -> Res<Option<Origin>> {
+/// Fetches the latest immutable `origin` recorded on a row targeting `role_key` in `scope`.
+pub fn latest_origin_for_role(
+    conn: &Connection,
+    role_key: &str,
+    scope: &str,
+) -> Res<Option<Origin>> {
     let raw: Option<String> = conn
         .query_row(
-            "SELECT origin FROM messages WHERE to_role = ?1 AND origin IS NOT NULL ORDER BY id DESC LIMIT 1",
-            params![role_key],
+            "SELECT origin FROM messages WHERE to_role = ?1 AND scope = ?2 AND origin IS NOT NULL ORDER BY id DESC LIMIT 1",
+            params![role_key, scope],
             |r| r.get(0),
         )
         .optional()

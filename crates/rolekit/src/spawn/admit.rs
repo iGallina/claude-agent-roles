@@ -205,13 +205,18 @@ fn select_pool(
     )))
 }
 
-/// The origin of row `row` when it is addressed to `role_key` (`None`: no such row for this caller).
-fn origin_of_row(conn: &Connection, row: i64, role_key: &str) -> Res<Option<Option<Origin>>> {
+/// The origin of row `row` when it is addressed to `role_key` in `scope` (`None`: no such row).
+fn origin_of_row(
+    conn: &Connection,
+    row: i64,
+    role_key: &str,
+    scope: &str,
+) -> Res<Option<Option<Origin>>> {
     use rusqlite::OptionalExtension;
     let raw: Option<Option<String>> = conn
         .query_row(
-            "SELECT origin FROM messages WHERE id = ?1 AND to_role = ?2",
-            params![row, role_key],
+            "SELECT origin FROM messages WHERE id = ?1 AND to_role = ?2 AND scope = ?3",
+            params![row, role_key, scope],
             |r| r.get(0),
         )
         .optional()
@@ -328,7 +333,19 @@ fn admit_inner(
 
     // 2. Resolve caller from ROLEKIT_SESSION (GEN-6), enforce SPN-1 / SPN-8 / ORG-1 / LSE-3.
     let (caller_role, scope, origin, sender_generation) = match &req.caller_session {
-        Some(sid) if !sid.trim().is_empty() => {
+        // H-03: a present-but-blank session is never the operator; it has no lease (LSE-3).
+        Some(sid) if sid.trim().is_empty() => {
+            return refuse(
+                conn,
+                fallback_scope,
+                "session",
+                &now_str,
+                "LSE-3",
+                "caller session is empty".into(),
+                "rolekit spawn --role <ROLE_KEY>",
+            );
+        }
+        Some(sid) => {
             if req.operator_origin.is_some() {
                 return refuse(
                     conn,
@@ -424,24 +441,26 @@ fn admit_inner(
                 _ => caller_lease.scope.clone(),
             };
             let parent_origin = match req.re {
-                Some(row) => match origin_of_row(conn, row, &caller_lease.role_key)? {
-                    Some(o) => o,
-                    None => {
-                        return refuse(
-                            conn,
-                            &caller_lease.scope,
-                            &caller_lease.role_key,
-                            &now_str,
-                            "ORG-2",
-                            format!(
-                                "row {row} is not addressed to {:?}, so it cannot be the order of this spawn",
-                                caller_lease.role_key
-                            ),
-                            "rolekit spawn --role <ROLE_KEY> --re <ROW_ID>",
-                        );
+                Some(row) => {
+                    match origin_of_row(conn, row, &caller_lease.role_key, &caller_lease.scope)? {
+                        Some(o) => o,
+                        None => {
+                            return refuse(
+                                conn,
+                                &caller_lease.scope,
+                                &caller_lease.role_key,
+                                &now_str,
+                                "ORG-2",
+                                format!(
+                                    "row {row} is not addressed to {:?}, so it cannot be the order of this spawn",
+                                    caller_lease.role_key
+                                ),
+                                "rolekit spawn --role <ROLE_KEY> --re <ROW_ID>",
+                            );
+                        }
                     }
-                },
-                None => latest_origin_for_role(conn, &caller_lease.role_key)?,
+                }
+                None => latest_origin_for_role(conn, &caller_lease.role_key, &caller_lease.scope)?,
             };
             (
                 caller_lease.role_key,
@@ -450,7 +469,7 @@ fn admit_inner(
                 caller_lease.generation,
             )
         }
-        _ => {
+        None => {
             let resolved_scope = req
                 .scope
                 .clone()

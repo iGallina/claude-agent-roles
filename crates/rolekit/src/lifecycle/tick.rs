@@ -72,19 +72,28 @@ pub fn tick(d: &Deps, policy: &Policy) -> Res<TickReport> {
         }
     }
     // LIF-5: a live session that no lease holds any more is closed. The closer spares an active holder.
-    let strays: Vec<String> = d
+    // H-05: the line names the retired role and generation (STO-5), never the session id.
+    let retired: Vec<Lease> = d
         .leases
         .all()
         .into_iter()
         .filter(|l| l.state == LeaseState::Retired && !l.holder_session_id.is_empty())
-        .map(|l| l.holder_session_id)
+        .collect();
+    let strays: Vec<String> = retired
+        .iter()
+        .map(|l| l.holder_session_id.clone())
         .filter(|s| d.runner.inspect(s).ok() == Some(Agent::Live))
         .collect();
     d.leases.take_error()?;
     match closer(d, &strays) {
-        Ok(done) => r
-            .lines
-            .extend(done.into_iter().map(|s| format!("CLOSED {s}"))),
+        Ok(done) => {
+            for sid in done {
+                if let Some(l) = retired.iter().find(|l| l.holder_session_id == sid) {
+                    r.lines
+                        .push(format!("CLOSED {} generation {}", l.role_key, l.generation));
+                }
+            }
+        }
         Err(e) => r.errors.push(format!("closer: {e}")),
     }
     Ok(r)

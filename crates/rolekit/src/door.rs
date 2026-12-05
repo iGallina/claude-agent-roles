@@ -286,7 +286,7 @@ impl RealDoor {
         let mut ephemeral_count = 0usize;
         let done_check = crate::lifecycle::observe::ShellDoneWhen::in_dir(home);
         for row in rows {
-            let Ok((child_key, _gen, lease_done_when, has_done)): Result<ChildRow, _> = row else {
+            let Ok((child_key, _gen, _lease_done_when, has_done)): Result<ChildRow, _> = row else {
                 return false;
             };
             let role_type = crate::ledger::addr::role_type(&child_key);
@@ -300,9 +300,8 @@ impl RealDoor {
             if !has_done {
                 return false;
             }
-            let cmd = lease_done_when
-                .filter(|c| !c.trim().is_empty())
-                .or_else(|| role.done_when.clone().filter(|c| !c.trim().is_empty()));
+            // LIF-8: the roster command is the only one; a lease copy never runs (H-14).
+            let cmd = role.done_when.clone().filter(|c| !c.trim().is_empty());
             if let Some(cmd) = cmd
                 && done_check.exit_code(&cmd).ok() != Some(0)
             {

@@ -20,7 +20,7 @@ pub fn archive_role(d: &Deps, role_key: &str, out: &mut dyn FnMut(&str)) -> Res<
         .leases
         .active()
         .into_iter()
-        .filter(|l| l.spawned_by_role.as_deref() == Some(role_key))
+        .filter(|l| l.spawned_by_role.as_deref() == Some(role_key) && l.scope == lease.scope)
         .collect();
     for c in &children {
         out(&format!("child {} generation {}", c.role_key, c.generation));
