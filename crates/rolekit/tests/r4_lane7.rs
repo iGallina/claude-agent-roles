@@ -158,6 +158,28 @@ fn f109_summary_keyed_for_client_a_does_not_apply_to_client_b() {
         );
     }
 
+    // A lone scope must not make an unscoped key apply: it may belong to another client.
+    let one = LiveHome::new();
+    one.report("client-a", "worker+x");
+    let stray = one.file(
+        "stray.json",
+        r#"{"top-level/worker+x/report":"written for client-b"}"#,
+    );
+    let r3 = one.run(&[
+        "triage",
+        "--json",
+        "--summary-file",
+        stray.to_str().unwrap(),
+    ]);
+    assert_eq!(r3.code, 0, "{}{}", r3.out, r3.err);
+    let v3: serde_json::Value = serde_json::from_str(&r3.out).unwrap();
+    assert_eq!(v3["groups"].as_array().unwrap().len(), 1, "{v3}");
+    assert!(
+        v3["groups"][0]["summary"].is_null(),
+        "unscoped summary must not land on the only scope in view:
+{v3}"
+    );
+
     // TRI-1 route writes one `triage_routed` event per group with scoped subject.
     let routed = h.run(&["triage", "--json", "--route"]);
     assert_eq!(routed.code, 0, "{}{}", routed.out, routed.err);

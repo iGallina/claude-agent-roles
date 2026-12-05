@@ -66,11 +66,7 @@ impl GroupKey {
         format!("{}/{}/{}/{}", self.scope, self.task, self.role, self.kind)
     }
 
-    /// Legacy unscoped key (`task/role/kind`), used only when unambiguous across all groups.
-    pub(crate) fn unscoped_text(&self) -> String {
-        format!("{}/{}/{}", self.task, self.role, self.kind)
     }
-}
 
 /// Longest summary kept, in characters.
 const SUMMARY_MAX: usize = 240;
