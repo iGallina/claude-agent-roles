@@ -114,6 +114,40 @@ pub fn brief_with_origin(conn: &Connection, home: &Path, m: &Msg) -> Res<()> {
     Ok(())
 }
 
+/// H-11 (SPN-7): the prompt of a delegated child ends with the fixed report line. The line goes
+/// into a code-owned prompt file, never into the payload or the origin brief, and the row points
+/// at that file. The file name is the hash of the final bytes, so a repeat writes the same bytes
+/// and cannot add the line twice.
+pub fn delegate_prompt(conn: &Connection, home: &Path, m: &Msg) -> Res<()> {
+    let Some(path) = &m.payload_path else {
+        return Ok(());
+    };
+    let line = crate::spawn::admit::FIXED_REPORT_LINE.as_bytes();
+    let mut body = std::fs::read(path).map_err(|e| io(path, e))?;
+    if !body.ends_with(line) {
+        if !body.ends_with(b"\n") {
+            body.push(b'\n');
+        }
+        body.push(b'\n');
+        body.extend_from_slice(line);
+    }
+    let dir = home.join("briefs");
+    std::fs::create_dir_all(&dir).map_err(|e| io("briefs", e))?;
+    let name: String = Sha256::digest(&body)
+        .iter()
+        .take(8)
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    let dest = dir.join(format!("delegate-{name}.md"));
+    std::fs::write(&dest, &body).map_err(|e| io("delegate prompt", e))?;
+    conn.execute(
+        "UPDATE messages SET payload_path = ?2 WHERE id = ?1",
+        params![m.id, dest.to_string_lossy()],
+    )
+    .map_err(db)?;
+    Ok(())
+}
+
 /// After `ask`: keeps a copy of the options file as the payload of the row (the bytes that an
 /// approval binds), records the door rule, and returns the extra lines of a `WAIT` (DOOR-12).
 pub fn after_ask(
