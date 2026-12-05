@@ -70,14 +70,12 @@ impl<'a> Flags<'a> {
 
     fn need(&self, name: &str) -> Res<&'a str> {
         self.get(name).ok_or_else(|| {
-            if matches!(name, "--idempotency-key" | "--template") {
-                refused("DSK-20", format!("Desk requires {name}"), "rolekit --help")
+            let req = if matches!(name, "--idempotency-key" | "--template") {
+                "DSK-20"
             } else {
-                Fail {
-                    code: USAGE,
-                    msg: format!("usage: Desk requires {name}; valid command: rolekit --help"),
-                }
-            }
+                "GEN-3"
+            };
+            refused(req, format!("Desk requires {name}"), "rolekit --help")
         })
     }
 

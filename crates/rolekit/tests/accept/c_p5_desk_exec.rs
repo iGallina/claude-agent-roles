@@ -581,36 +581,47 @@ fn dsk_27_session_answer_binds_and_reaches_each_waiter_once_across_rotation() {
     s.init_sandbox();
     let db = database(&s);
     core_item(&db, "default", "DESK-1", "Question");
+    core_item(&db, "default", "DESK-2", "Second question");
     let old = bind(&db, "default", 1);
-    let answer = [
-        "desk",
-        "answer",
-        "--key",
-        "DESK-1",
-        "--choice",
-        "0",
-        "--from-session",
-    ];
-    s.run(&answer).assert_ok("owner answers open item");
+    // F-09: the relayed session is a real leased id (an empty flag value is a usage error).
+    let answer = |key: &'static str, holder: &str| {
+        s.run(&[
+            "desk",
+            "answer",
+            "--key",
+            key,
+            "--choice",
+            "0",
+            "--from-session",
+            holder,
+        ])
+    };
+    answer("DESK-1", &old).assert_ok("owner answers the first open item");
+    answer("DESK-2", &old).assert_ok("owner answers the second open item");
     assert_eq!(
-        db.query_row("SELECT state FROM desk_items", [], |r| r
-            .get::<_, String>(0))
-            .unwrap(),
-        "Closed"
+        db.query_row(
+            "SELECT count(*) FROM desk_items WHERE state='Closed'",
+            [],
+            |r| r.get::<_, i64>(0)
+        )
+        .unwrap(),
+        2
     );
     rolekit::leases::retire(&db, "researcher+waiter", DEFAULT_NOW).unwrap();
     let current = bind(&db, "default", 2);
     s.run_as(&old, &["desk", "inbox"])
         .assert_refused("LSE-3", "retired holder");
     let inbox = json(&s.run_as(&current, &["desk", "inbox"]));
-    assert_eq!(inbox.as_array().unwrap().len(), 1);
+    assert_eq!(inbox.as_array().unwrap().len(), 2, "{inbox}");
     assert_eq!(inbox[0]["body"], "0");
-    s.run_as(
-        &current,
-        &["desk", "inbox", "--ack", "DESK-1", "--revision", "0"],
-    )
-    .assert_ok("acknowledge receipt");
-    s.run(&answer).assert_ok("replay owner answer");
+    for key in ["DESK-1", "DESK-2"] {
+        s.run_as(
+            &current,
+            &["desk", "inbox", "--ack", key, "--revision", "0"],
+        )
+        .assert_ok("acknowledge receipt");
+    }
+    answer("DESK-1", &current).assert_ok("replay owner answer");
     assert!(
         json(&s.run_as(&current, &["desk", "inbox"]))
             .as_array()

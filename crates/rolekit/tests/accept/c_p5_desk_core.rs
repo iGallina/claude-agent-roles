@@ -115,7 +115,7 @@ fn dsk_03_concurrent_creates_same_dedupe_key_keep_one_item_and_all_waiters() {
     let payloads: Vec<String> = (1..=4)
         .map(|i| {
             let body = format!(
-                r#"{{"origin_order_id":"ord-3","scope":"client-a","project":"proj-a","decision_kind":"deploy","subject":"release-9","epoch":"ep-1","waiter":"pm+p{i}","title":"Release 9","description":"Approve release 9","options":[{{"label":"Approve","effect":"deploy","undo":null}}],"recommended":0,"filter_evidence":"owner-only","evidence_ref":"deploy","source_rev":"rev-1"}}"#
+                r#"{{"origin_order_id":"ord-3","scope":"client-a","project":"proj-a","decision_kind":"deploy","subject":"release-9","epoch":"ep-1","waiter":"task-worker+p{i}","title":"Release 9","description":"Approve release 9","options":[{{"label":"Approve","effect":"deploy","undo":null}}],"recommended":0,"filter_evidence":"owner-only","evidence_ref":"deploy","source_rev":"rev-1"}}"#
             );
             s.write_file(&format!("dsk03-{i}.json"), &body)
                 .to_string_lossy()
@@ -511,13 +511,13 @@ fn dsk_14_status_prints_defects_and_misses_counters() {
     let st = s.run(&["status"]);
     st.assert_ok("DSK-14: rolekit status");
     assert!(
-        st.out.contains("defects"),
-        "DSK-14: status must print defects:\n{}",
+        st.out.contains("defects 1"),
+        "DSK-14: status must print `defects 1` after one defect:\n{}",
         st.out
     );
     assert!(
-        st.out.contains("misses"),
-        "DSK-14: status must print misses:\n{}",
+        st.out.contains("misses 1"),
+        "DSK-14: status must print `misses 1` after one miss:\n{}",
         st.out
     );
 }

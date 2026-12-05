@@ -431,7 +431,7 @@ fn f03_a_bad_desk_option_is_usage_and_a_session_close_names_one_valid_command() 
     create(&s, &payload(&s, "c", json!({}))).assert_ok("create");
     let r = s.run_env(
         &["desk", "close", "--key", "DESK-1", "--outcome", "x"],
-        &[("ROLEKIT_SESSION", "0b7c1f7e-1111-4222-8333-944455556666")],
+        &[("ROLEKIT_SESSION", "agent-1")],
     );
     assert_eq!(r.code, 2, "{}", r.combined());
     let all = r.combined();
