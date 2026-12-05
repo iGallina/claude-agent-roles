@@ -11,7 +11,7 @@ This table is the single source for every name that code shares. A builder MUST 
 | Group | Name | Values and rule |
 |---|---|---|
 | Home | `ROLEKIT_HOME` | Environment variable that holds the store and payload files. When it is unset, every command exits non-zero. |
-| Caller | `ROLEKIT_SESSION` | Environment variable that the adapter sets to the session id at `spawn`. Code resolves the caller lease from it. A call without it is an operator call. |
+| Caller | `ROLEKIT_SESSION` | Environment variable that the adapter sets to the session id at `spawn`. Code resolves the caller lease from it. A call without it is an operator call only with operator proof (GEN-6). |
 | Exit codes | `0`, `2`, `1` | `0` = accepted. `2` = refused by a requirement (the refusal prints the requirement ID and the valid command). `1` = any other error. |
 | Time | `*_at`, `*_until` | UTC, RFC 3339 text (`2026-01-31T12:00:00Z`), stamped by the CLI clock. `tick --now <time>` injects the clock. |
 | Role key | `role_key` | Column and field name for a role key (grammar: Section 3). Examples: `cos`, `am+client-a`, `pm+checkout`, `worker+fix-race`. |
@@ -94,7 +94,7 @@ General requirements:
 | GEN-3 | CODE | 1 | A command MUST exit `0` when accepted, `2` when a rule refuses it, and `1` on any other error. A refusal MUST print the requirement ID and the valid command. |
 | GEN-4 | CODE | 1 | The binary MUST embed its git SHA. `rolekit version` MUST print it. |
 | GEN-5 | CODE | 1 | The CLI clock MUST stamp every time field. `tick --now <time>` MUST replace the clock for that call. |
-| GEN-6 | CODE | 2 | Code MUST resolve the caller lease from `ROLEKIT_SESSION`. A call without `ROLEKIT_SESSION` is an operator call. |
+| GEN-6 | CODE | 2 | Code MUST resolve the caller lease from `ROLEKIT_SESSION`. A call without `ROLEKIT_SESSION` is an operator call only when `ROLEKIT_HOME` is a sandbox home or the operator token file is valid (mode 0600, outside `ROLEKIT_HOME`, made by `rolekit operator init`). Any other call without `ROLEKIT_SESSION` MUST exit `2` on an operator verb and name `rolekit operator init`. |
 | GEN-7 | CODE | 2 | The same policy, store state, caller, command and observations MUST give the same decision. Payload text MUST NOT change a receiver, a door or a transition. |
 
 ## 3. Role key
