@@ -1,5 +1,5 @@
 use super::sql;
-use crate::error::{NONE, Res, fail};
+use crate::error::Res;
 use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 
@@ -240,7 +240,11 @@ impl Schedule {
             || quiet.1 >= 1_440
             || times.into_iter().any(|minute| value.in_quiet(minute))
         {
-            return fail(NONE, "invalid desk batch or quiet hours");
+            return Err(super::refused(
+                "DSK-36",
+                "invalid desk batch or quiet hours",
+                "set desk.delivery in roster.json, then rolekit desk deliver",
+            ));
         }
         Ok(value)
     }

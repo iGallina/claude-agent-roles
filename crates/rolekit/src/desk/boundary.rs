@@ -1,5 +1,5 @@
 use super::{sql, view};
-use crate::error::{DRIFT, Fail, NONE, Res, fail};
+use crate::error::{DRIFT, Fail, Res, fail};
 use crate::store::write_atomic;
 use rusqlite::Connection;
 use std::fs::{self, DirBuilder};
@@ -18,7 +18,11 @@ impl Scope {
                 .bytes()
                 .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
         {
-            return fail(NONE, "invalid desk scope");
+            return Err(super::refused(
+                "DSK-31",
+                format!("invalid desk scope `{value}`"),
+                "rolekit desk view --scope <letters, digits, - or _>",
+            ));
         }
         Ok(Self(value.into()))
     }
@@ -186,13 +190,16 @@ impl ScopedStore {
 pub fn reader_scope(home: &Path, session: Option<&str>, requested: Option<&str>) -> Res<Scope> {
     use rusqlite::{OpenFlags, OptionalExtension};
     let Some(session) = session else {
-        return Scope::new(requested.ok_or_else(|| Fail {
-            code: NONE,
-            msg: "operator desk view requires --scope".into(),
+        return Scope::new(requested.ok_or_else(|| {
+            super::refused(
+                "DSK-31",
+                "operator desk view requires --scope",
+                "rolekit desk view --scope <scope>",
+            )
         })?);
     };
     if !crate::key::is_agent_id(session) {
-        return fail(NONE, "LSE-3: desk reader needs an active lease");
+        return Err(no_lease());
     }
     let path = home.join("rolekit.db");
     check_store_mode(&path)?;
@@ -205,15 +212,24 @@ pub fn reader_scope(home: &Path, session: Option<&str>, requested: Option<&str>)
         [session], |row| row.get(0),
     ).optional())?;
     let Some(scope) = selected else {
-        return fail(NONE, "LSE-3: desk reader needs an active lease");
+        return Err(no_lease());
     };
     if requested.is_some_and(|requested| requested != scope) {
-        return fail(
-            NONE,
-            "DSK-31, DSK-33: desk scope does not match the active lease",
-        );
+        return Err(super::refused(
+            "DSK-31, DSK-33",
+            "desk scope does not match the active lease",
+            "rolekit desk view (the lease names the scope)",
+        ));
     }
     Scope::new(&scope)
+}
+
+fn no_lease() -> Fail {
+    super::refused(
+        "LSE-3",
+        "desk reader needs an active lease",
+        "rolekit desk view --scope <scope> (operator)",
+    )
 }
 
 #[cfg(test)]

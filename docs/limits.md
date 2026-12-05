@@ -22,3 +22,9 @@ Summary: what `rolekit` shows and does not fix. Each row names what the operator
 - Keep an independent observer (another machine, or a hosted check) for the host that runs the monitor.
 - Keep readers outside `rolekit`. A reader that is silent is a reader that never called `beat`; the monitor turns that into one alarm.
 - A model drafts text. Code owns each control decision (`SPEC.md` Section 15).
+
+## Known limits
+
+### Write lock held during the adapter call of a spawn
+
+The store write lock stays held while the adapter starts the session. Another write waits until the call returns. This keeps the spawn atomic (`SPN-6`). A two-phase design (reserve, call the adapter, commit) would release the lock during the call. It is future work.

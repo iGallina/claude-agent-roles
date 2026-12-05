@@ -141,10 +141,11 @@ pub fn approve(db: &mut Connection, scope: &str, project: &str, class: &str) -> 
     let tx = transaction(db)?;
     let mut slice = load(&tx, scope, project, class)?;
     if !slice.promoted || slice.owner_required {
-        return crate::error::fail(
-            crate::error::NONE,
-            "DSK-15: advisor slice is still in shadow",
-        );
+        return Err(super::refused(
+            "DSK-15",
+            "advisor slice is still in shadow",
+            "rolekit desk advisor status --slice <project>:<class>",
+        ));
     }
     slice.approved = true;
     save(&tx, scope, project, class, &slice)?;

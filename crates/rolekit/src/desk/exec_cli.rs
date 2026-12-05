@@ -1,5 +1,7 @@
 //! CLI entry points for Desk advisor, executor, chat, audit, delivery and shadow.
-use super::{Gate, Override, Registry, Request, advisor, audit, boundary, chat, shadow, sql, view};
+use super::{
+    Gate, Override, Registry, Request, advisor, audit, boundary, chat, refused, shadow, sql, view,
+};
 use crate::error::{ERR, Fail, NONE, Res, fail};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::Serialize;
@@ -40,14 +42,22 @@ impl<'a> Flags<'a> {
         let mut flags = BTreeMap::new();
         while let Some((&name, rest)) = args.split_first() {
             if !name.starts_with("--") {
-                return fail(NONE, "expected a Desk option");
+                return Err(refused(
+                    "GEN-3",
+                    format!("expected a --option, got `{name}`"),
+                    "rolekit --help",
+                ));
             }
             let (value, tail) = match rest {
                 [value, tail @ ..] if !value.starts_with("--") => (*value, tail),
                 _ => ("", rest),
             };
             if flags.insert(name, value).is_some() {
-                return fail(NONE, format!("duplicate Desk option {name}"));
+                return Err(refused(
+                    "GEN-3",
+                    format!("duplicate Desk option {name}"),
+                    "rolekit --help",
+                ));
             }
             args = tail;
         }
@@ -65,7 +75,7 @@ impl<'a> Flags<'a> {
             } else {
                 "GEN-3"
             };
-            error(NONE, format!("{req}: Desk requires {name}"))
+            refused(req, format!("Desk requires {name}"), "rolekit --help")
         })
     }
 
@@ -79,7 +89,11 @@ impl<'a> Flags<'a> {
             .keys()
             .find(|name| **name != "--scope" && !names.contains(name))
         {
-            return fail(NONE, format!("unexpected Desk option {name}"));
+            return Err(refused(
+                "GEN-3",
+                format!("unexpected Desk option {name}"),
+                "rolekit --help",
+            ));
         }
         Ok(())
     }
@@ -105,14 +119,24 @@ fn run(home: &Path, action: &str, operation: Option<&str>, args: &[&str]) -> Res
     let session = match std::env::var("ROLEKIT_SESSION") {
         Ok(session) => Some(session),
         Err(std::env::VarError::NotPresent) => None,
-        Err(_) => return fail(NONE, "LSE-3: Desk reader needs an active lease"),
+        Err(_) => {
+            return Err(refused(
+                "LSE-3",
+                "Desk reader needs an active lease",
+                "rolekit desk view --scope <scope> (operator)",
+            ));
+        }
     };
     let requested = flags
         .get("--scope")
         .or_else(|| session.is_none().then_some(DEFAULT_SCOPE));
     let scope = boundary::reader_scope(home, session.as_deref(), requested)?;
     if session.is_some() && !matches!(action, "view" | "render" | "check-turn" | "inbox") {
-        return fail(NONE, "this Desk command requires the operator");
+        return Err(refused(
+            "GEN-6",
+            format!("`desk {action}` requires the operator"),
+            "rolekit desk view",
+        ));
     }
     let store = boundary::ScopedStore::open(home, scope)?;
     let scope = store.scope();
@@ -138,14 +162,7 @@ fn run(home: &Path, action: &str, operation: Option<&str>, args: &[&str]) -> Res
                     Err(error(code, "DSK-26: the structured ask was refused"))
                 };
             }
-            if is_owner_question(&payload) {
-                chat::check_turn(chat::TurnEnd::QuestionOutsideDesk(&payload), |_| {
-                    fail(
-                        NONE,
-                        "DSK-26: a question to the owner outside the desk; valid command: rolekit desk check-turn --payload <structured ask JSON>",
-                    )
-                })?;
-            }
+            check_turn_text(&payload)?;
             Ok(())
         }
         "answer" => {
@@ -168,11 +185,16 @@ fn run(home: &Path, action: &str, operation: Option<&str>, args: &[&str]) -> Res
                     "DSK-27: --from-session names no session id; valid command: rolekit desk answer --key KEY --choice N --from-session <session_id>",
                 );
             }
-            let choice = flags
-                .need("--choice")?
-                .parse::<usize>()
-                .map_err(|_| error(NONE, "invalid Desk choice"))?;
-            chat::answer_choice(&mut db, scope, flags.need("--key")?, choice, now)
+            let choice = flags.need("--choice")?.parse::<usize>().map_err(|_| {
+                refused(
+                    "DSK-27",
+                    "invalid Desk choice",
+                    "rolekit desk answer --key KEY --choice N",
+                )
+            })?;
+            let key = flags.need("--key")?;
+            chat::answer_choice(&mut db, scope, key, choice, now)?;
+            event(&db, scope, "desk_answer", key, "DSK-27")
         }
         "inbox" => {
             flags.only(&["--ack", "--revision"])?;
@@ -180,14 +202,21 @@ fn run(home: &Path, action: &str, operation: Option<&str>, args: &[&str]) -> Res
             let caller = crate::ledger::caller::from_env(&tx)?;
             let lease = caller.lease("desk inbox")?;
             if lease.scope != scope {
-                return fail(NONE, "Desk inbox scope does not match the active lease");
+                return Err(refused(
+                    "LSE-3",
+                    "Desk inbox scope does not match the active lease",
+                    "rolekit desk inbox (the lease names the scope)",
+                ));
             }
             let role = &lease.role_key;
             if let Some(key) = flags.get("--ack") {
-                let revision = flags
-                    .need("--revision")?
-                    .parse()
-                    .map_err(|_| error(NONE, "invalid Desk answer revision"))?;
+                let revision = flags.need("--revision")?.parse().map_err(|_| {
+                    refused(
+                        "DSK-27",
+                        "invalid Desk answer revision",
+                        "rolekit desk inbox --ack KEY --revision N",
+                    )
+                })?;
                 chat::acknowledge(
                     &tx,
                     scope,
@@ -262,6 +291,7 @@ fn run(home: &Path, action: &str, operation: Option<&str>, args: &[&str]) -> Res
             flags.only(&["--key"])?;
             let key = flags.need("--key")?;
             chat::close_if_moot(&mut db, scope, key, now)?;
+            event(&db, scope, "desk_moot", key, "DSK-38")?;
             println!("{key} closed as moot");
             Ok(())
         }
@@ -281,12 +311,22 @@ fn advisor_command(
         .need("--slice")?
         .split_once(':')
         .filter(|(project, class)| !project.is_empty() && !class.is_empty())
-        .ok_or_else(|| error(NONE, "Desk slice must be project:decision-class"))?;
+        .ok_or_else(|| {
+            refused(
+                "DSK-15",
+                "Desk slice must be project:decision-class",
+                "rolekit desk advisor status --slice <project>:<class>",
+            )
+        })?;
     match operation {
         "record" => {
             flags.only(&["--slice", "--item", "--agreed", "--override"])?;
             if flags.has("--agreed") == flags.has("--override") {
-                return fail(NONE, "record exactly one owner comparison");
+                return Err(refused(
+                    "DSK-15",
+                    "record exactly one owner comparison",
+                    "rolekit desk advisor record --slice S --item KEY --agreed",
+                ));
             }
             // F-93: an observation names a desk item of this scope.
             let item = flags.need("--item")?;
@@ -311,11 +351,22 @@ fn advisor_command(
                 flags.need("--item")?,
                 flags.has("--agreed"),
             )?;
+            event(
+                db,
+                scope,
+                "desk_record",
+                &format!("{project}:{class}"),
+                "DSK-15",
+            )?;
         }
         "status" => flags.only(&["--slice"])?,
         "promote" => {
             if flags.has("--confidence") {
-                return fail(NONE, "DSK-18: promotion uses owner agreement");
+                return Err(refused(
+                    "DSK-18",
+                    "promotion uses owner agreement",
+                    "rolekit desk advisor promote --slice <project>:<class>",
+                ));
             }
             flags.only(&["--slice"])?;
             advisor::approve(db, scope, project, class)?;
@@ -348,7 +399,13 @@ fn advisor_command(
                         "DSK-17: WAIT for owner approval; valid command: rolekit desk advisor rule --direction widen --approval <ask_id of a recorded owner approval>",
                     );
                 }
-                _ => return fail(NONE, "expected tighten or widen"),
+                _ => {
+                    return Err(refused(
+                        "DSK-17",
+                        "direction is tighten or widen",
+                        "rolekit desk advisor rule --slice S --direction tighten",
+                    ));
+                }
             };
             advisor::set_owner_required(db, scope, project, class, owner_required)?;
             event(
@@ -359,9 +416,30 @@ fn advisor_command(
                 "DSK-17",
             )?;
         }
-        _ => return fail(NONE, "unknown Desk advisor command"),
+        _ => {
+            return Err(refused(
+                "DSK-15",
+                format!("unknown Desk advisor command `{operation}`"),
+                "rolekit desk advisor status --slice <project>:<class>",
+            ));
+        }
     }
     println!("{}", advisor::status(db, scope, project, class)?);
+    Ok(())
+}
+
+/// DSK-26 (F-101): the turn-end check of a free-text turn. A free-text question to the owner
+/// outside the desk is refused; any other text passes. Both `rolekit desk check-turn` and the
+/// adapter at a session turn end call it.
+pub fn check_turn_text(text: &str) -> Res<()> {
+    if is_owner_question(text) {
+        chat::check_turn(chat::TurnEnd::QuestionOutsideDesk(text), |_| {
+            fail(
+                NONE,
+                "DSK-26: a question to the owner outside the desk; valid command: rolekit desk check-turn --payload <structured ask JSON>",
+            )
+        })?;
+    }
     Ok(())
 }
 
@@ -484,15 +562,27 @@ fn execute_command(
             .optional())?;
         return match state {
             Some(state) => output(&state),
-            None => fail(NONE, "Desk execution does not exist"),
+            None => Err(refused(
+                "DSK-23",
+                "Desk execution does not exist",
+                "rolekit desk exec --template job-pause --key KEY --idempotency-key ID",
+            )),
         };
     }
     if flags.has("--undo") {
-        return fail(NONE, "DSK-19: undo comes from the registered template");
+        return Err(refused(
+            "DSK-19",
+            "undo comes from the registered template",
+            "rolekit desk exec --template job-pause --key KEY --idempotency-key ID",
+        ));
     }
     let gate = gate();
     if gate != Gate::Enforced {
-        return fail(NONE, "DSK-25: adapter gate must be enforced");
+        return Err(refused(
+            "DSK-25",
+            "adapter gate must be enforced",
+            "rolekit doctor",
+        ));
     }
     flags.only(&[
         "--template",
@@ -503,7 +593,11 @@ fn execute_command(
     ])?;
     let template = flags.need("--template")?;
     if template != "job-pause" {
-        return fail(NONE, "DSK-20: unregistered Desk action template");
+        return Err(refused(
+            "DSK-20",
+            "unregistered Desk action template",
+            "rolekit desk exec --template job-pause --key KEY --idempotency-key ID",
+        ));
     }
     let idempotency_key = flags.need("--idempotency-key")?;
     let key = flags.need("--key")?;
@@ -616,7 +710,13 @@ fn override_command(
                     .optional())?;
                 (key, Some(id.to_string()))
             }
-            (None, None) => return fail(NONE, "desk override needs --key or --idempotency-key"),
+            (None, None) => {
+                return Err(refused(
+                    "DSK-23",
+                    "desk override needs --key or --idempotency-key",
+                    "rolekit desk override --key KEY --answer TEXT",
+                ));
+            }
         };
     let Some(id) = id else {
         let key = key.unwrap_or_default();
@@ -635,7 +735,11 @@ fn override_command(
             println!("inverse_verified");
             Ok(())
         }
-        Override::Recovery => fail(NONE, "DSK-24: inverse failed and recovery was opened"),
+        Override::Recovery => Err(refused(
+            "DSK-24",
+            "inverse failed and recovery was opened",
+            "rolekit desk answer --key RECOVERY-<key> --choice 0",
+        )),
     }
 }
 
@@ -650,12 +754,22 @@ fn deliver(
     let now = flags
         .get("--now")
         .map(|v| {
-            crate::clock::parse_rfc3339(v).ok_or_else(|| error(NONE, "invalid Desk delivery time"))
+            crate::clock::parse_rfc3339(v).ok_or_else(|| {
+                refused(
+                    "DSK-36",
+                    "invalid Desk delivery time",
+                    "rolekit desk deliver --now 2026-01-31T09:00:00Z",
+                )
+            })
         })
         .transpose()?
         .unwrap_or(now);
     let Some(config) = desk_setting(home, "delivery")? else {
-        return fail(NONE, "desk.delivery times are required in the roster");
+        return Err(refused(
+            "DSK-36",
+            "desk.delivery times are required in the roster",
+            "set desk.delivery in roster.json, then rolekit desk deliver",
+        ));
     };
     #[derive(serde::Deserialize)]
     struct Delivery {
@@ -716,14 +830,24 @@ fn shadow_command(
         return Ok(());
     }
     if !matches!(operation, "sync" | "retire-legacy") {
-        return fail(NONE, "unknown Desk shadow command");
+        return Err(refused(
+            "DSK-40",
+            format!("unknown Desk shadow command `{operation}`"),
+            "rolekit desk shadow sync --legacy NAME",
+        ));
     }
 
     let body = std::fs::read(path).map_err(|e| error(ERR, e))?;
     let snapshot: serde_json::Value = serde_json::from_slice(&body).map_err(|e| error(ERR, e))?;
     let legacy = snapshot["items"]
         .as_array()
-        .ok_or_else(|| error(NONE, "legacy list requires items"))?
+        .ok_or_else(|| {
+            refused(
+                "DSK-40",
+                "legacy list requires items",
+                "rolekit desk shadow sync --legacy NAME",
+            )
+        })?
         .len();
     let desk = view::query(db, scope, usize::MAX, |_| Ok(()))?;
     let count = desk.decisions.len() + desk.hands.len();
@@ -749,7 +873,7 @@ fn shadow_command(
         if !retired {
             return fail(
                 NONE,
-                "DSK-40: retirement needs a week of shadow and a current matching snapshot",
+                "DSK-40: retirement needs a week of shadow and a current matching snapshot; valid command: rolekit desk shadow sync --legacy NAME",
             );
         }
         println!("legacy list retired");

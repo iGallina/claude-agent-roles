@@ -1,5 +1,5 @@
 //! `rolekit drill adapter --fixture paseo`, steps 1 to 4 (Phase 5, drill 2; OUT-3, ADP-1..ADP-4).
-use super::{PaseoAdapter, Reaction, Replay};
+use super::{PaseoAdapter, Reaction, Replay, TurnVerdict};
 use crate::adapters::{Adapter, FakeAdapter, cli, conformance};
 use crate::error::{ERR, Res, fail};
 use crate::receipt::{Alarm, Probe, Receipt, SendChannel, Status};
@@ -33,6 +33,29 @@ pub fn run(home: &Path) -> Res<()> {
     ];
     let mut bad = 0;
     for (what, ok) in checks {
+        println!("step 1: {} {what}", if ok { "ok  " } else { "FAIL" });
+        bad += usize::from(!ok);
+    }
+    // F-101 (DSK-26): a session's turn end goes through the desk check.
+    let turns = a.check_turn_ends(0)?;
+    let verdict = |n: usize| turns.get(n).map(|(_, v)| v.clone());
+    let sends_after_refusal = a.daemon().sends_to(
+        &turns
+            .first()
+            .map(|(t, _)| t.session.clone())
+            .unwrap_or_default(),
+    );
+    let desk_checks = [
+        (
+            "turn end with a URL passes the desk check",
+            verdict(0) == Some(TurnVerdict::Passed),
+        ),
+        (
+            "turn end that asks the owner outside the desk is refused",
+            matches!(verdict(1), Some(TurnVerdict::Refused { .. })) && sends_after_refusal == 1,
+        ),
+    ];
+    for (what, ok) in desk_checks {
         println!("step 1: {} {what}", if ok { "ok  " } else { "FAIL" });
         bad += usize::from(!ok);
     }

@@ -194,7 +194,30 @@ impl Roster {
                 );
             }
         };
-        serde_json::from_str(&text)
-            .or_else(|e| fail(DRIFT, format!("roster invalid ({from}): {e}")))
+        let roster: Roster = serde_json::from_str(&text)
+            .or_else(|e| fail(DRIFT, format!("roster invalid ({from}): {e}")))?;
+        roster.check_desk_creators(&from)?;
+        Ok(roster)
+    }
+
+    /// A10 (D6): an ephemeral role type never creates desk items; only the owner-facing chain
+    /// speaks to the owner. Every reader of the roster refuses it, not only the desk loader.
+    fn check_desk_creators(&self, from: &str) -> Res<()> {
+        let creators = self.desk.iter().filter_map(|d| d.creators.as_ref());
+        for name in creators.flatten() {
+            if self
+                .roles
+                .get(name)
+                .is_some_and(|r| r.kind == Kind::Ephemeral)
+            {
+                return fail(
+                    DRIFT,
+                    format!(
+                        "roster invalid ({from}): desk.creators names `{name}`, an ephemeral role; valid: perennial roles only"
+                    ),
+                );
+            }
+        }
+        Ok(())
     }
 }

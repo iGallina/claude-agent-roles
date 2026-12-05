@@ -254,6 +254,7 @@ impl DeskStore {
             filter_evidence: r.evidence,
             filter_ref: r.evidence_ref.clone(),
             created_at: now,
+            arrived_at: None,
             updated_at: now,
             waiters: vec![waiter],
             queued,
