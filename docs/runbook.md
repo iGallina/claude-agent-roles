@@ -63,6 +63,14 @@ Each exits `0` offline.
 
 A monitor in `needs-hands` prints the runbook step that needs a person. Do that step, then send the beat.
 
+## 6a. Widen a desk rule (owner flow)
+
+A rule that sends fewer desk items to the owner needs an owner approval bound to one slice (DSK-17). Steps:
+
+1. A session runs `rolekit ask --options <FILE>`, with the text `desk-rule:<project>:<class>` in a label of the options file (the slice to widen). The ask must classify as `one-way`: `approval record` refuses any other ask.
+2. The owner approves. The operator runs `rolekit approval record --key ASK-<id> --origin <FILE>`.
+3. The operator runs `rolekit desk advisor rule --scope SCOPE --slice <project>:<class> --direction widen --approval ASK-<id>`. One approval widens one slice once.
+
 ## 7. Release
 
 1. `ci.yml` passes on the commit.

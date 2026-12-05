@@ -20,6 +20,8 @@ impl Run {
 pub struct Box_ {
     pub home: tempfile::TempDir,
     pub user: tempfile::TempDir,
+    /// `XDG_CONFIG_HOME`: holds the operator token file (F-01).
+    pub cfg: tempfile::TempDir,
 }
 
 impl Box_ {
@@ -31,10 +33,19 @@ impl Box_ {
     }
     /// An empty home: no `init` yet.
     pub fn bare() -> Box_ {
-        Box_ {
+        let b = Box_ {
             home: tempfile::tempdir().unwrap(),
             user: tempfile::tempdir().unwrap(),
-        }
+            cfg: tempfile::tempdir().unwrap(),
+        };
+        // F-01: a live home (no sandbox mark) needs the operator token: a 0600 file outside it.
+        let dir = b.cfg.path().join("rolekit");
+        std::fs::create_dir_all(&dir).unwrap();
+        let tok = dir.join("operator-token");
+        std::fs::write(&tok, "ab".repeat(32)).unwrap();
+        std::fs::set_permissions(&tok, std::os::unix::fs::PermissionsExt::from_mode(0o600))
+            .unwrap();
+        b
     }
     pub fn path(&self) -> &Path {
         self.home.path()
@@ -44,6 +55,7 @@ impl Box_ {
         c.args(args)
             .env_clear()
             .env("HOME", self.user.path())
+            .env("XDG_CONFIG_HOME", self.cfg.path())
             .env("ROLEKIT_HOME", self.home.path())
             .env("ROLEKIT_NOW", now);
         for (k, v) in env {

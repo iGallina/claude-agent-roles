@@ -57,7 +57,11 @@ pub fn add_waiter(db: &Connection, scope: &str, key: &str, role: &str) -> Res<()
             |row| row.get::<_, bool>(0),
         ))?
     {
-        return fail(NONE, "desk item already has an answer");
+        return Err(super::refused(
+            "DSK-27",
+            "desk item already has an answer",
+            "rolekit desk inbox",
+        ));
     }
     Ok(())
 }
@@ -113,7 +117,17 @@ pub fn answer_choice(
     let core = core_item(&tx, scope, key)?;
     if let Some(item) = &core {
         if choice >= item["options"].as_array().map_or(0, Vec::len) {
-            return fail(NONE, "Desk answer does not name an item option");
+            return Err(super::refused(
+                "DSK-27",
+                "Desk answer does not name an item option",
+                &format!(
+                    "rolekit desk answer --key {key} --choice <0..{}>",
+                    item["options"]
+                        .as_array()
+                        .map_or(0, Vec::len)
+                        .saturating_sub(1)
+                ),
+            ));
         }
         add_core_waiters(&tx, scope, key, item)?;
     }
@@ -159,7 +173,11 @@ fn add_core_waiters(db: &Connection, scope: &str, key: &str, item: &serde_json::
         return if answered {
             Ok(())
         } else {
-            fail(NONE, "Desk item is closed")
+            Err(super::refused(
+                "DSK-27",
+                "Desk item is closed",
+                "rolekit desk list --all",
+            ))
         };
     }
     for role in item["waiters"]
@@ -210,7 +228,13 @@ pub fn queue_answer(
         .optional())?;
     match recorded.as_deref() {
         Some(previous) if previous == body => return Ok(()),
-        Some(_) => return fail(NONE, "desk item already has a different answer"),
+        Some(_) => {
+            return Err(super::refused(
+                "DSK-27",
+                "desk item already has a different answer",
+                "rolekit desk inbox",
+            ));
+        }
         None => {}
     }
     if !owner_override
@@ -221,7 +245,11 @@ pub fn queue_answer(
             |row| row.get::<_, bool>(0),
         ))?
     {
-        return fail(NONE, "desk item has no open question with a waiter");
+        return Err(super::refused(
+            "DSK-27",
+            "desk item has no open question with a waiter",
+            "rolekit desk list",
+        ));
     }
     sql(db.execute(
         "INSERT INTO desk_chat_answer VALUES (?1, ?2, ?3, ?4)",
@@ -323,7 +351,11 @@ pub fn close_if_moot(db: &mut Connection, scope: &str, key: &str, now: i64) -> R
         |row| row.get::<_, bool>(0),
     ))?;
     if !resolved {
-        return fail(NONE, "DSK-38: Desk source is still unresolved");
+        return Err(super::refused(
+            "DSK-38",
+            "Desk source is still unresolved",
+            "rolekit desk resolve --key KEY",
+        ));
     }
     let core = core_item(&tx, scope, key)?;
     if let Some(item) = &core {

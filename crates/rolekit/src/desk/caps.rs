@@ -82,8 +82,8 @@ pub fn check(
         .iter()
         .filter(|i| skip != Some(i.key.as_str()))
         .filter(|i| i.scope == scope && !i.queued)
-        .filter(|i| i.reporter == role && i.created_at > now - c.burst_window_secs)
-        .map(|i| i.created_at)
+        .filter(|i| i.reporter == role && i.arrival() > now - c.burst_window_secs)
+        .map(|i| i.arrival())
         .collect();
     if burst.len() >= c.burst {
         let oldest = burst.iter().copied().min().unwrap_or(now);
@@ -96,8 +96,8 @@ pub fn check(
         .items
         .iter()
         // Arrivals of the day, closed ones included (F-97); a queued item has not arrived yet.
-        .filter(|i| i.scope == scope && !i.queued && i.created_at > now - DAY_SECS)
-        .map(|i| i.created_at)
+        .filter(|i| i.scope == scope && !i.queued && i.arrival() > now - DAY_SECS)
+        .map(|i| i.arrival())
         .collect();
     if day.len() as u32 >= c.inflow_ceiling() {
         let oldest = day.iter().copied().min().unwrap_or(now);
@@ -114,7 +114,7 @@ pub fn inflow_24h(store: &DeskStore, scope: Option<&str>, now: i64) -> usize {
     store
         .items
         .iter()
-        .filter(|i| i.created_at > now - DAY_SECS && scope.is_none_or(|s| i.scope == s))
+        .filter(|i| i.arrival() > now - DAY_SECS && scope.is_none_or(|s| i.scope == s))
         .count()
 }
 
@@ -129,8 +129,8 @@ pub fn spawn_gate(store: &DeskStore, scope: Option<&str>, now: i64) -> Result<()
             .items
             .iter()
             .filter(in_scope)
-            .filter(|i| i.created_at > now - DAY_SECS)
-            .map(|i| i.created_at)
+            .filter(|i| i.arrival() > now - DAY_SECS)
+            .map(|i| i.arrival())
             .min()
             .unwrap_or(now);
         return Err(Refusal::new(
@@ -182,8 +182,9 @@ pub fn promote_queued(store: &mut DeskStore, now: i64) -> Vec<String> {
             continue;
         }
         store.items[n].queued = false;
-        // The arrival of a promoted item is the promotion: the burst and day counts read it (F-97).
-        store.items[n].created_at = now;
+        // The arrival of a promoted item is the promotion: the burst and day counts read it, and
+        // `created_at` keeps the original time (F-97).
+        store.items[n].arrived_at = Some(now);
         store.items[n].updated_at = now;
         let scope = store.items[n].scope.clone();
         store.log(

@@ -18,6 +18,7 @@ const USAGE_TEXT: &str = "usage: rolekit <command>
   retire <key>                         free the key (label first, then state)
   list [--all] [--json]                entries with live status
   whoami                               the caller's key (from ROLEKIT_SESSION)
+  operator init                        create the operator token file (mode 0600, outside the home)
   sweep                                drop archived or gone ephemeral entries
   report ask answer escalate delegate pending ack send deliver status drill decided approval door   ledger verbs
   drill <name>                         blind-reader lost-reply replace-holder spawn-gates closed-pool adapter desk-flood door-replay
@@ -152,6 +153,36 @@ pub fn main(args: Vec<String>) -> i32 {
     }
 }
 
+/// Commands that only the operator runs (`GEN-6`).
+fn operator_verb(cmd: &str, rest: &[String]) -> bool {
+    let sub = rest.first().map(String::as_str).unwrap_or("");
+    match cmd {
+        "set" | "retire" | "sweep" | "resolve" | "rotate" | "archive" => true,
+        "approval" => sub == "record",
+        "door" => sub == "mark-reversible",
+        "outward" => matches!(sub, "approve" | "send" | "probe" | "reconcile"),
+        "desk" => {
+            matches!(sub, "close" | "answer" | "probe-moot" | "resolve")
+                || sub.starts_with("record-")
+                || (sub == "advisor"
+                    && matches!(rest.get(1).map(String::as_str), Some("record" | "promote")))
+        }
+        "pool" => matches!(sub, "upsert" | "close" | "reopen"),
+        "tick" => rest.iter().any(|a| a == "--now"),
+        _ => false,
+    }
+}
+
+/// `rolekit operator init`: create the operator token file; print its path, never the token.
+fn operator_cmd(rest: &[String]) -> Res<i32> {
+    if rest != ["init"] {
+        return fail(USAGE, "usage: rolekit operator init");
+    }
+    let path = crate::ledger::caller::init_token()?;
+    println!("operator token written to {} (mode 0600)", path.display());
+    Ok(OK)
+}
+
 fn run(args: &[String]) -> Res<i32> {
     let Some((cmd, rest)) = args.split_first() else {
         // No command: the usage text, then the guard decides nothing: nothing was asked.
@@ -177,8 +208,17 @@ fn run(args: &[String]) -> Res<i32> {
     if cmd == "build" {
         return crate::build::main(rest);
     }
+    // `operator init` writes the token file outside any home: no store, no roster.
+    if cmd == "operator" {
+        return operator_cmd(rest);
+    }
     let home = guard::check()?;
     clock::trust_env(crate::db::is_sandbox(&home));
+    // F-01: no session and no operator proof is no operator.
+    let session_set = std::env::var("ROLEKIT_SESSION").is_ok_and(|s| !s.is_empty());
+    if operator_verb(cmd, rest) && !session_set {
+        crate::ledger::caller::require_operator(&home)?;
+    }
     if cmd == "init"
         && let Some(code) =
             crate::build::init_preset(&home, rest, |r| mon_cli::run(&home, "init", r))?

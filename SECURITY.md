@@ -10,5 +10,11 @@ Only the latest tagged release and `main` get fixes. The CLI is version 0.x: a m
 
 ## Operator identity
 
-Today the operator is a call with no `ROLEKIT_SESSION` set. Operator verbs (`set`, `retire`, `sweep`, `rotate`, `archive`) refuse a caller that carries `ROLEKIT_SESSION`, but an agent that unsets the variable passes: `rolekit` is not a sandbox against a hostile agent.
-A token file the operator creates (mode 0600, outside the agent sandbox) is planned; until it ships, run agents in an OS sandbox that withholds the operator's shell.
+The operator is a caller that proves it. A call with `ROLEKIT_SESSION` set is a session, and operator verbs refuse it. A call with no `ROLEKIT_SESSION` is the operator only in one of two cases:
+
+- `ROLEKIT_HOME` is a sandbox home (made by `rolekit init --sandbox`; tests and drills run there offline), or
+- the operator token file exists and holds a token. Its path is `$XDG_CONFIG_HOME/rolekit/operator-token` (default `$HOME/.config/rolekit/operator-token`) or `$ROLEKIT_OPERATOR_TOKEN_FILE`. The override is ignored in a sandbox home, and a file inside `ROLEKIT_HOME` is no proof. The file must be a regular file with no group or other mode bits (0600); any other mode is refused.
+
+`rolekit operator init` creates the file with mode 0600, prints its path and never the token, and refuses to overwrite. A session cannot run it.
+Without the token, a live home refuses `approval record`, `door mark-reversible`, `rotate`, `archive`, `resolve`, `set`, `retire`, `sweep`, `desk close`, `desk answer`, `desk probe-moot`, `desk resolve`, `desk advisor record`, `desk advisor promote`, `desk record-*`, `outward approve|send|probe|reconcile`, `pool upsert|close|reopen` and `tick --now`: exit 2, `GEN-6`, valid command named. A session that unsets `ROLEKIT_SESSION` gets no authority this way.
+The limit: the token is a file, not a secret the kernel guards. An agent that runs as the operator's own account and can read `$HOME/.config` can read it. Run agents in an OS sandbox or under another account so the file is out of their reach.

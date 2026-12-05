@@ -94,6 +94,9 @@ pub struct DeskItem {
     /// Registry record that backs `filter_evidence`: a hands step, a door row or an owner topic.
     pub filter_ref: Option<String>,
     pub created_at: i64,
+    /// When the item left the queue (F-97): the burst and inflow counts read it; `created_at` stays.
+    #[serde(default)]
+    pub arrived_at: Option<i64>,
     pub updated_at: i64,
     /// Every role that this desk item blocks (DSK-3).
     pub waiters: Vec<String>,
@@ -114,6 +117,11 @@ pub struct DeskItem {
 }
 
 impl DeskItem {
+    /// The arrival time that the burst and inflow caps count: the promotion, else the creation.
+    pub fn arrival(&self) -> i64 {
+        self.arrived_at.unwrap_or(self.created_at)
+    }
+
     /// An item that holds a cap slot: open and not queued.
     pub fn holds_slot(&self) -> bool {
         self.state.is_open() && !self.queued

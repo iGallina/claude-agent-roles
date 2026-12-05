@@ -13,6 +13,8 @@
     {"kind": "permission_prompt", "session": "s3", "age_secs": 900, "call": "git push origin main"},
     {"kind": "permission_prompt", "session": "s3", "age_secs": 30, "call": "ls"},
     {"kind": "unsupported_model", "model": "model-that-does-not-exist"},
-    {"kind": "turn_failure", "session": "s4"}
+    {"kind": "turn_failure", "session": "s4"},
+    {"kind": "turn_end", "session": "s2", "text": "Details at https://example.test/page?id=7 and the build passed."},
+    {"kind": "turn_end", "session": "s2", "text": "Done. Reply approve to continue."}
   ]
 }

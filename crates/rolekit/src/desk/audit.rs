@@ -1,5 +1,5 @@
 use super::{sql, transaction};
-use crate::error::{NONE, Res, fail};
+use crate::error::Res;
 use rusqlite::{Connection, params};
 use serde::Serialize;
 
@@ -103,7 +103,11 @@ pub fn observe_rate(
         || current.escalated > current.total
         || historical.escalated > historical.total
     {
-        return fail(NONE, "invalid desk escalation rate or threshold");
+        return Err(super::refused(
+            "DSK-30",
+            "invalid desk escalation rate or threshold",
+            "rolekit desk audit-escalation --role ROLE",
+        ));
     }
     if current.total == 0 || historical.total == 0 {
         return Ok(false);
@@ -175,9 +179,12 @@ pub fn import_events(db: &mut Connection, scope: &str) -> Res<()> {
 pub fn threshold(home: &std::path::Path) -> Res<u32> {
     match super::exec_cli::desk_setting(home, "audit_threshold_percent")? {
         None => Ok(DEFAULT_THRESHOLD_PERCENT),
-        Some(value) => serde_json::from_value(value).map_err(|_| crate::error::Fail {
-            code: NONE,
-            msg: "invalid Desk audit threshold".into(),
+        Some(value) => serde_json::from_value(value).map_err(|_| {
+            super::refused(
+                "DSK-30",
+                "invalid Desk audit threshold",
+                "set desk.audit_threshold_percent in roster.json, then rolekit desk audit-escalation --role ROLE",
+            )
         }),
     }
 }
