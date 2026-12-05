@@ -29,3 +29,18 @@ Summary: what `rolekit` shows and does not fix. Each row names what the operator
 ### Write lock held during the adapter call of a spawn or delegate
 
 The store write lock stays held while the adapter starts the session during `spawn` or `delegate`. Another write waits until the call returns. This keeps the spawn or delegate atomic (`SPN-6`). A two-phase design (reserve, call the adapter, commit) would release the lock during the call. It is future work.
+
+### Accepted limits of v0.1.0
+
+Each limit fails closed or gives no authority inside `rolekit`. The release accepts them.
+
+- **R-1, blank session.** Most operator verbs still refuse a blank `ROLEKIT_SESSION`; `outward approve|send|probe|reconcile`, `approval record`, `door mark-reversible` and `operator init` treat a blank value as no session (the caller then needs the token as the operator).
+- **R-2, requirement id in a refusal.** A refusal exits 2 and names the requirement id of the verb, among others (`GEN-6`, `LIF-1`, `STO-5`, `ORG-1`, `DOOR-5`, `DOOR-6`, `LSE-1`). Do not match one id across verbs.
+- **R-3, first use of `operator init`.** On a live home with no token on record, any caller with no session runs `operator init` and becomes the operator. The token file check tests the group and other bits only (0400 and 0700 pass).
+- **R-4, no central caller resolve.** Each verb checks its own caller. `cli::run` does not resolve a set session for every command, so a verb added later needs its own check. The refusal matrix covers 19 of about 60 verb forms and asserts exit 2 only.
+- **R-5, payload copy before the caller check.** `store_payloads` copies a payload into `$ROLEKIT_HOME/payloads` before `report` resolves the caller. A refused call can leave that copy.
+- **R-6, `presets generate`.** It writes files with no proof, and `rolekit` never reads them back. Generate again before an install. A role name that holds `/` is not refused.
+- **R-7, `req: exit-2`.** The `refused` row of an `Ok(2)` result (for example `desk close` on an unknown key) holds `"req": "exit-2"`, not the requirement id.
+- **`operator_proof` has no scope column.** The operator proof is one row per home.
+- **`status` counters.** Under a real session, `rolekit status` prints the counters of each scope, not only the scope of the caller.
+
