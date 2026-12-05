@@ -202,3 +202,31 @@ Summary: one-line index of the internal review finding IDs (`F-nn`, `N-nn`, `G-n
 | `P-9` | `docs/finding-ids.md` indexes internal finding IDs referenced in source and test comments. |
 | `P-10` | `plans/review-findings.md` uses generic `reviewer A\|B\|C` aliases instead of internal names. |
 | `B-25b` | Receipt model transitions `Approved` back to `PendingApproval` on revision update (`OUT-1`). |
+
+## Council Round 5 (`H-01` to `H-20`, `P-11`, `D11`, `D12`)
+
+| ID | Summary |
+|---|---|
+| `H-01` | `operator init` refuses to replace a token already on record unless the current token proves the caller (`GEN-6`). |
+| `H-02` | A set `ROLEKIT_SESSION` resolves to a real lease before dispatch; `status`, `pool list`, and `spawn` refuse an unknown session (`GEN-6`, `DSK-33`). |
+| `H-03` | A blank or whitespace `ROLEKIT_SESSION` is not a session: the central gate and admission refuse it (`GEN-6`, `LSE-3`). |
+| `H-04` | The operator token path is anchored to the current directory and resolved through symlinks before the `ROLEKIT_HOME` containment test (`GEN-6`). |
+| `H-05` | `tick` prints `CLOSED <role key> generation <n>` without raw session IDs (`STO-5`). |
+| `H-06` | `origin_of_row` and `latest_origin_for_role` match `scope` as well as `to_role` (`MSG-6`, `ORG-2`). |
+| `H-07` | Desk admission runs the waiter scope check whenever `origin_order_id` is present, with or without a trigger (`DSK-33`, `KEY-4`). |
+| `H-08` | `main()` writes the `refused` row for `Ok(2)` exits too, except for pure commands (`STO-3`, `GRD-1`). |
+| `H-09` | `operator init` writes an `events` row and stamps `set_at` from the CLI clock (`STO-3`, `GEN-5`). |
+| `H-10` | `delegate` enforces `kind` and `area_required` on the target role key (`KEY-4`). |
+| `H-11` | The child brief of `delegate` carries the fixed `rolekit report --status` line exactly once (`SPN-7`). |
+| `H-12` | Door check denies `checkout`/`switch --track`, `switch -- main`, and `branch -m`/`-C` forms that target a protected branch. |
+| `H-13` | `archive_role` lists children within the parent's scope only. |
+| `H-14` | `tick` uses the roster `done_when`, not the lease copy (`LIF-8`). |
+| `H-15` | `FileRoster::parent` resolves a solo `task-worker` to `owner-desk` and keeps area parts for area-required parents (`KEY-4`). |
+| `H-16` | An empty `last_assistant_message` falls through to `transcript_path` instead of exiting 0 (`DSK-26`). |
+| `H-17` | The `preset` alias is exempt from the session gate, and `tick --now` names the same requirement id as SECURITY.md (`GEN-5`, `GEN-6`). |
+| `H-18` | Shadow refusals carry a requirement id and a valid command (`GEN-3`). |
+| `H-19` | `dsk_09` asserts the computed `inflow_ceiling` value, not a loose substring. |
+| `H-20` | Roster build validates `model` against the provider catalog even when `provider` is explicit. |
+| `P-11` | Personal e-mail addresses in public commit author metadata are an owner decision (`D11`). |
+| `D11` | Owner decision: accept past commits that expose the personal e-mail and enable private e-mail before the next web merge (`P-11`). |
+| `D12` | Owner decision: `operator init` with a token on record refuses unless the current token proves the caller; recovery is a documented `sqlite3` delete (`H-01`). |

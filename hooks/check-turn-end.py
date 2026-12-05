@@ -90,12 +90,14 @@ def extract_payload(raw: str) -> tuple[str, str | None]:
 
     for key in TEXT_KEYS:
         val = parsed.get(key)
-        if isinstance(val, str):
+        # H-16: an empty text key must not hide the transcript fallback.
+        if isinstance(val, str) and val.strip():
             return val.strip(), session_id
         if isinstance(val, dict):
-            inner = val.get("text") or val.get("content")
-            if isinstance(inner, str):
-                return inner.strip(), session_id
+            for subkey in ("text", "content"):
+                inner = val.get(subkey)
+                if isinstance(inner, str) and inner.strip():
+                    return inner.strip(), session_id
 
     transcript = parsed.get("transcript_path")
     if isinstance(transcript, str) and transcript.strip():
