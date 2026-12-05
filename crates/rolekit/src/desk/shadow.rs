@@ -1,9 +1,18 @@
 use super::{decode_state, encode_state, sql, transaction};
-use crate::error::{NONE, Res, fail};
+use crate::error::{Fail, NONE, Res};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
 const WEEK: i64 = 7 * 86_400;
+const VALID_COMMAND: &str = "rolekit desk shadow sync --legacy NAME";
+
+/// GEN-3: each shadow refusal names DSK-40 and one valid command.
+fn refused(why: &str) -> Fail {
+    Fail {
+        code: NONE,
+        msg: format!("refused DSK-40: {why}; valid command: {VALID_COMMAND}"),
+    }
+}
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Shadow {
@@ -36,7 +45,7 @@ impl Shadow {
     /// The caller reads the next cursor from the legacy list. Both counts describe that snapshot.
     pub fn advance(&mut self, cursor: &str, legacy: u64, desk: u64, now: i64) -> Res<bool> {
         if self.retired || now < self.last_at || cursor.is_empty() {
-            return fail(NONE, "shadow cursor cannot advance");
+            return Err(refused("shadow cursor cannot advance"));
         }
         if self.cursor() == Some(cursor) {
             return Ok(false);
@@ -49,7 +58,7 @@ impl Shadow {
 
     pub fn retire(&mut self, now: i64) -> Res<bool> {
         if now < self.last_at {
-            return fail(NONE, "shadow clock moved backwards");
+            return Err(refused("shadow clock moved backwards"));
         }
         if !self.counts_match || self.last_at.saturating_sub(self.started_at) < WEEK {
             return Ok(false);
@@ -60,7 +69,7 @@ impl Shadow {
 
     pub fn rollback(&mut self, now: i64) -> Res<()> {
         if now < self.last_at {
-            return fail(NONE, "shadow clock moved backwards");
+            return Err(refused("shadow clock moved backwards"));
         }
         *self = Self::new(now);
         Ok(())
