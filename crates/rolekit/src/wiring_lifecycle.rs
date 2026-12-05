@@ -84,12 +84,12 @@ impl SqlLeases<'_> {
                 spawned_by_role: r.get(4)?,
                 reply_to_role: r.get(5)?,
                 scope: r.get(6)?,
-                done_when: r.get::<_, Option<String>>(7)?.or_else(|| {
-                    self.roster
-                        .roles
-                        .get(crate::ledger::addr::role_type(&key))
-                        .and_then(|role| role.done_when.clone())
-                }),
+                // LIF-8: only the roster command runs. A lease copy never overrides it (H-14).
+                done_when: self
+                    .roster
+                    .roles
+                    .get(crate::ledger::addr::role_type(&key))
+                    .and_then(|role| role.done_when.clone()),
             })
         });
         match rows {
