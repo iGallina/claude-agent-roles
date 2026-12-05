@@ -110,7 +110,7 @@ pub fn answer_choice(
             NONE,
             format!(
                 "DSK-24: {key} is frozen by a failed inverse; valid command: rolekit desk answer --key {} --choice 0",
-                super::recovery_key(key)
+                super::recovery_for(&tx, scope, key)?
             ),
         );
     }
@@ -283,13 +283,13 @@ fn envelopes(db: &Connection, scope: &str, key: &str, revision: i64, body: &str)
     let origin =
         serde_json::json!({"desk_key": key, "revision": revision, "answer": body}).to_string();
     // KEY-4: the answer comes from the owner-facing role of the roster, not from `operator`.
+    // The roster file, else the built-in preset (F-102): never a role the roster does not declare.
     let owner = db
         .path()
         .map(std::path::Path::new)
         .and_then(|p| p.parent())
-        .and_then(|home| std::fs::read(home.join("roster.json")).ok())
-        .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
-        .and_then(|v| v["desk"]["owner_role"].as_str().map(String::from))
+        .and_then(|home| crate::state::Roster::load(home).ok())
+        .and_then(|r| r.desk.and_then(|d| d.owner_role))
         .unwrap_or_else(|| "cos".to_string());
     for role in roles
         .iter()

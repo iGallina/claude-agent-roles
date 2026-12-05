@@ -79,8 +79,31 @@ pub struct NewMsg<'a> {
     pub idempotency_key: Option<&'a str>,
 }
 
+/// Looks up an existing message row by its idempotency key (VRB-5).
+pub fn find_by_idempotency_key(l: &Ledger, key: &str) -> Res<Option<Msg>> {
+    let Some(id) = l
+        .conn
+        .query_row(
+            "SELECT id FROM messages WHERE idempotency_key = ?1",
+            [key],
+            |r| r.get::<_, i64>(0),
+        )
+        .optional()
+        .map_err(db)?
+    else {
+        return Ok(None);
+    };
+    get(l, id)
+}
+
 /// Atomic insert. A second enqueue with the same `idempotency_key` returns the first row (VRB-5).
 pub fn enqueue(l: &Ledger, m: NewMsg) -> Res<Msg> {
+    Ok(enqueue_with_status(l, m)?.0)
+}
+
+/// Atomic insert returning `(row, inserted)`. `inserted == false` when an existing row matched
+/// `idempotency_key` (VRB-5).
+pub fn enqueue_with_status(l: &Ledger, m: NewMsg) -> Res<(Msg, bool)> {
     if m.scope.is_empty() {
         return Err(refuse("STO-2", "a row needs a non-empty scope"));
     }
@@ -98,17 +121,9 @@ pub fn enqueue(l: &Ledger, m: NewMsg) -> Res<Msg> {
         }
     }
     if let Some(k) = m.idempotency_key
-        && let Some(id) = l
-            .conn
-            .query_row(
-                "SELECT id FROM messages WHERE idempotency_key = ?1",
-                [k],
-                |r| r.get::<_, i64>(0),
-            )
-            .optional()
-            .map_err(db)?
+        && let Some(existing) = find_by_idempotency_key(l, k)?
     {
-        return Ok(get(l, id)?.expect("row exists"));
+        return Ok((existing, false));
     }
     let inserted = l.conn
         .execute(
@@ -138,17 +153,9 @@ pub fn enqueue(l: &Ledger, m: NewMsg) -> Res<Msg> {
     if let Err(e) = inserted {
         // VRB-5: two calls with one key at one time: the loser returns the row of the winner.
         if let Some(k) = m.idempotency_key
-            && let Some(id) = l
-                .conn
-                .query_row(
-                    "SELECT id FROM messages WHERE idempotency_key = ?1",
-                    [k],
-                    |r| r.get::<_, i64>(0),
-                )
-                .optional()
-                .map_err(db)?
+            && let Some(existing) = find_by_idempotency_key(l, k)?
         {
-            return Ok(get(l, id)?.expect("row exists"));
+            return Ok((existing, false));
         }
         return Err(db(e));
     }
@@ -159,7 +166,7 @@ pub fn enqueue(l: &Ledger, m: NewMsg) -> Res<Msg> {
         &row.scope,
         &format!("{} row {}", row.kind, row.id),
     );
-    Ok(row)
+    Ok((row, true))
 }
 
 fn payload(path: &str) -> Res<&str> {
@@ -172,37 +179,53 @@ fn payload(path: &str) -> Res<&str> {
     Ok(path)
 }
 
-/// The parent of what the caller sends next (ORG-2). With `re`, the row the caller names (it must be
-/// addressed to the caller and open). With none: the newest open row that carries an origin, else
-/// the newest open row: a newer originless row never drops the origin of an older order.
+/// The parent of what the caller sends next (ORG-2, G-05). With `re`, the row the caller names
+/// (it must be addressed to the caller, in the caller's scope, and open). With none: the newest
+/// open row in the caller's scope that carries an origin, else the newest open row in that scope:
+/// a newer originless row never drops the origin of an older order, and a rebound role never reads
+/// a retired scope's rows.
 fn current_parent(
     l: &Ledger,
     lease: &Lease,
     re: Option<i64>,
 ) -> Res<Option<(i64, Option<String>)>> {
-    let one = |sql: &str, p: &[&dyn rusqlite::ToSql]| {
-        l.conn
-            .query_row(sql, p, |r| Ok((r.get(0)?, r.get(1)?)))
-            .optional()
-            .map_err(db)
-    };
     if let Some(id) = re {
-        let row = one(
-            "SELECT id, origin FROM messages WHERE id = ?1 AND to_role = ?2 AND status IN ('queued','delivered','acked')",
-            &[&id, &lease.role_key],
-        )?;
+        let row: Option<(i64, Option<String>, String)> = l
+            .conn
+            .query_row(
+                "SELECT id, origin, scope FROM messages WHERE id = ?1 AND to_role = ?2 AND status IN ('queued','delivered','acked')",
+                params![id, &lease.role_key],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()
+            .map_err(db)?;
         return match row {
-            Some(r) => Ok(Some(r)),
+            Some((rid, origin, scope)) => {
+                if scope != lease.scope {
+                    return Err(refuse(
+                        "MSG-6",
+                        format!(
+                            "--re {id}: row {id} has scope {scope:?}, the caller {} has scope {:?}",
+                            lease.role_key, lease.scope
+                        ),
+                    ));
+                }
+                Ok(Some((rid, origin)))
+            }
             None => Err(refuse(
                 "VRB-1",
                 format!("--re {id}: no open row addressed to {}", lease.role_key),
             )),
         };
     }
-    one(
-        "SELECT id, origin FROM messages WHERE to_role = ?1 AND status IN ('queued','delivered','acked') ORDER BY (origin IS NOT NULL) DESC, id DESC LIMIT 1",
-        &[&lease.role_key],
-    )
+    l.conn
+        .query_row(
+            "SELECT id, origin FROM messages WHERE to_role = ?1 AND scope = ?2 AND status IN ('queued','delivered','acked') ORDER BY (origin IS NOT NULL) DESC, id DESC LIMIT 1",
+            params![&lease.role_key, &lease.scope],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()
+        .map_err(db)
 }
 
 fn base<'a>(lease: &'a Lease, kind: &'a str) -> NewMsg<'a> {
@@ -270,13 +293,25 @@ pub fn ask(
 ) -> Res<(Msg, String)> {
     let lease = who.lease("ask")?;
     let skey = session_key(&lease.role_key, key);
+    // G-04 (VRB-5): a repeat idempotency key returns the first row and its original verdict
+    // without classifying the new options file or emitting a new `decided` event.
+    if let Some(ref k) = skey
+        && let Some(existing) = find_by_idempotency_key(l, k)?
+    {
+        let line = if existing.door.as_deref() == Some("two-way") {
+            "PROCEED".into()
+        } else {
+            format!("WAIT ASK-{}", existing.id)
+        };
+        return Ok((existing, line));
+    }
     let verdict = l.door.classify(spec)?;
     let parent = current_parent(l, lease, None)?;
     let (parent_id, origin) = (parent.as_ref().map(|p| p.0), parent.and_then(|p| p.1));
     if verdict.door == "two-way" {
         let decided = json!({"rule": verdict.rule, "undo": verdict.undo,
             "override_until": crate::clock::rfc3339(l.now + 86400)});
-        let m = enqueue(
+        let (m, inserted) = enqueue_with_status(
             l,
             NewMsg {
                 to_role: None,
@@ -289,12 +324,19 @@ pub fn ask(
                 ..base(lease, "ask")
             },
         )?;
-        l.events.record(
-            "decided",
-            &m.scope,
-            &format!("ASK-{} {}", m.id, verdict.rule),
-        );
-        return Ok((m, "PROCEED".into()));
+        if inserted {
+            l.events.record(
+                "decided",
+                &m.scope,
+                &format!("ASK-{} {}", m.id, verdict.rule),
+            );
+        }
+        let line = if m.door.as_deref() == Some("two-way") {
+            "PROCEED".into()
+        } else {
+            format!("WAIT ASK-{}", m.id)
+        };
+        return Ok((m, line));
     }
     let Some(to) = lease.reply_to_role.as_deref() else {
         return Err(refuse(
@@ -309,7 +351,7 @@ pub fn ask(
         .map(parse_duration)
         .transpose()?
         .map(|s| crate::clock::rfc3339(l.now + s));
-    let m = enqueue(
+    let (m, _) = enqueue_with_status(
         l,
         NewMsg {
             to_role: Some(to),
@@ -321,7 +363,11 @@ pub fn ask(
             ..base(lease, "ask")
         },
     )?;
-    let line = format!("WAIT ASK-{}", m.id);
+    let line = if m.door.as_deref() == Some("two-way") {
+        "PROCEED".into()
+    } else {
+        format!("WAIT ASK-{}", m.id)
+    };
     Ok((m, line))
 }
 
@@ -352,6 +398,15 @@ pub fn answer(
         return Err(refuse(
             "VRB-1",
             format!("row {id} is not addressed to {}", lease.role_key),
+        ));
+    }
+    if ask.scope != lease.scope {
+        return Err(refuse(
+            "MSG-6",
+            format!(
+                "row {id} has scope {:?}, the caller {} has scope {:?}",
+                ask.scope, lease.role_key, lease.scope
+            ),
         ));
     }
     // An answer closes an ask that the holder received and nobody answered yet (MSG-1, DOOR-8).
@@ -387,9 +442,17 @@ pub fn close_outcome(l: &Ledger, id: i64, role: &str, generation: i64, scope: &s
             params![id, role, generation, scope, l.now_text()],
         )
         .map_err(db)?;
-    l.conn
-        .execute("UPDATE messages SET status = 'closed' WHERE id = ?1", [id])
+    let changed = l
+        .conn
+        .execute(
+            "UPDATE messages SET status = 'closed' WHERE id = ?1 AND status <> 'closed'",
+            [id],
+        )
         .map_err(db)?;
+    if changed > 0 {
+        // STO-3 (F-04): closing a row is one state transition.
+        l.events.record("closed", scope, &format!("row {id}"));
+    }
     Ok(())
 }
 
@@ -419,43 +482,264 @@ pub fn escalate(l: &Ledger, who: &Caller, payload_path: &str, key: Option<&str>)
     )
 }
 
-/// SPN-2, SPN-4, SPN-6: a new session needs a pool that allows the scope, is open and has room.
-/// The pool it returns takes the new key (`pools::bind_pool`). A store with no pool has no gate
-/// (the roster alone admits, as `rolekit spawn` does with no pool file): `None`.
+/// SPN-2, SPN-4, SPN-6: a new session needs a pool that serves an allowed provider of the role,
+/// allows the scope, is open and has room. A store with no pool has no gate (the roster alone
+/// admits): `None`.
 pub fn pool_for(
     conn: &rusqlite::Connection,
     now: i64,
     scope: &str,
 ) -> Res<Option<crate::pools::Pool>> {
-    let pools = crate::pools::list_pools(conn)?;
-    if pools.is_empty() {
+    pool_for_role(conn, now, scope, &[], None)
+}
+
+/// Provider-aware pool selection for `delegate` (F-26: SPN-2, SPN-4, SPN-6), matching
+/// `spawn::admit::select_pool`. Returns `Ok(None)` only when the store has no pools configured.
+pub fn pool_for_role(
+    conn: &rusqlite::Connection,
+    now: i64,
+    scope: &str,
+    allowed_providers: &[String],
+    requested_pool: Option<&str>,
+) -> Res<Option<crate::pools::Pool>> {
+    let all = crate::pools::list_pools(conn)?;
+    if all.is_empty() {
         return Ok(None);
     }
-    let mut why = ("SPN-2", format!("no pool allows scope {scope:?}"));
-    for p in pools.into_iter().filter(|p| p.allows_scope(scope)) {
-        match p.is_closed_at(now)? {
-            Some(until) => {
-                why = (
-                    "SPN-4",
-                    format!("pool {:?} is closed until {until}", p.name),
-                )
+    if let Some(pool_name) = requested_pool {
+        let Some(p) = crate::pools::get_pool(conn, pool_name)? else {
+            return Err(refuse(
+                "SPN-4",
+                format!("pool {pool_name:?} does not exist. valid: rolekit pool list"),
+            ));
+        };
+        if !allowed_providers.is_empty() && !allowed_providers.iter().any(|ap| ap == &p.provider) {
+            return Err(refuse(
+                "SPN-4",
+                format!(
+                    "pool {:?} uses provider {:?} which the roster does not allow. valid: rolekit pool list",
+                    p.name, p.provider
+                ),
+            ));
+        }
+        if !p.allows_scope(scope) {
+            return Err(refuse(
+                "SPN-2",
+                format!(
+                    "pool {:?} does not allow scope {scope:?}. valid: rolekit pool list",
+                    p.name
+                ),
+            ));
+        }
+        if let Some(until) = p.is_closed_at(now)? {
+            return Err(refuse(
+                "SPN-4",
+                format!(
+                    "pool {:?} is closed until {until}. valid: rolekit pool list",
+                    p.name
+                ),
+            ));
+        }
+        if !p.has_capacity() {
+            return Err(refuse(
+                "SPN-6",
+                format!(
+                    "pool {:?} reached its work-in-progress limit ({}/{}). valid: rolekit pool list",
+                    p.name, p.active_wip, p.wip_limit
+                ),
+            ));
+        }
+        return Ok(Some(p));
+    }
+
+    let roster_pools: Vec<crate::pools::Pool> = if allowed_providers.is_empty() {
+        all
+    } else {
+        all.into_iter()
+            .filter(|p| allowed_providers.iter().any(|ap| ap == &p.provider))
+            .collect()
+    };
+    if roster_pools.is_empty() {
+        return Err(refuse(
+            "SPN-4",
+            format!(
+                "no pool exists for roster-allowed providers {allowed_providers:?}. valid: rolekit pool list"
+            ),
+        ));
+    }
+
+    let scope_pools: Vec<crate::pools::Pool> = roster_pools
+        .into_iter()
+        .filter(|p| p.allows_scope(scope))
+        .collect();
+    if scope_pools.is_empty() {
+        return Err(refuse(
+            "SPN-2",
+            format!("no roster-allowed pool allows scope {scope:?}. valid: rolekit pool list"),
+        ));
+    }
+
+    let mut open_pools = Vec::new();
+    let mut earliest_closed: Option<(i64, String, String)> = None;
+    for p in scope_pools {
+        if let Some(until) = p.is_closed_at(now)? {
+            let until_secs = crate::clock::parse_rfc3339(&until).unwrap_or(i64::MAX);
+            if earliest_closed
+                .as_ref()
+                .is_none_or(|(s, _, _)| until_secs < *s)
+            {
+                earliest_closed = Some((until_secs, until, p.name.clone()));
             }
-            None if p.has_capacity() => return Ok(Some(p)),
-            None => {
-                why = (
-                    "SPN-6",
-                    format!(
-                        "pool {:?} reached its work-in-progress limit ({}/{})",
-                        p.name, p.active_wip, p.wip_limit
-                    ),
-                )
-            }
+        } else {
+            open_pools.push(p);
+        }
+    }
+    if open_pools.is_empty() {
+        let (_, until, name) = earliest_closed.expect("at least one closed pool");
+        return Err(refuse(
+            "SPN-4",
+            format!("pool {name:?} is closed until {until}. valid: rolekit pool list"),
+        ));
+    }
+    for p in open_pools {
+        if p.has_capacity() {
+            return Ok(Some(p));
         }
     }
     Err(refuse(
-        why.0,
-        format!("{}. valid: rolekit pool list", why.1),
+        "SPN-6",
+        "all open roster-allowed pools reached their work-in-progress limit. valid: rolekit pool list",
     ))
+}
+
+/// Null-safe spawn chain depth walk over `leases.spawned_by_role` (SPN-1 cycle & `max_depth`).
+fn spawn_chain_depth_safe(
+    conn: &rusqlite::Connection,
+    start_role: &str,
+    target_role_type: &str,
+) -> Res<Result<usize, String>> {
+    let mut depth = 0usize;
+    let mut cur = start_role.to_string();
+    let mut visited = vec![cur.clone()];
+    while cur != "operator" {
+        if addr::role_type(&cur) == target_role_type {
+            return Ok(Err(format!(
+                "cycle detected: ancestor {cur:?} already has role type {target_role_type:?}"
+            )));
+        }
+        let parent: Option<Option<String>> = conn
+            .query_row(
+                "SELECT spawned_by_role FROM leases WHERE role_key = ?1 ORDER BY generation DESC LIMIT 1",
+                [&cur],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(db)?;
+        let Some(Some(p)) = parent else {
+            break;
+        };
+        if p.is_empty() {
+            break;
+        }
+        depth += 1;
+        if visited.contains(&p) {
+            return Ok(Err(format!("cycle detected in spawn chain at {p:?}")));
+        }
+        visited.push(p.clone());
+        cur = p;
+    }
+    Ok(Ok(depth))
+}
+
+/// F-26: full spawn-admission gate for `delegate` when the child has no active lease yet
+/// (LSE-1 rotating, SPN-1 cycle & `max_depth`, SPN-3 provider-model map, SPN-5 unattended preset,
+/// SPN-2/SPN-4/SPN-6 provider-filtered pool).
+pub fn check_delegate_spawn(
+    conn: &rusqlite::Connection,
+    now: i64,
+    roster: &crate::spawn::spec::SpawnRoster,
+    parent: &Lease,
+    role: &str,
+) -> Res<Option<crate::pools::Pool>> {
+    if leases::is_rotating(conn, role)? {
+        return Err(refuse(
+            "LSE-1",
+            format!(
+                "{role} is rotating: it holds the key until the rotation ends. valid: rolekit status"
+            ),
+        ));
+    }
+    let target_type = addr::role_type(role);
+    let Some(target_spec) = roster.roles.get(target_type) else {
+        return Err(refuse(
+            "KEY-4",
+            format!("role type {target_type:?} is not in the roster"),
+        ));
+    };
+    match spawn_chain_depth_safe(conn, &parent.role_key, target_type)? {
+        Err(why) => {
+            return Err(refuse(
+                "SPN-1",
+                format!("{why}. valid: rolekit escalate --payload <PATH>"),
+            ));
+        }
+        Ok(depth) => {
+            if let Some(max_d) = target_spec.max_depth
+                && depth + 1 > max_d
+            {
+                return Err(refuse(
+                    "SPN-1",
+                    format!(
+                        "spawn depth {} exceeds limit {max_d}. valid: rolekit escalate --payload <PATH>",
+                        depth + 1
+                    ),
+                ));
+            }
+        }
+    }
+    // SPN-3: check provider, model, and options against provider_model_map whenever a map is
+    // declared or the role sets a model or options.
+    if (!roster.provider_models.providers.is_empty()
+        || !target_spec.model.is_empty()
+        || !target_spec.options.is_empty())
+        && let Err(why) = roster.provider_models.validate_role_options(
+            &target_spec.provider,
+            &target_spec.model,
+            &target_spec.options,
+        )
+    {
+        return Err(refuse(
+            "SPN-3",
+            format!("{why}. valid: rolekit escalate --payload <PATH>"),
+        ));
+    }
+    // SPN-5: an unattended role must carry its own generated permission preset.
+    let preset = target_spec
+        .permission_preset
+        .as_deref()
+        .unwrap_or("")
+        .trim();
+    if target_spec.unattended && (preset.is_empty() || preset != target_type) {
+        let why = if preset.is_empty() {
+            format!("unattended role {target_type:?} has no permission preset")
+        } else {
+            format!(
+                "unattended role {target_type:?} names permission preset {preset:?}; presets generate makes {target_type:?} for it"
+            )
+        };
+        return Err(refuse(
+            "SPN-5",
+            format!("{why}. valid: rolekit presets generate"),
+        ));
+    }
+    let allowed_providers = target_spec.effective_allowed_providers();
+    pool_for_role(
+        conn,
+        now,
+        &parent.scope,
+        &allowed_providers,
+        target_spec.pool.as_deref(),
+    )
 }
 
 /// `delegate --role <ROLE_KEY> --payload <PATH>`: the only verb that names a receiver, and it names
@@ -488,6 +772,11 @@ pub fn delegate_re(
         ));
     }
     l.admission.admit(&lease.role_key, role)?;
+    if let Some(ref k) = skey
+        && let Some(existing) = find_by_idempotency_key(l, k)?
+    {
+        return Ok(existing);
+    }
     // F-26: every gate runs before the row exists and before a session starts.
     match leases::active(l.conn, role)? {
         Some(held) => {
@@ -537,14 +826,81 @@ pub fn delegate_re(
     )
 }
 
-/// `pending`: rows for the caller role key that are not `acked` (and not closed).
+/// CLI entry for `delegate`: runs the full spawn admission gates against `spawn_roster` (F-26)
+/// and returns `(row, created, chosen_pool)` so a repeat `--idempotency-key` never re-wraps the
+/// brief or starts a second session.
+pub fn delegate_re_admitted(
+    l: &Ledger,
+    who: &Caller,
+    spawn_roster: &crate::spawn::spec::SpawnRoster,
+    role: &str,
+    payload_path: &str,
+    key: Option<&str>,
+    re: Option<i64>,
+) -> Res<(Msg, bool, Option<crate::pools::Pool>)> {
+    let lease = who.lease("delegate")?;
+    let skey = session_key(&lease.role_key, key);
+    addr::parse(role)?;
+    if !l.roster.has_type(addr::role_type(role)) {
+        return Err(refuse(
+            "KEY-4",
+            format!("role type {:?} is not in the roster", addr::role_type(role)),
+        ));
+    }
+    l.admission.admit(&lease.role_key, role)?;
+    if let Some(ref k) = skey
+        && let Some(existing) = find_by_idempotency_key(l, k)?
+    {
+        return Ok((existing, false, None));
+    }
+    let chosen_pool = match leases::active(l.conn, role)? {
+        Some(held) => {
+            if held.spawned_by_role.as_deref() != Some(lease.role_key.as_str()) {
+                return Err(refuse(
+                    "SPN-1",
+                    format!(
+                        "{role} belongs to {}, not to {}. valid: rolekit escalate --payload <PATH>",
+                        held.spawned_by_role.as_deref().unwrap_or("no parent"),
+                        lease.role_key
+                    ),
+                ));
+            }
+            if held.scope != lease.scope {
+                return Err(refuse(
+                    "SPN-2",
+                    format!(
+                        "{role} is in scope {:?}, the caller in scope {:?}. valid: rolekit escalate --payload <PATH>",
+                        held.scope, lease.scope
+                    ),
+                ));
+            }
+            None
+        }
+        None => check_delegate_spawn(l.conn, l.now, spawn_roster, lease, role)?,
+    };
+    let parent = current_parent(l, lease, re)?;
+    let (row, created) = enqueue_with_status(
+        l,
+        NewMsg {
+            to_role: Some(role),
+            payload_path: Some(payload(payload_path)?),
+            parent_id: parent.as_ref().map(|p| p.0),
+            origin: parent.and_then(|p| p.1),
+            idempotency_key: skey.as_deref(),
+            ..base(lease, "delegate")
+        },
+    )?;
+    Ok((row, created, chosen_pool))
+}
+
+/// `pending`: rows for the caller role key and scope that are not `acked` (and not closed).
 pub fn pending(l: &Ledger, who: &Caller) -> Res<Vec<Msg>> {
     let lease = who.lease("pending")?;
     let mut st = l
         .conn
-        .prepare(&format!("SELECT {MSG_COLS} FROM messages WHERE to_role = ?1 AND status IN ('queued','delivered') ORDER BY id"))
+        .prepare(&format!("SELECT {MSG_COLS} FROM messages WHERE to_role = ?1 AND scope = ?2 AND status IN ('queued','delivered') ORDER BY id"))
         .map_err(db)?;
-    st.query_map([&lease.role_key], msg_row)
+    st.query_map(params![&lease.role_key, &lease.scope], msg_row)
         .map_err(db)?
         .collect::<Result<_, _>>()
         .map_err(db)
@@ -577,6 +933,15 @@ pub fn ack_at(l: &Ledger, lease: &Lease, id: i64) -> Res<Msg> {
         return Err(refuse(
             "VRB-1",
             format!("row {id} is not addressed to {}", lease.role_key),
+        ));
+    }
+    if m.scope != lease.scope {
+        return Err(refuse(
+            "MSG-6",
+            format!(
+                "row {id} has scope {:?}, the caller {} has scope {:?}",
+                m.scope, lease.role_key, lease.scope
+            ),
         ));
     }
     if m.status == "queued" {

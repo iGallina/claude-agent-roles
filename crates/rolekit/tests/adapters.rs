@@ -83,6 +83,7 @@ fn doctor_flags_an_id_in_a_stray_file_without_printing_it() {
 #[test]
 fn status_prints_the_desk_counters() {
     let (h, u) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    assert_eq!(run(h.path(), u.path(), &["init", "--sandbox"]).0, 0);
     let (code, out, _) = run(h.path(), u.path(), &["status"]);
     assert_eq!(code, 0);
     assert!(

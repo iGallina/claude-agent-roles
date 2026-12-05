@@ -94,7 +94,7 @@ General requirements:
 | GEN-3 | CODE | 1 | A command MUST exit `0` when accepted, `2` when a rule refuses it, and `1` on any other error. A refusal MUST print the requirement ID and the valid command. |
 | GEN-4 | CODE | 1 | The binary MUST embed its git SHA. `rolekit version` MUST print it. |
 | GEN-5 | CODE | 1 | The CLI clock MUST stamp every time field. `tick --now <time>` MUST replace the clock for that call. |
-| GEN-6 | CODE | 2 | Code MUST resolve the caller lease from `ROLEKIT_SESSION`. A call without `ROLEKIT_SESSION` is an operator call only when `ROLEKIT_HOME` is a sandbox home or the operator token file is valid (mode 0600, outside `ROLEKIT_HOME`, made by `rolekit operator init`). Any other call without `ROLEKIT_SESSION` MUST exit `2` on an operator verb and name `rolekit operator init`. |
+| GEN-6 | CODE | 2 | Code MUST resolve the caller lease from `ROLEKIT_SESSION`. A call without `ROLEKIT_SESSION` is an operator call only when `ROLEKIT_HOME` is a sandbox home or the operator token file is valid: a regular file of mode 0600, outside `ROLEKIT_HOME` (the path is resolved through links, also when its directory does not exist yet), whose token has the SHA-256 that `rolekit operator init` stored in the store of this `ROLEKIT_HOME`. `rolekit operator init` needs `ROLEKIT_HOME` (GEN-1 applies) and an existing store. Every call with no `ROLEKIT_SESSION` needs this proof in a live home, except `init` on a home with no store, `doctor`, `beat`, `check`, `drill`, `presets` and `tick` without `--now`. `init` never runs under a session and never turns a live home into a sandbox. Any other call without `ROLEKIT_SESSION` MUST exit `2` on an operator verb and name `rolekit operator init`. |
 | GEN-7 | CODE | 2 | The same policy, store state, caller, command and observations MUST give the same decision. Payload text MUST NOT change a receiver, a door or a transition. |
 
 ## 3. Role key
@@ -241,7 +241,7 @@ No program decides whether an arbitrary action is reversible. Code therefore dec
 | LIF-5 | CODE | 3 | The closer MUST NOT archive a session that holds an `active` lease, except through a rotation or an `archive` transition. |
 | LIF-6 | CODE | 3 | `archive` MUST print each active child lease before it archives a parent. |
 | LIF-7 | CODE | 3 | When a holder session is absent or was archived outside `rolekit`, the next `tick` MUST set the lease `vacant` and print one alarm. |
-| LIF-8 | CODE | 3 | `tick` MUST rotate a holder that passes its context budget or cannot take a turn. `tick` MUST archive an ephemeral role only after the `done_when` command of its brief exits `0`. |
+| LIF-8 | CODE | 3 | `tick` MUST rotate a holder that passes its context budget or cannot take a turn. `tick` MUST archive an ephemeral role only after the `done_when` command of its roster entry (`role.done_when`) exits `0`. The command comes from the roster only: a command a session writes in a brief never runs with operator rights. |
 
 ## 9. Messages
 
@@ -439,7 +439,7 @@ Three adapters ship: `fake` (tests and drills), `paseo` (a harness with a daemon
 | ADP-3 | CODE | 5 | The `paseo` adapter MUST pass a replay of recorded observations with no daemon, and MUST send nothing to a `retired` session. |
 | ADP-4 | CODE | 5 | `rolekit doctor` MUST print the capability level of each verb and the installed SHA against the repository head. It MUST print each literal session id outside `leases`, each lease with no session and each session with no lease. It MUST print the count and the oldest age of open desk items. |
 | ADP-5 | CODE | 5 | CLI output and docs MUST claim only that code controls what passes through `rolekit`. They MUST NOT claim full enforcement while a verb is `detected` or `open`. |
-| TRI-1 | CODE | 5 | Triage MUST select, group by task, role and kind, suppress closed items, and route. The raw view MUST always be available. |
+| TRI-1 | CODE | 5 | Triage MUST select, group by task, role and kind, suppress closed items, and route. The route is the `events` row for each group. The raw view MUST always be available. |
 | TRI-2 | MODEL | 5 | A small model MAY write one summary for each group. On bad output, code MUST show the raw view and raise no alarm. |
 
 ## 14. Release

@@ -394,8 +394,10 @@ pub fn check_runner_prompts(
             continue;
         };
 
+        // F-46: the observed prompt names the call at any age; the detail may age it past the limit.
+        let observed = obs_prompts.get(&lease.session_id);
         let mut overdue: Option<(u64, String)> = None;
-        if let Some((age, call)) = obs_prompts.get(&lease.session_id)
+        if let Some((age, call)) = observed
             && *age > threshold_secs
         {
             overdue = Some((*age, call.clone()));
@@ -407,10 +409,9 @@ pub fn check_runner_prompts(
             && age > threshold_secs
             && overdue.as_ref().is_none_or(|(a, _)| age > *a)
         {
-            // F-46: the detail only has a later age; the call the observation named stays the call.
-            let call = overdue
-                .take()
-                .map(|(_, observed)| observed)
+            // The detail only has a later age; the call the observation named stays the call.
+            let call = observed
+                .map(|(_, c)| c.clone())
                 .filter(|c| !c.trim().is_empty())
                 .or_else(|| fake_prompt_call(home, &lease.session_id))
                 .unwrap_or_else(|| "permission-prompt".to_string());

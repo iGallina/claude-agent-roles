@@ -33,19 +33,11 @@ impl Box_ {
     }
     /// An empty home: no `init` yet.
     pub fn bare() -> Box_ {
-        let b = Box_ {
+        Box_ {
             home: tempfile::tempdir().unwrap(),
             user: tempfile::tempdir().unwrap(),
             cfg: tempfile::tempdir().unwrap(),
-        };
-        // F-01: a live home (no sandbox mark) needs the operator token: a 0600 file outside it.
-        let dir = b.cfg.path().join("rolekit");
-        std::fs::create_dir_all(&dir).unwrap();
-        let tok = dir.join("operator-token");
-        std::fs::write(&tok, "ab".repeat(32)).unwrap();
-        std::fs::set_permissions(&tok, std::os::unix::fs::PermissionsExt::from_mode(0o600))
-            .unwrap();
-        b
+        }
     }
     pub fn path(&self) -> &Path {
         self.home.path()
@@ -62,6 +54,22 @@ impl Box_ {
             c.env(k, v);
         }
         let o = c.output().unwrap();
+        // D8: a live home needs the operator token that `operator init` made for it: make it
+        // right after the `init` of a live home (the operator's account, outside the home).
+        if args == ["init"] && o.status.success() && !self.path().join(".sandbox").exists() {
+            let tok = self.cfg.path().join("rolekit").join("operator-token");
+            if !tok.exists() {
+                let i = Command::new(env!("CARGO_BIN_EXE_rolekit"))
+                    .args(["operator", "init"])
+                    .env_clear()
+                    .env("HOME", self.user.path())
+                    .env("XDG_CONFIG_HOME", self.cfg.path())
+                    .env("ROLEKIT_HOME", self.home.path())
+                    .output()
+                    .unwrap();
+                assert!(i.status.success(), "operator init failed");
+            }
+        }
         Run {
             code: o.status.code().unwrap(),
             out: String::from_utf8_lossy(&o.stdout).into_owned(),

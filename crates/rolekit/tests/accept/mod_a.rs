@@ -74,22 +74,13 @@ pub struct Sandbox {
 impl Sandbox {
     /// A temp home with no `init`.
     pub fn bare() -> Sandbox {
-        let s = Sandbox {
+        Sandbox {
             home: tempfile::tempdir().unwrap(),
             user: tempfile::tempdir().unwrap(),
             cwd: tempfile::tempdir().unwrap(),
             cfg: tempfile::tempdir().unwrap(),
             now: RefCell::new(T0.to_string()),
-        };
-        // F-01: a live home (no sandbox mark) needs the operator token. This one is the
-        // operator's account: a 0600 file under `XDG_CONFIG_HOME`, outside `ROLEKIT_HOME`.
-        let dir = s.cfg.path().join("rolekit");
-        std::fs::create_dir_all(&dir).unwrap();
-        let tok = dir.join("operator-token");
-        std::fs::write(&tok, "ab".repeat(32)).unwrap();
-        std::fs::set_permissions(&tok, std::os::unix::fs::PermissionsExt::from_mode(0o600))
-            .unwrap();
-        s
+        }
     }
 
     /// A temp home after `rolekit init --sandbox`.
@@ -132,6 +123,29 @@ impl Sandbox {
             c.env(k, v);
         }
         let o = c.output().unwrap();
+        // D8: a live home needs the operator token that `operator init` made for it: make it
+        // right after the `init` of a live home (the operator's account, outside the home).
+        if args == ["init"]
+            && o.status.success()
+            && let Some(h) = home
+            && !h.join(".sandbox").exists()
+            && !self
+                .cfg
+                .path()
+                .join("rolekit")
+                .join("operator-token")
+                .exists()
+        {
+            let i = Command::new(env!("CARGO_BIN_EXE_rolekit"))
+                .args(["operator", "init"])
+                .env_clear()
+                .env("HOME", self.user_home())
+                .env("XDG_CONFIG_HOME", self.cfg.path())
+                .env("ROLEKIT_HOME", h)
+                .output()
+                .unwrap();
+            assert!(i.status.success(), "operator init failed");
+        }
         Run {
             code: o.status.code().unwrap_or(-1),
             out: String::from_utf8_lossy(&o.stdout).into_owned(),

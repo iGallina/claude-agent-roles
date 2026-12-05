@@ -2,7 +2,7 @@
 use super::{
     Gate, Override, Registry, Request, advisor, audit, boundary, chat, refused, shadow, sql, view,
 };
-use crate::error::{ERR, Fail, NONE, Res, fail};
+use crate::error::{ERR, Fail, NONE, Res, USAGE, fail};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::Serialize;
 use std::collections::BTreeMap;
@@ -42,22 +42,22 @@ impl<'a> Flags<'a> {
         let mut flags = BTreeMap::new();
         while let Some((&name, rest)) = args.split_first() {
             if !name.starts_with("--") {
-                return Err(refused(
-                    "GEN-3",
-                    format!("expected a --option, got `{name}`"),
-                    "rolekit --help",
-                ));
+                return fail(
+                    USAGE,
+                    format!(
+                        "usage: expected a --option, got `{name}`; valid command: rolekit --help"
+                    ),
+                );
             }
             let (value, tail) = match rest {
                 [value, tail @ ..] if !value.starts_with("--") => (*value, tail),
                 _ => ("", rest),
             };
             if flags.insert(name, value).is_some() {
-                return Err(refused(
-                    "GEN-3",
-                    format!("duplicate Desk option {name}"),
-                    "rolekit --help",
-                ));
+                return fail(
+                    USAGE,
+                    format!("usage: duplicate Desk option {name}; valid command: rolekit --help"),
+                );
             }
             args = tail;
         }
@@ -89,11 +89,10 @@ impl<'a> Flags<'a> {
             .keys()
             .find(|name| **name != "--scope" && !names.contains(name))
         {
-            return Err(refused(
-                "GEN-3",
-                format!("unexpected Desk option {name}"),
-                "rolekit --help",
-            ));
+            return fail(
+                USAGE,
+                format!("usage: unexpected Desk option {name}; valid command: rolekit --help"),
+            );
         }
         Ok(())
     }
@@ -177,6 +176,12 @@ fn run(home: &Path, action: &str, operation: Option<&str>, args: &[&str]) -> Res
                     |row| row.get(0),
                 ))
             };
+            if flags.has("--from-session") && flags.get("--from-session").is_none() {
+                return fail(
+                    crate::error::USAGE,
+                    "usage: rolekit desk answer --key KEY --choice N --from-session <session_id>",
+                );
+            }
             if let Some(id) = flags.get("--from-session")
                 && (!crate::key::is_agent_id(id) || !holds_lease(id)?)
             {
@@ -227,6 +232,7 @@ fn run(home: &Path, action: &str, operation: Option<&str>, args: &[&str]) -> Res
                         body: String::new(),
                     },
                 )?;
+                event(&tx, scope, "desk_inbox_ack", key, "DSK-27")?;
                 return sql(tx.commit());
             }
             let answers = chat::pending_answers(&tx, scope, role)?;
@@ -443,12 +449,13 @@ pub fn check_turn_text(text: &str) -> Res<()> {
     Ok(())
 }
 
-/// DSK-26 (F-101): a turn that asks the owner a free-text question. A `?` inside a URL is no
+/// DSK-26 (F-101): a turn that asks the owner a free-text question. A `?` inside a URL (with or
+/// without a bracket or quote in front of it) is no
 /// question; an instruction to reply with an approval is one.
 fn is_owner_question(text: &str) -> bool {
     let bare: String = text
         .split_whitespace()
-        .filter(|w| !(w.starts_with("http://") || w.starts_with("https://")))
+        .filter(|w| !w.contains("://"))
         .collect::<Vec<_>>()
         .join(" ");
     let low = bare.to_lowercase();
@@ -476,8 +483,10 @@ fn event(db: &Connection, scope: &str, kind: &str, subject: &str, req: &str) -> 
 }
 
 /// DSK-17 (F-104): a widening rule needs an owner approval (`rolekit approval record`) of an ask
-/// of this scope whose payload names this slice as `desk-rule:<project>:<class>`. One approval
-/// widens one slice once. `--approval` takes `ASK-<id>` or the bare id.
+/// of this scope whose payload names this slice, as the whole word `desk-rule:<project>:<class>`,
+/// and whose file still has the digest the approval recorded. One approval widens one slice once:
+/// the single-use check and its `events` row share one write transaction. `--approval` takes
+/// `ASK-<id>` or the bare id.
 fn approved(
     home: &Path,
     db: &Connection,
@@ -488,17 +497,28 @@ fn approved(
     let Some(id) = ask.and_then(|a| a.trim_start_matches("ASK-").parse::<i64>().ok()) else {
         return Ok(false);
     };
-    let path: Option<String> = sql(db
+    sql(db.execute_batch("BEGIN IMMEDIATE"))?;
+    let named = approved_in(home, db, scope, slice, id);
+    let end = if matches!(named, Ok(true)) {
+        "COMMIT"
+    } else {
+        "ROLLBACK"
+    };
+    sql(db.execute_batch(end))?;
+    named
+}
+
+fn approved_in(home: &Path, db: &Connection, scope: &str, slice: &str, id: i64) -> Res<bool> {
+    let row: Option<(String, String)> = sql(db
         .query_row(
-            "SELECT m.payload_path FROM approvals a JOIN messages m ON m.id=a.ask_id
+            "SELECT m.payload_path, a.payload_sha256 FROM approvals a JOIN messages m ON m.id=a.ask_id
              WHERE a.ask_id=?1 AND m.scope=?2 AND m.kind IN ('ask','escalate')
                AND NOT EXISTS (SELECT 1 FROM events e WHERE e.kind='desk_rule_approval' AND e.subject=?3)",
             params![id, scope, format!("ASK-{id}")],
-            |row| row.get(0),
+            |row| Ok((row.get(0)?, row.get(1)?)),
         )
-        .optional())?
-    .flatten();
-    let Some(path) = path else {
+        .optional())?;
+    let Some((path, bound)) = row else {
         return Ok(false);
     };
     let path = std::path::PathBuf::from(path);
@@ -507,8 +527,19 @@ fn approved(
     } else {
         home.join(path)
     };
-    let named = std::fs::read_to_string(path)
-        .is_ok_and(|text| text.contains(&format!("desk-rule:{slice}")));
+    let Ok(body) = std::fs::read(path) else {
+        return Ok(false);
+    };
+    use sha2::Digest as _;
+    let digest: String = sha2::Sha256::digest(&body)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    let wanted = format!("desk-rule:{slice}");
+    let named = digest == bound
+        && String::from_utf8_lossy(&body)
+            .split(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, ':' | '-' | '_' | '.')))
+            .any(|word| word.trim_end_matches('.') == wanted);
     if named {
         event(
             db,
@@ -826,6 +857,7 @@ fn shadow_command(
         shadow::update(db, scope, &name, now, |list| {
             list.rollback(now).map(|()| true)
         })?;
+        event(db, scope, "desk_shadow_rollback", &name, "DSK-40")?;
         println!("legacy list restored");
         return Ok(());
     }
@@ -858,6 +890,7 @@ fn shadow_command(
         shadow::update(db, scope, &name, now, |list| {
             list.advance(&cursor, legacy as u64, count as u64, now)
         })?;
+        event(db, scope, "desk_shadow_sync", &name, "DSK-40")?;
         println!("{cursor}");
     } else {
         let retired = shadow::update(db, scope, &name, now, |list| {
@@ -876,6 +909,7 @@ fn shadow_command(
                 "DSK-40: retirement needs a week of shadow and a current matching snapshot; valid command: rolekit desk shadow sync --legacy NAME",
             );
         }
+        event(db, scope, "desk_shadow_retire", &name, "DSK-40")?;
         println!("legacy list retired");
     }
     Ok(())

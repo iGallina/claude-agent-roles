@@ -2,9 +2,8 @@
 
 use super::{Probe, SendChannel, Status, allowed, payload_hash};
 use crate::clock;
-use crate::error::{ERR, NONE, OK, Res, USAGE, fail};
+use crate::error::{ERR, OK, Res, USAGE, fail, refuse_why};
 use crate::ledger::caller::{self, Caller};
-use crate::ledger::refuse;
 use rusqlite::{Connection, OptionalExtension, params};
 use std::collections::BTreeMap;
 use std::fs::{self, OpenOptions};
@@ -62,14 +61,33 @@ fn row(conn: &Connection, id: &str) -> Res<ReceiptRow> {
         code: USAGE,
         msg: "outward id must be an integer".into(),
     })?;
-    conn.query_row(
-        "SELECT id, scope, channel, source_revision, payload_hash, payload_path, status, alarmed FROM outward_receipts WHERE id=?1",
-        [id],
-        |r| Ok(ReceiptRow {
-            id: r.get(0)?, scope: r.get(1)?, channel: r.get(2)?, source_revision: r.get(3)?,
-            payload_hash: r.get(4)?, payload_path: r.get(5)?, status: r.get(6)?, alarmed: r.get::<_, i64>(7)? != 0,
-        }),
-    ).optional().map_err(db_error)?.ok_or_else(|| crate::error::Fail { code: NONE, msg: format!("unknown outward receipt {id}") })
+    match conn
+        .query_row(
+            "SELECT id, scope, channel, source_revision, payload_hash, payload_path, status, alarmed FROM outward_receipts WHERE id=?1",
+            [id],
+            |r| {
+                Ok(ReceiptRow {
+                    id: r.get(0)?,
+                    scope: r.get(1)?,
+                    channel: r.get(2)?,
+                    source_revision: r.get(3)?,
+                    payload_hash: r.get(4)?,
+                    payload_path: r.get(5)?,
+                    status: r.get(6)?,
+                    alarmed: r.get::<_, i64>(7)? != 0,
+                })
+            },
+        )
+        .optional()
+        .map_err(db_error)?
+    {
+        Some(receipt) => Ok(receipt),
+        None => refuse_why(
+            "OUT-1",
+            format!("unknown outward receipt {id}"),
+            "rolekit outward enqueue --scope <SCOPE> --channel fake-mail --source-rev <REV> --payload <PATH>",
+        ),
+    }
 }
 
 fn scope_dir(home: &Path, scope: &str) -> PathBuf {
@@ -98,10 +116,14 @@ fn enqueue(conn: &Connection, home: &Path, flags: &BTreeMap<String, String>) -> 
         Caller::Operator => need(flags, "--scope")?.to_owned(),
         Caller::Session(l) => {
             if flags.get("--scope").is_some_and(|s| *s != l.scope) {
-                return Err(refuse(
+                return refuse_why(
                     "ORG-3",
                     format!("a session enqueues only in its own scope ({})", l.scope),
-                ));
+                    &format!(
+                        "rolekit outward enqueue --scope {} --channel fake-mail --source-rev <REV> --payload <PATH>",
+                        l.scope
+                    ),
+                );
             }
             l.scope
         }
@@ -114,7 +136,11 @@ fn enqueue(conn: &Connection, home: &Path, flags: &BTreeMap<String, String>) -> 
         return fail(USAGE, "--scope cannot be empty");
     }
     if channel != "fake-mail" {
-        return fail(NONE, "OUT-3 fake channel supports fake-mail only");
+        return refuse_why(
+            "OUT-3",
+            "fake channel supports fake-mail only",
+            "rolekit outward enqueue --scope <SCOPE> --channel fake-mail --source-rev <REV> --payload <PATH>",
+        );
     }
     let source = source.canonicalize().map_err(|e| crate::error::Fail {
         code: ERR,
@@ -125,7 +151,11 @@ fn enqueue(conn: &Connection, home: &Path, flags: &BTreeMap<String, String>) -> 
         msg: format!("ROLEKIT_HOME unreadable: {e}"),
     })?;
     if !source.starts_with(&canonical_home) {
-        return fail(NONE, "outward payload source must be inside ROLEKIT_HOME");
+        return refuse_why(
+            "STO-2",
+            "outward payload source must be inside ROLEKIT_HOME",
+            "rolekit outward enqueue --scope <SCOPE> --channel fake-mail --source-rev <REV> --payload <PATH_IN_ROLEKIT_HOME>",
+        );
     }
     let text = fs::read_to_string(&source).map_err(|e| crate::error::Fail {
         code: ERR,
@@ -193,26 +223,28 @@ fn who(conn: &Connection) -> Res<Caller> {
 fn operator_only(conn: &Connection, verb: &str) -> Res<()> {
     match who(conn)? {
         Caller::Operator => Ok(()),
-        Caller::Session(l) => Err(refuse(
+        Caller::Session(l) => refuse_why(
             "DOOR-5",
             format!(
-                "`outward {verb}` is an operator act: {} is a session. Run it without ROLEKIT_SESSION",
+                "`outward {verb}` is an operator act; {} is a session",
                 l.role_key
             ),
-        )),
+            "rolekit ask --options <JSON_PATH>",
+        ),
     }
 }
 
 /// A session reaches only the rows of its own scope.
 fn scope_check(caller: &Caller, receipt: &ReceiptRow) -> Res<()> {
     match caller {
-        Caller::Session(l) if l.scope != receipt.scope => Err(refuse(
+        Caller::Session(l) if l.scope != receipt.scope => refuse_why(
             "STO-2",
             format!(
                 "receipt {} is outside the scope of {}",
                 receipt.id, l.role_key
             ),
-        )),
+            "rolekit outward status --id <ID>",
+        ),
         _ => Ok(()),
     }
 }
@@ -243,7 +275,7 @@ fn transition(
         ),
     })?;
     if !allowed(from, to) {
-        return Err(refuse(
+        return refuse_why(
             "OUT-1",
             format!(
                 "receipt {} cannot go from {} to {}",
@@ -251,7 +283,8 @@ fn transition(
                 from.as_str(),
                 to.as_str()
             ),
-        ));
+            &format!("rolekit outward status --id {}", receipt.id),
+        );
     }
     let sql = format!(
         "UPDATE outward_receipts SET status=?1{}{set} WHERE id=?2 AND status=?3",
@@ -262,10 +295,11 @@ fn transition(
     all.extend_from_slice(args);
     let changed = conn.execute(&sql, all.as_slice()).map_err(db_error)?;
     if changed != 1 {
-        return Err(refuse(
+        return refuse_why(
             "OUT-1",
             format!("receipt {} changed while this command ran", receipt.id),
-        ));
+            &format!("rolekit outward status --id {}", receipt.id),
+        );
     }
     event(
         conn,
@@ -293,12 +327,21 @@ fn approve(conn: &Connection, home: &Path, flags: &BTreeMap<String, String>) -> 
     let receipt = row(conn, need(flags, "--id")?)?;
     let revision = need(flags, "--source-rev")?;
     if receipt.status != "pending_approval" || receipt.source_revision != revision {
-        return fail(
-            NONE,
+        let valid = if receipt.status == "pending_approval" {
             format!(
-                "OUT-1 receipt {} requires approval for source revision {}",
+                "rolekit outward approve --id {} --source-rev {}",
                 receipt.id, receipt.source_revision
+            )
+        } else {
+            format!("rolekit outward status --id {}", receipt.id)
+        };
+        return refuse_why(
+            "OUT-1",
+            format!(
+                "receipt {} is {} at source revision {}",
+                receipt.id, receipt.status, receipt.source_revision
             ),
+            &valid,
         );
     }
     payload(home, &receipt)?;
@@ -319,13 +362,14 @@ fn update_revision(conn: &Connection, flags: &BTreeMap<String, String>) -> Res<i
     let receipt = row(conn, need(flags, "--id")?)?;
     scope_check(&caller, &receipt)?;
     if !matches!(receipt.status.as_str(), "pending_approval" | "approved") {
-        return Err(refuse(
+        return refuse_why(
             "OUT-1",
             format!(
                 "receipt {} cannot change revision from {}",
                 receipt.id, receipt.status
             ),
-        ));
+            &format!("rolekit outward status --id {}", receipt.id),
+        );
     }
     let revision = need(flags, "--source-rev")?;
     transition(
@@ -428,16 +472,29 @@ fn send(conn: &Connection, home: &Path, flags: &BTreeMap<String, String>) -> Res
     operator_only(conn, "send")?;
     let receipt = row(conn, need(flags, "--id")?)?;
     if receipt.status != "approved" {
-        return Err(refuse(
+        let valid = if receipt.status == "pending_approval" {
+            format!(
+                "rolekit outward approve --id {} --source-rev {}",
+                receipt.id, receipt.source_revision
+            )
+        } else {
+            format!("rolekit outward status --id {}", receipt.id)
+        };
+        return refuse_why(
             "OUT-1",
             format!(
                 "receipt {} is {}, not approved; nothing is sent",
                 receipt.id, receipt.status
             ),
-        ));
+            &valid,
+        );
     }
     if receipt.channel != "fake-mail" {
-        return fail(NONE, "OUT-3 fake channel supports fake-mail only");
+        return refuse_why(
+            "OUT-3",
+            "fake channel supports fake-mail only",
+            "rolekit outward enqueue --scope <SCOPE> --channel fake-mail --source-rev <REV> --payload <PATH>",
+        );
     }
     let text = payload(home, &receipt)?;
     let behavior = flags.get("--probe").map(String::as_str).unwrap_or("read");
@@ -476,22 +533,24 @@ fn send(conn: &Connection, home: &Path, flags: &BTreeMap<String, String>) -> Res
 
 fn probe(conn: &Connection, home: &Path, rest: &[String]) -> Res<i32> {
     if rest.iter().any(|a| a == "--receipt") {
-        return Err(refuse(
+        return refuse_why(
             "OUT-2",
-            "`outward probe` takes no --receipt: code reads the channel. Run `rolekit outward probe --id <ID>`",
-        ));
+            "`outward probe` takes no --receipt; code reads the channel",
+            "rolekit outward probe --id <ID>",
+        );
     }
     let flags = parse(rest, &["--id"])?;
     operator_only(conn, "probe")?;
     let receipt = row(conn, need(&flags, "--id")?)?;
     if receipt.status != "sending" {
-        return Err(refuse(
+        return refuse_why(
             "OUT-2",
             format!(
                 "receipt {} is {}, not awaiting a read-back",
                 receipt.id, receipt.status
             ),
-        ));
+            &format!("rolekit outward status --id {}", receipt.id),
+        );
     }
     let text = payload(home, &receipt)?;
     read_back(conn, home, &receipt, &text, "read")?;
@@ -503,13 +562,14 @@ fn reconcile(conn: &Connection, flags: &BTreeMap<String, String>) -> Res<i32> {
     operator_only(conn, "reconcile")?;
     let receipt = row(conn, need(flags, "--id")?)?;
     if receipt.status != "uncertain" {
-        return Err(refuse(
+        return refuse_why(
             "OUT-3",
             format!(
                 "receipt {} is {}; only an uncertain row is reconciled",
                 receipt.id, receipt.status
             ),
-        ));
+            &format!("rolekit outward status --id {}", receipt.id),
+        );
     }
     match need(flags, "--result")? {
         "sent" => {

@@ -217,12 +217,18 @@ fn cmd_spawn(rest: &[String], home: &Path) -> Res<i32> {
         Some(sid) => lookup_active_lease(&conn, sid)?.map(|l| Some(l.scope)),
         // An operator spawn with no `--scope` takes the scope of the role (F-51): `None` would let
         // the overflow of any client refuse it.
-        None => Some(scope.clone().or_else(|| role_scope(&roster, &role_key))),
+        // Admission takes `default` when neither the flag nor the roster names a scope.
+        None => Some(
+            scope
+                .clone()
+                .or_else(|| role_scope(&roster, &role_key))
+                .or_else(|| Some("default".to_string())),
+        ),
     };
     if let Some(effective) = gate_scope
         && let Some(line) = crate::desk::cli::spawn_gate(home, effective.as_deref(), now_secs)?
     {
-        println!("{line}");
+        eprintln!("{line}");
         return Ok(REFUSED);
     }
 
@@ -621,7 +627,7 @@ fn cmd_guard(rest: &[String], home: &Path) -> Res<i32> {
         return refuse_why(
             "LSE-3",
             "the caller session holds no active lease",
-            "rolekit set <role_key> <session_id> --name <name> --desc <desc>",
+            "rolekit check <verb> [args...]",
         );
     };
     let table = TableDoorClassifier::load_for_home(home)?;

@@ -729,7 +729,8 @@ fn f04a_report_and_answer_write_one_events_row_each() {
         .unwrap();
     let n1 = n();
     verbs::answer(&w.l(), &Caller::Session(pm), ask.id, &p, None).unwrap();
-    assert_eq!(n() - n1, 1, "answer");
+    // F-04/F-09: an answer is one `enqueued` row plus one `closed` row for the ask.
+    assert_eq!(n() - n1, 2, "answer");
 }
 
 // ---------------------------------------------------------------- F-03 (ledger part)

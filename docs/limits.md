@@ -25,6 +25,6 @@ Summary: what `rolekit` shows and does not fix. Each row names what the operator
 
 ## Known limits
 
-### Write lock held during the adapter call of a spawn
+### Write lock held during the adapter call of a spawn or delegate
 
-The store write lock stays held while the adapter starts the session. Another write waits until the call returns. This keeps the spawn atomic (`SPN-6`). A two-phase design (reserve, call the adapter, commit) would release the lock during the call. It is future work.
+The store write lock stays held while the adapter starts the session during `spawn` or `delegate`. Another write waits until the call returns. This keeps the spawn or delegate atomic (`SPN-6`). A two-phase design (reserve, call the adapter, commit) would release the lock during the call. It is future work.

@@ -130,6 +130,14 @@ fn f95_client_text_never_reaches_the_database() {
     assert_eq!(it["outcome"], "SECRET_A");
 }
 
+fn digest(text: &str) -> String {
+    use sha2::Digest as _;
+    sha2::Sha256::digest(text.as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
 fn approve_ask(s: &Sandbox, id: i64, text: &str) {
     let ask = s.write_file(&format!("ask{id}.txt"), text);
     let db = rusqlite::Connection::open(s.home().join("rolekit.db")).unwrap();
@@ -141,8 +149,8 @@ fn approve_ask(s: &Sandbox, id: i64, text: &str) {
     .unwrap();
     db.execute(
         "INSERT INTO approvals (ask_id, message_id, payload_sha256, source_revision, created_at)
-         VALUES (?1, ?1, 'abc', 'rev-1', '2026-01-31T12:00:00Z')",
-        [id],
+         VALUES (?1, ?1, ?2, 'rev-1', '2026-01-31T12:00:00Z')",
+        rusqlite::params![id, digest(text)],
     )
     .unwrap();
 }

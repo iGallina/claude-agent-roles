@@ -59,8 +59,8 @@ jobs:
   publish:
     needs: build
     runs-on: ubuntu-latest
-    # A published release is an owner gate: the release stays a draft until the owner publishes it.
-    environment: release
+    # Publishing is an owner gate: `gh release create --draft` leaves the release unpublished
+    # until the repository owner reviews and publishes it on the GitHub Releases page.
     permissions:
       contents: write
     steps:

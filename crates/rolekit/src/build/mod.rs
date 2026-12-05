@@ -101,9 +101,13 @@ fn claude_code(r: &Role, name: &str) -> String {
 }
 
 fn paseo(r: &Role, name: &str) -> String {
+    let provider = match r.f("provider") {
+        "" => "claude",
+        p => p,
+    };
     let head = vec![
         format!("name: {}", r.f("title")),
-        "provider: claude".to_string(),
+        format!("provider: {provider}"),
         format!("model: {}", r.f("model")),
         "modeId: auto".to_string(),
         format!("thinkingOptionId: {}", r.f("thinking")),
@@ -157,9 +161,28 @@ pub fn roster_block(roles: &[(String, Role)]) -> String {
     roster_block_for(roles, &[])
 }
 
+/// A roster role with no `roles/<name>.md` source (gets a row in `PROTOCOL.md` only).
+struct ExtraRow {
+    name: String,
+    model: String,
+    thinking: String,
+}
+
 /// `roster_block`, plus one row for each name in `extra` that has no role source (a roster role
 /// without a prompt, such as `owner-desk`).
 pub fn roster_block_for(roles: &[(String, Role)], extra: &[String]) -> String {
+    let rows: Vec<ExtraRow> = extra
+        .iter()
+        .map(|n| ExtraRow {
+            name: n.clone(),
+            model: "-".to_string(),
+            thinking: "-".to_string(),
+        })
+        .collect();
+    roster_block_with_extra(roles, &rows)
+}
+
+fn roster_block_with_extra(roles: &[(String, Role)], extra: &[ExtraRow]) -> String {
     let mut rs: Vec<&(String, Role)> = roles.iter().collect();
     rs.sort_by_key(|(n, r)| (r.order(), n.clone()));
     let mut s =
@@ -173,8 +196,11 @@ pub fn roster_block_for(roles: &[(String, Role)], extra: &[String]) -> String {
             r.f("thinking")
         ));
     }
-    for n in extra {
-        s.push_str(&format!("| - | {n} | `{n}` | `-` | `-` |\n"));
+    for row in extra {
+        s.push_str(&format!(
+            "| - | {} | `{}` | `{}` | `{}` |\n",
+            row.name, row.name, row.model, row.thinking
+        ));
     }
     s.push_str(END);
     s
@@ -182,10 +208,14 @@ pub fn roster_block_for(roles: &[(String, Role)], extra: &[String]) -> String {
 
 /// `protocol` with the text between the markers replaced by the roster block.
 pub fn render_protocol(protocol: &str, roles: &[(String, Role)]) -> Res<String> {
-    render_protocol_for(protocol, roles, &[])
+    render_protocol_with_extra(protocol, roles, &[])
 }
 
-fn render_protocol_for(protocol: &str, roles: &[(String, Role)], extra: &[String]) -> Res<String> {
+fn render_protocol_with_extra(
+    protocol: &str,
+    roles: &[(String, Role)],
+    extra: &[ExtraRow],
+) -> Res<String> {
     let (Some(a), Some(b)) = (protocol.find(BEGIN), protocol.find(END)) else {
         return fail(DRIFT, "PROTOCOL.md has no rolekit:roster markers");
     };
@@ -195,7 +225,7 @@ fn render_protocol_for(protocol: &str, roles: &[(String, Role)], extra: &[String
     Ok(format!(
         "{}{}{}",
         &protocol[..a],
-        roster_block_for(roles, extra),
+        roster_block_with_extra(roles, extra),
         &protocol[b + END.len()..]
     ))
 }
@@ -253,13 +283,22 @@ fn render_from(roles: &[(String, Role)], protocol: &str) -> Res<BTreeMap<String,
     render_from_roster(roles, protocol, None)
 }
 
-/// With a roster, only its roles get a prompt and a row; a roster role with no source gets a row.
+/// Role overrides read from a roster file (`{"roles": {<name>: ...}}`, F-19).
+struct RosterRole {
+    name: String,
+    model: Option<String>,
+    thinking: Option<String>,
+    provider: Option<String>,
+}
+
+/// With a roster, only its roles get a prompt and a row, with any `model`, `thinking`, or
+/// `provider` overrides applied (F-19); a roster role with no source gets a row in `PROTOCOL.md`.
 fn render_from_roster(
     roles: &[(String, Role)],
     protocol: &str,
-    roster: Option<&[String]>,
+    roster: Option<&[RosterRole]>,
 ) -> Res<BTreeMap<String, String>> {
-    let (kept, extra): (Vec<(String, Role)>, Vec<String>) = match roster {
+    let (kept, extra): (Vec<(String, Role)>, Vec<ExtraRow>) = match roster {
         None => (
             roles
                 .iter()
@@ -267,23 +306,39 @@ fn render_from_roster(
                 .collect(),
             vec![],
         ),
-        Some(names) => (
-            roles
+        Some(entries) => {
+            let mut kept = Vec::new();
+            for (n, r) in roles {
+                if let Some(entry) = entries.iter().find(|e| e.name == *n) {
+                    let mut role = clone_role(r);
+                    if let Some(model) = &entry.model {
+                        role.fm.insert("model".into(), model.clone());
+                    }
+                    if let Some(thinking) = &entry.thinking {
+                        role.fm.insert("thinking".into(), thinking.clone());
+                    }
+                    if let Some(provider) = &entry.provider {
+                        role.fm.insert("provider".into(), provider.clone());
+                    }
+                    kept.push((n.clone(), role));
+                }
+            }
+            let extra = entries
                 .iter()
-                .filter(|(n, _)| names.contains(n))
-                .map(|(n, r)| (n.clone(), clone_role(r)))
-                .collect(),
-            names
-                .iter()
-                .filter(|n| !roles.iter().any(|(m, _)| m == *n))
-                .cloned()
-                .collect(),
-        ),
+                .filter(|e| !roles.iter().any(|(m, _)| *m == e.name))
+                .map(|e| ExtraRow {
+                    name: e.name.clone(),
+                    model: e.model.clone().unwrap_or_else(|| "-".to_string()),
+                    thinking: e.thinking.clone().unwrap_or_else(|| "-".to_string()),
+                })
+                .collect();
+            (kept, extra)
+        }
     };
     let mut out = render_prompts(&kept);
     out.insert(
         "PROTOCOL.md".into(),
-        render_protocol_for(protocol, &kept, &extra)?,
+        render_protocol_with_extra(protocol, &kept, &extra)?,
     );
     Ok(out)
 }
@@ -295,16 +350,73 @@ fn clone_role(r: &Role) -> Role {
     }
 }
 
-/// The role names of a roster file (`{"roles": {<name>: ...}}`), sorted.
-fn roster_names(path: &Path) -> Res<Vec<String>> {
+/// The role entries and prompt overrides of a roster file, parsed with the roster schema and
+/// sorted. A top-level `thinking` key is an unknown field here exactly as in `Roster::load`: the
+/// value lives under `options` (F-19).
+fn load_roster(path: &Path) -> Res<Vec<RosterRole>> {
     let text = std::fs::read_to_string(path)
         .or_else(|e| fail(DRIFT, format!("{}: {e}", path.display())))?;
-    let v: serde_json::Value =
-        serde_json::from_str(&text).or_else(|e| fail(DRIFT, format!("{}: {e}", path.display())))?;
-    match v.get("roles").and_then(|r| r.as_object()) {
-        Some(m) => Ok(m.keys().cloned().collect()),
-        None => fail(DRIFT, format!("{}: no \"roles\" object", path.display())),
+    let roster: crate::state::Roster = serde_json::from_str(&text)
+        .or_else(|e| fail(DRIFT, format!("roster invalid ({}): {e}", path.display())))?;
+    let mut out: Vec<RosterRole> = roster
+        .roles
+        .iter()
+        .map(|(name, role)| RosterRole {
+            name: name.clone(),
+            model: role.model.clone().filter(|s| !s.is_empty()),
+            thinking: role
+                .options
+                .get("thinking")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.is_empty())
+                .map(str::to_string),
+            provider: role
+                .provider
+                .clone()
+                .filter(|s| !s.is_empty() && s != "default"),
+        })
+        .collect();
+    for entry in &out {
+        validate_roster_overrides(path, entry)?;
     }
+    out.sort_by(|a, b| a.name.cmp(&b.name));
+    Ok(out)
+}
+
+/// Same checks as `parse` for a roster override (F-19): `thinking` is one of `THINKING`; `model`
+/// is one of `MODELS` unless the entry sets a non-default `provider`; no override holds a line
+/// break, which would add front matter lines to the generated prompt.
+fn validate_roster_overrides(path: &Path, entry: &RosterRole) -> Res<()> {
+    let whence = path.display();
+    for (field, value) in [
+        ("model", &entry.model),
+        ("thinking", &entry.thinking),
+        ("provider", &entry.provider),
+    ] {
+        if let Some(v) = value
+            && (v.contains('\n') || v.contains('\r'))
+        {
+            return fail(
+                DRIFT,
+                format!("{whence}: {field} {v:?} must stay on one line"),
+            );
+        }
+    }
+    if let Some(thinking) = &entry.thinking
+        && !THINKING.contains(&thinking.as_str())
+    {
+        return fail(
+            DRIFT,
+            format!("{whence}: thinking {thinking:?} is not allowed"),
+        );
+    }
+    if entry.provider.is_none()
+        && let Some(model) = &entry.model
+        && !MODELS.contains(&model.as_str())
+    {
+        return fail(DRIFT, format!("{whence}: model {model:?} is not allowed"));
+    }
+    Ok(())
 }
 
 /// A file `build` may replace: it is absent, or it carries a generated-file note.
@@ -341,18 +453,22 @@ pub fn main(args: &[String]) -> Res<i32> {
         }
     }
     let cwd = std::env::current_dir().or_else(|e| fail(ERR, e.to_string()))?;
-    let names = roster.as_deref().map(roster_names).transpose()?;
+    let roster_entries = roster.as_deref().map(load_roster).transpose()?;
     let from_checkout = |r: &Path| -> Res<BTreeMap<String, String>> {
         let roles = load_roles(&r.join("roles"))?;
         let p = std::fs::read_to_string(r.join("PROTOCOL.md"))
             .or_else(|e| fail(DRIFT, format!("PROTOCOL.md: {e}")))?;
-        render_from_roster(&roles, &p, names.as_deref())
+        render_from_roster(&roles, &p, roster_entries.as_deref())
     };
     let (rendered, source) = match root {
         Some(r) => (from_checkout(&r)?, Some(r)),
         None if cwd.join("roles").is_dir() => (from_checkout(&cwd)?, Some(cwd.clone())),
         None => (
-            render_from_roster(&embedded_roles()?, EMBEDDED_PROTOCOL, names.as_deref())?,
+            render_from_roster(
+                &embedded_roles()?,
+                EMBEDDED_PROTOCOL,
+                roster_entries.as_deref(),
+            )?,
             None,
         ),
     };
@@ -404,8 +520,9 @@ pub fn main(args: &[String]) -> Res<i32> {
         stale.len(),
         rendered.len() - stale.len()
     );
-    if let Some(n) = &names {
-        println!("roster: {} role(s): {}", n.len(), n.join(" "));
+    if let Some(entries) = &roster_entries {
+        let names: Vec<&str> = entries.iter().map(|e| e.name.as_str()).collect();
+        println!("roster: {} role(s): {}", names.len(), names.join(" "));
     }
     Ok(OK)
 }

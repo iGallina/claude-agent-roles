@@ -23,7 +23,8 @@
         "read",
         "sandbox-test",
         "report"
-      ]
+      ],
+      "done_when": "true"
     }
   },
   "provider_model_map": {

@@ -100,21 +100,30 @@ impl Receipt {
         }
     }
 
-    /// Approve the exact payload hash and source revision. A revision change clears approval.
+    /// Approve the exact payload hash and source revision.
     pub fn approve(&mut self, payload: &str, revision: &str) -> bool {
         if self.status != Status::PendingApproval
             || payload_hash(payload) != self.payload_hash
             || payload != self.payload
+            || revision != self.source_revision
         {
             return false;
         }
-        if revision != self.source_revision {
-            self.source_revision = revision.to_owned();
-            self.status = Status::PendingApproval;
-            self.readback = None;
+        self.status = Status::Approved;
+        true
+    }
+
+    /// Record a new source-thread revision (OUT-1). An approved or pending receipt returns to
+    /// `PendingApproval` and must be approved again; rows past approval cannot change revision.
+    pub fn update_revision(&mut self, revision: &str) -> bool {
+        if !matches!(self.status, Status::PendingApproval | Status::Approved)
+            || !allowed(self.status, Status::PendingApproval)
+        {
             return false;
         }
-        self.status = Status::Approved;
+        self.source_revision = revision.to_owned();
+        self.status = Status::PendingApproval;
+        self.readback = None;
         true
     }
 
@@ -202,9 +211,51 @@ mod outward {
     #[test]
     fn new_revision_needs_new_approval() {
         let mut receipt = Receipt::new("r1", "chat", "hello", "rev-1");
-        assert!(!receipt.approve("hello", "rev-2"));
+        assert!(receipt.approve("hello", "rev-1"));
+        assert_eq!(receipt.status, Status::Approved);
+
+        assert!(receipt.update_revision("rev-2"));
         assert_eq!(receipt.status, Status::PendingApproval);
+        assert_eq!(receipt.source_revision, "rev-2");
+
+        // Stale revision approval is refused and sending does nothing before re-approval.
+        assert!(!receipt.approve("hello", "rev-1"));
+        let mut channel = FakeChannel::default();
+        receipt.send_once(
+            &mut channel,
+            &mut FakeProbe(Some("msg-1".into())),
+            &mut FakeAlarm::default(),
+        );
+        assert_eq!(channel.sends, 0);
+        assert_eq!(receipt.status, Status::PendingApproval);
+
         assert!(receipt.approve("hello", "rev-2"));
+        assert_eq!(receipt.status, Status::Approved);
+    }
+
+    #[test]
+    fn update_revision_refuses_rows_past_approval() {
+        let mut sending = Receipt::new("r1", "chat", "hello", "rev-1");
+        assert!(sending.approve("hello", "rev-1"));
+        sending.send_once(
+            &mut FakeChannel::default(),
+            &mut FakeProbe(None),
+            &mut FakeAlarm::default(),
+        );
+        assert_eq!(sending.status, Status::Sending);
+        assert!(!sending.update_revision("rev-2"));
+        assert_eq!(sending.status, Status::Sending);
+
+        let mut uncertain = Receipt::new("r2", "chat", "hello", "rev-1");
+        assert!(uncertain.approve("hello", "rev-1"));
+        uncertain.send_once(
+            &mut FakeChannel::default(),
+            &mut TimeoutProbe,
+            &mut FakeAlarm::default(),
+        );
+        assert_eq!(uncertain.status, Status::Uncertain);
+        assert!(!uncertain.update_revision("rev-2"));
+        assert_eq!(uncertain.status, Status::Uncertain);
     }
 
     #[test]

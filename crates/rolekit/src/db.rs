@@ -24,6 +24,11 @@ pub const MIGRATIONS: &[(&str, &str)] = &[
     ("desk-core-v2", include_str!("desk/core_v2.sql")),
     ("door-origin", include_str!("door_origin.sql")),
     ("receipt", include_str!("../migrations/receipt.sql")),
+    // D8: the SHA-256 of the operator token that `rolekit operator init` made for this home.
+    (
+        "operator",
+        "CREATE TABLE IF NOT EXISTS operator_proof (id INTEGER PRIMARY KEY CHECK (id = 1), token_sha256 TEXT NOT NULL, set_at TEXT NOT NULL);",
+    ),
 ];
 
 const MIGRATION_LOG: &str = "CREATE TABLE IF NOT EXISTS schema_migrations (area TEXT PRIMARY KEY, applied_at TEXT NOT NULL);";

@@ -171,11 +171,22 @@ impl RoleSpec {
     }
 }
 
+/// The key shape of a role type: what the roster says about its `+<part>` (G-08, KEY-4).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RoleShape {
+    pub ephemeral: bool,
+    /// `Some(true)`: the key needs `+<area>`; `Some(false)`: it refuses one; `None`: either.
+    pub area_required: Option<bool>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SpawnRoster {
     pub roles: BTreeMap<String, RoleSpec>,
     #[serde(default)]
     pub provider_models: ProviderModelMap,
+    /// Key shape by role type. A role type with no entry takes any key (the built-in drill roster).
+    #[serde(default)]
+    pub shapes: BTreeMap<String, RoleShape>,
 }
 
 impl SpawnRoster {
@@ -291,6 +302,7 @@ impl SpawnRoster {
         Self {
             roles,
             provider_models: ProviderModelMap { providers },
+            shapes: BTreeMap::new(),
         }
     }
 
@@ -329,10 +341,51 @@ impl SpawnRoster {
                 (name.clone(), spec)
             })
             .collect();
+        let shapes = r
+            .roles
+            .iter()
+            .map(|(name, role)| {
+                (
+                    name.clone(),
+                    RoleShape {
+                        ephemeral: role.kind == crate::state::Kind::Ephemeral,
+                        area_required: role.area_required,
+                    },
+                )
+            })
+            .collect();
         Self {
             roles,
             provider_models: ProviderModelMap { providers },
+            shapes,
         }
+    }
+
+    /// KEY-4: the key fits the shape its role type declares. `Err` is the reason and the valid form.
+    pub fn check_shape(&self, key: &ParsedRoleKey) -> Result<(), (String, String)> {
+        let Some(shape) = self.shapes.get(&key.role_type) else {
+            return Ok(());
+        };
+        let has_part = !key.segments.is_empty();
+        if shape.area_required == Some(true) && !has_part {
+            return Err((
+                format!("{} needs an area", key.role_type),
+                format!("rolekit spawn --role {}+<area>", key.role_type),
+            ));
+        }
+        if shape.area_required == Some(false) && has_part {
+            return Err((
+                format!("{} takes no area", key.role_type),
+                format!("rolekit spawn --role {}", key.role_type),
+            ));
+        }
+        if shape.ephemeral && !has_part {
+            return Err((
+                format!("{} is ephemeral and needs a task segment", key.role_type),
+                format!("rolekit spawn --role {}+<task-name>", key.role_type),
+            ));
+        }
+        Ok(())
     }
 
     /// The roster of the store: `<home>/roster.json` (one file, SPEC names); with none, the built-in
@@ -360,22 +413,26 @@ pub struct LeaseRow {
     pub scope: String,
 }
 
+/// One `leases` row. `set` stores NULL in `spawned_by_role` and `reply_to_role` (G-07): a NULL reads
+/// as an empty name, never as an error.
+fn lease_from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<LeaseRow> {
+    Ok(LeaseRow {
+        role_key: r.get(0)?,
+        generation: r.get(1)?,
+        state: r.get(2)?,
+        holder_session_id: r.get(3)?,
+        spawned_by_role: r.get::<_, Option<String>>(4)?.unwrap_or_default(),
+        reply_to_role: r.get::<_, Option<String>>(5)?.unwrap_or_default(),
+        scope: r.get(6)?,
+    })
+}
+
 pub fn get_active_lease_by_session(conn: &Connection, session_id: &str) -> Res<Option<LeaseRow>> {
     conn.query_row(
         "SELECT role_key, generation, state, holder_session_id, spawned_by_role, reply_to_role, scope
          FROM leases WHERE holder_session_id = ?1 AND state = 'active'",
         params![session_id],
-        |r| {
-            Ok(LeaseRow {
-                role_key: r.get(0)?,
-                generation: r.get(1)?,
-                state: r.get(2)?,
-                holder_session_id: r.get(3)?,
-                spawned_by_role: r.get(4)?,
-                reply_to_role: r.get(5)?,
-                scope: r.get(6)?,
-            })
-        },
+        lease_from_row,
     )
     .optional()
     .or_else(|e| fail(ERR, format!("query active lease by session failed: {e}")))
@@ -388,17 +445,7 @@ pub fn get_live_lease_by_role(conn: &Connection, role_key: &str) -> Res<Option<L
          FROM leases WHERE role_key = ?1 AND state IN ('active','rotating')
          ORDER BY generation DESC LIMIT 1",
         params![role_key],
-        |r| {
-            Ok(LeaseRow {
-                role_key: r.get(0)?,
-                generation: r.get(1)?,
-                state: r.get(2)?,
-                holder_session_id: r.get(3)?,
-                spawned_by_role: r.get(4)?,
-                reply_to_role: r.get(5)?,
-                scope: r.get(6)?,
-            })
-        },
+        lease_from_row,
     )
     .optional()
     .or_else(|e| fail(ERR, format!("query live lease by role failed: {e}")))
@@ -409,17 +456,7 @@ pub fn get_active_lease_by_role(conn: &Connection, role_key: &str) -> Res<Option
         "SELECT role_key, generation, state, holder_session_id, spawned_by_role, reply_to_role, scope
          FROM leases WHERE role_key = ?1 AND state = 'active'",
         params![role_key],
-        |r| {
-            Ok(LeaseRow {
-                role_key: r.get(0)?,
-                generation: r.get(1)?,
-                state: r.get(2)?,
-                holder_session_id: r.get(3)?,
-                spawned_by_role: r.get(4)?,
-                reply_to_role: r.get(5)?,
-                scope: r.get(6)?,
-            })
-        },
+        lease_from_row,
     )
     .optional()
     .or_else(|e| fail(ERR, format!("query active lease by role failed: {e}")))
@@ -470,10 +507,12 @@ pub fn spawn_chain_depth(
             .query_row(
                 "SELECT spawned_by_role FROM leases WHERE role_key = ?1 ORDER BY generation DESC LIMIT 1",
                 params![cur],
-                |r| r.get(0),
+                |r| r.get::<_, Option<String>>(0),
             )
             .optional()
-            .or_else(|e| fail(ERR, format!("query spawn parent failed: {e}")))?;
+            .or_else(|e| fail(ERR, format!("query spawn parent failed: {e}")))?
+            .flatten()
+            .filter(|p| !p.trim().is_empty());
         let Some(p) = parent else {
             break;
         };

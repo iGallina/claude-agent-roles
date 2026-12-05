@@ -807,7 +807,11 @@ fn f104_widening_rule_needs_a_recorded_owner_approval() {
         a.extend_from_slice(extra);
         s.run(&a)
     };
-    assert_eq!(rule(&["--owner-approved"]).code, 2);
+    assert_eq!(
+        rule(&["--owner-approved"]).code,
+        1,
+        "unknown option is usage"
+    );
     refused(&rule(&["--approval", "999"]), "DSK-17", "no approval row");
     create(&s, &payload(&s, "m", json!({}))).assert_ok("migrate");
     let db = rusqlite::Connection::open(s.home().join("rolekit.db")).unwrap();
@@ -820,8 +824,14 @@ fn f104_widening_rule_needs_a_recorded_owner_approval() {
     .unwrap();
     db.execute(
         "INSERT INTO approvals (ask_id, message_id, payload_sha256, source_revision, created_at)
-         VALUES (7, 7, 'abc', 'rev-1', '2026-01-31T12:00:00Z')",
-        [],
+         VALUES (7, 7, ?1, 'rev-1', '2026-01-31T12:00:00Z')",
+        [{
+            use sha2::Digest as _;
+            sha2::Sha256::digest(b"widen desk-rule:proj-a:x")
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect::<String>()
+        }],
     )
     .unwrap();
     rule(&["--approval", "7"]).assert_ok("recorded owner approval");

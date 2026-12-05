@@ -7,9 +7,11 @@ use rusqlite::Connection;
 use std::collections::BTreeMap;
 use std::path::Path;
 
-/// A summary file is one JSON object: group key (`task/role/kind`) to one summary string. Any
-/// other text gives no summary for any group (TRI-2).
-struct FileSummary(BTreeMap<String, String>);
+/// A summary file is one JSON object: group key (`scope/task/role/kind`) to one summary string.
+/// Any other text gives no summary for any group (TRI-2).
+struct FileSummary {
+    map: BTreeMap<String, String>,
+}
 impl FileSummary {
     fn parse(text: Option<String>) -> Self {
         let map = text
@@ -24,12 +26,12 @@ impl FileSummary {
                     .collect()
             })
             .unwrap_or_default();
-        FileSummary(map)
+        FileSummary { map }
     }
 }
 impl Summarizer for FileSummary {
     fn summarize(&mut self, key: &super::GroupKey, _: &[Item]) -> Result<String, String> {
-        self.0
+        self.map
             .get(&key.text())
             .cloned()
             .ok_or_else(|| "no summary supplied".into())
@@ -147,7 +149,8 @@ fn run(args: &[String], home: &Path) -> Res<i32> {
             .is_some_and(|(candidate, home)| candidate.starts_with(home));
         if allowed {
             let text = std::fs::read_to_string(candidate).ok();
-            summarize(&mut groups, &mut FileSummary::parse(text));
+            let mut summary = FileSummary::parse(text);
+            summarize(&mut groups, &mut summary);
         }
     }
     if routing {
@@ -216,7 +219,8 @@ mod tests {
             closed: false,
             raw: "raw".into(),
         }]);
-        summarize(&mut view, &mut FileSummary::parse(None));
+        let mut summary = FileSummary::parse(None);
+        summarize(&mut view, &mut summary);
         assert_eq!(view[0].summary, None);
     }
 }
