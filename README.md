@@ -106,7 +106,7 @@ A test fails when a committed file differs from the generator output.
 
 ## rolekit
 
-`rolekit` is the code-controlled CLI of the chain ([SPEC.md](SPEC.md), [docs/runbook.md](docs/runbook.md), [known limits](docs/limits.md)). Install it from a clone (Rust 1.89 or newer):
+`rolekit` is the code-controlled CLI of the chain ([SPEC.md](SPEC.md), [docs/runbook.md](docs/runbook.md), [known limits](docs/limits.md)). Release notes: [CHANGELOG.md](CHANGELOG.md). Install it from a clone (Rust 1.89 or newer):
 
 ```sh
 git clone https://github.com/iGallina/claude-agent-roles
@@ -130,7 +130,7 @@ rolekit build --check                        # prompts and PROTOCOL.md match rol
 sh scripts/second_adopter.sh                 # every step above, one line each
 ```
 
-Outside a sandbox home, operator commands (`rotate`, `archive`, `sweep`, `outward approve` and the like) need proof that the caller is the operator: run `rolekit operator init` once. It writes a token file (mode 0600) under `$XDG_CONFIG_HOME/rolekit/` and prints the path. See `SECURITY.md`.
+Outside a sandbox home, operator commands (`rotate`, `archive`, `sweep`, `outward approve` and the like) need proof that the caller is the operator: run `rolekit operator init` once. It writes a token file (mode 0600) under `$XDG_CONFIG_HOME/rolekit/` and prints the path. See [SECURITY.md](SECURITY.md).
 
 ## Worked example
 
