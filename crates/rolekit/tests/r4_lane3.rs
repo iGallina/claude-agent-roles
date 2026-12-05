@@ -288,10 +288,7 @@ fn f07_spawn_of_a_key_with_a_double_dash_prints_key_1_only() {
 #[test]
 fn f03_guard_refusal_names_a_command_a_session_may_run() {
     let s = live(SOLO);
-    let r = s.as_session(
-        "00000000-0000-4000-8000-000000000001",
-        &["guard", "read", "x"],
-    );
+    let r = s.as_session(&mod_a::uuid_shaped(7), &["guard", "read", "x"]);
     assert_eq!(r.code, 2, "{}", r.all());
     assert!(
         !r.all().contains("rolekit set"),
