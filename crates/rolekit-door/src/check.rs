@@ -68,22 +68,37 @@ pub fn is_bare_create_command(verb: &str, args: &[&str]) -> bool {
     {
         return true;
     }
-    if v == "paseo" {
-        // Skip leading global options; `--host`, `--home` and `--format` take a separate value
-        // (`paseo --host local run ...`, F-43).
-        let mut i = 0;
-        while i < args.len() && args[i].starts_with('-') {
-            i += if matches!(args[i], "--host" | "--home" | "--format" | "-o") {
-                2
-            } else {
-                1
-            };
-        }
+    if v == "paseo" || v.ends_with("/paseo") {
+        // Skip leading global options; `--host`, `--home`, `--format`, and `-o` take a separate
+        // value (`paseo --host local run ...`, `paseo agent --host local run ...`, F-43).
+        let i = skip_paseo_options(args, 0);
         let a0 = args.get(i).copied().unwrap_or("");
-        let a1 = args.get(i + 1).copied().unwrap_or("");
-        return a0 == "create-agent" || a0 == "run" || (a0 == "agent" && a1 == "create");
+        if matches!(a0, "create-agent" | "run" | "import") {
+            return true;
+        }
+        if a0 == "agent" {
+            let j = skip_paseo_options(args, i + 1);
+            let a1 = args.get(j).copied().unwrap_or("");
+            return matches!(a1, "create" | "run" | "import");
+        }
+        return false;
     }
     false
+}
+
+fn skip_paseo_options(args: &[&str], mut i: usize) -> usize {
+    while i < args.len() && args[i].starts_with('-') {
+        if args[i] == "--" {
+            i += 1;
+            break;
+        }
+        i += if matches!(args[i], "--host" | "--home" | "--format" | "-o") {
+            2
+        } else {
+            1
+        };
+    }
+    i
 }
 
 /// Single canonical mapping from `(verb, args)` to a SPEC §7.2 effector id (F-38, F-39, F-47).
@@ -211,7 +226,8 @@ fn map_git(args: &[&str]) -> &'static str {
                 "read"
             }
         }
-        "add" | "commit" | "checkout" | "switch" | "restore" | "revert" => "worktree-write",
+        "add" | "commit" | "restore" | "revert" => "worktree-write",
+        "checkout" | "switch" => map_git_checkout_or_switch(sub, rest),
         "stash" => {
             if rest.iter().any(|&a| matches!(a, "drop" | "clear")) {
                 "destructive-delete"
@@ -250,6 +266,175 @@ fn map_git(args: &[&str]) -> &'static str {
         "config" => "credentials",
         _ => "unknown",
     }
+}
+
+/// Classify `git checkout` and `git switch` (G-09):
+/// - Force-create/reset (`-B`, `-C`, `--force-create`) and force-discard (`-f`, `--force`,
+///   `--discard-changes`) are one-way (`protected-merge` or `destructive-delete`).
+/// - Creating (`-b`, `-c`, `--create`, `--orphan`) or switching directly onto a protected branch
+///   is `protected-merge`.
+/// - Creating or switching to an unprotected branch (including from a protected start-point such
+///   as `git checkout -b feature-2 main`) and path restores (`-- <path>`) stay `worktree-write`.
+fn map_git_checkout_or_switch(sub: &str, args: &[&str]) -> &'static str {
+    let is_switch = sub == "switch";
+    let mut i = 0;
+    let mut has_double_dash = false;
+    let mut detach = false;
+    let mut saw_force_create = false;
+    let mut force_protected = false;
+    let mut created_branch = false;
+    let mut created_protected = false;
+    let mut positionals: Vec<&str> = Vec::new();
+
+    while i < args.len() {
+        let a = args[i];
+        i += 1;
+        if a == "--" {
+            has_double_dash = true;
+            break;
+        }
+        if a == "--force" || (is_switch && a == "--discard-changes") {
+            return "destructive-delete";
+        }
+        if a == "--detach" {
+            detach = true;
+            continue;
+        }
+        if is_switch && a == "--force-create" {
+            saw_force_create = true;
+            let branch = args.get(i).copied();
+            if i < args.len() {
+                i += 1;
+            }
+            if branch.is_none_or(is_protected_ref) {
+                force_protected = true;
+            }
+            continue;
+        }
+        if is_switch {
+            if let Some(branch) = a.strip_prefix("--force-create=") {
+                saw_force_create = true;
+                if is_protected_ref(branch) {
+                    force_protected = true;
+                }
+                continue;
+            }
+            if a == "--create" {
+                created_branch = true;
+                let branch = args.get(i).copied();
+                if i < args.len() {
+                    i += 1;
+                }
+                if branch.is_none_or(is_protected_ref) {
+                    created_protected = true;
+                }
+                continue;
+            }
+            if let Some(branch) = a.strip_prefix("--create=") {
+                created_branch = true;
+                if is_protected_ref(branch) {
+                    created_protected = true;
+                }
+                continue;
+            }
+        }
+        if a == "--orphan" {
+            created_branch = true;
+            let branch = args.get(i).copied();
+            if i < args.len() {
+                i += 1;
+            }
+            if branch.is_none_or(is_protected_ref) {
+                created_protected = true;
+            }
+            continue;
+        }
+        if let Some(branch) = a.strip_prefix("--orphan=") {
+            created_branch = true;
+            if is_protected_ref(branch) {
+                created_protected = true;
+            }
+            continue;
+        }
+        if a == "--conflict" || (!is_switch && a == "--pathspec-from-file") {
+            if i < args.len() {
+                i += 1;
+            }
+            continue;
+        }
+        if a.starts_with("--") {
+            continue;
+        }
+        if a.starts_with('-') && a.len() >= 2 {
+            let rest_chars = &a[1..];
+            for (pos, ch) in rest_chars.char_indices() {
+                let tail = &rest_chars[pos + ch.len_utf8()..];
+                match (is_switch, ch) {
+                    (_, 'f') => return "destructive-delete",
+                    (_, 'd') => detach = true,
+                    (false, 'B') | (true, 'C') => {
+                        saw_force_create = true;
+                        let branch = if !tail.is_empty() {
+                            Some(tail)
+                        } else {
+                            let b = args.get(i).copied();
+                            if i < args.len() {
+                                i += 1;
+                            }
+                            b
+                        };
+                        if branch.is_none_or(is_protected_ref) {
+                            force_protected = true;
+                        }
+                        break;
+                    }
+                    (false, 'b') | (true, 'c') => {
+                        created_branch = true;
+                        let branch = if !tail.is_empty() {
+                            Some(tail)
+                        } else {
+                            let b = args.get(i).copied();
+                            if i < args.len() {
+                                i += 1;
+                            }
+                            b
+                        };
+                        if branch.is_none_or(is_protected_ref) {
+                            created_protected = true;
+                        }
+                        break;
+                    }
+                    _ => {}
+                }
+            }
+            continue;
+        }
+        positionals.push(a);
+    }
+
+    if saw_force_create {
+        return if force_protected {
+            "protected-merge"
+        } else {
+            "destructive-delete"
+        };
+    }
+    if created_protected {
+        return "protected-merge";
+    }
+    if created_branch {
+        return "worktree-write";
+    }
+    if !has_double_dash
+        && !detach
+        && positionals
+            .first()
+            .copied()
+            .is_some_and(|t| (is_switch || positionals.len() == 1) && is_protected_ref(t))
+    {
+        return "protected-merge";
+    }
+    "worktree-write"
 }
 
 /// The `git fetch` flags that cannot run a command or reach another repository (F-38).

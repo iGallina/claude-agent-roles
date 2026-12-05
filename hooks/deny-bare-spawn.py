@@ -26,7 +26,9 @@ BARE_TOOL_NAMES = {
 }
 
 BARE_CMD_PATTERNS = [
-    re.compile(r"\bpaseo\b(?:\s+-\S+)*\s+(?:run|create-agent|agent\s+create)\b"),
+    re.compile(
+        r"\bpaseo\b(?:\s+-\S+)*\s+(?:run|import|create-agent|agent(?:\s+-\S+)*\s+(?:create|run|import))\b"
+    ),
     re.compile(r"\bcreate_agent\b"),
     re.compile(r"\bsession-create\b"),
 ]
@@ -65,22 +67,30 @@ def _tokens(command: str) -> list:
         return command.split()
 
 
+def _skip_paseo_options(tokens: list, idx: int) -> int:
+    while idx < len(tokens) and tokens[idx].startswith("-"):
+        if tokens[idx] == "--":
+            idx += 1
+            break
+        idx += 2 if tokens[idx] in PASEO_VALUE_FLAGS else 1
+    return idx
+
+
 def _paseo_creates(tokens: list) -> bool:
     """True when a `paseo` word is followed (past its global options) by a create subcommand."""
     for i, tok in enumerate(tokens):
         if os.path.basename(tok) != "paseo":
             continue
-        rest = tokens[i + 1 :]
-        j = 0
-        while j < len(rest) and rest[j].startswith("-"):
-            j += 2 if rest[j] in PASEO_VALUE_FLAGS else 1
-        sub = rest[j : j + 2]
-        if not sub:
+        j = _skip_paseo_options(tokens, i + 1)
+        if j >= len(tokens):
             continue
-        if sub[0] in ("run", "create-agent"):
+        sub0 = tokens[j]
+        if sub0 in ("run", "import", "create-agent"):
             return True
-        if sub[0] == "agent" and len(sub) > 1 and sub[1] == "create":
-            return True
+        if sub0 == "agent":
+            k = _skip_paseo_options(tokens, j + 1)
+            if k < len(tokens) and tokens[k] in ("create", "run", "import"):
+                return True
     return False
 
 
