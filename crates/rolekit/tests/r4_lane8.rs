@@ -56,7 +56,10 @@ fn extract_finding_ids(text: &str) -> BTreeSet<String> {
         } else {
             None
         };
-        if is_prefix && prev_ok && let Some(mut j) = digits {
+        if is_prefix
+            && prev_ok
+            && let Some(mut j) = digits
+        {
             while j < b.len() && b[j].is_ascii_digit() {
                 j += 1;
             }
@@ -425,7 +428,8 @@ fn f19_build_roster_refuses_model_outside_the_list() {
 fn f19_build_roster_refuses_line_break_in_an_override() {
     let tmp = tempfile::tempdir().unwrap();
     let mut solo: serde_json::Value = serde_json::from_str(&read("presets/solo.json")).unwrap();
-    solo["roles"]["task-worker"]["options"] = serde_json::json!({ "thinking": "low\ntools: Bash" });
+    solo["roles"]["task-worker"]["provider"] = serde_json::json!("prov");
+    solo["roles"]["task-worker"]["model"] = serde_json::json!("m1\ntools: Bash");
 
     let roster_path = tmp.path().join("custom.json");
     fs::write(&roster_path, serde_json::to_string_pretty(&solo).unwrap()).unwrap();
@@ -449,6 +453,10 @@ fn f19_build_roster_refuses_line_break_in_an_override() {
         res.status.code(),
         Some(1),
         "F-19: a line break in an override must exit 1:\nstdout:\n{stdout}\nstderr:\n{stderr}"
+    );
+    assert!(
+        stderr.contains("must stay on one line"),
+        "F-19: the line-break check must refuse the override:\nstdout:\n{stdout}\nstderr:\n{stderr}"
     );
     assert!(
         !out_dir.exists(),
