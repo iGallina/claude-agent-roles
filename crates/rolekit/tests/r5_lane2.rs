@@ -66,10 +66,7 @@ fn h10_delegate_refuses_a_key_shape_the_roster_forbids_key_4() {
     let messages_before = s.count("messages", "1=1");
 
     for role in ["task-worker", "owner-desk+extra"] {
-        let r = s.as_session(
-            &owner,
-            &["delegate", "--role", role, "--payload", &payload],
-        );
+        let r = s.as_session(&owner, &["delegate", "--role", role, "--payload", &payload]);
         assert_eq!(r.code, 2, "H-10 {role}:\n{}", r.all());
         assert!(r.all().contains("KEY-4"), "H-10 {role}:\n{}", r.all());
         assert_eq!(
@@ -99,23 +96,36 @@ fn h11_delegate_prompt_ends_with_the_fixed_report_line_without_an_origin() {
     let owner = bind(&s, "owner-desk");
     let payload = s.file("b.md", "do the delegated task");
 
-    s.ok_as(
-        &owner,
-        &[
-            "delegate",
-            "--role",
-            "task-worker+ok",
-            "--payload",
-            &payload,
-            "--idempotency-key",
-            "k1",
-        ],
-    );
-    let (_sid, prompt) = child_prompt(&s, "task-worker+ok");
-    let text = std::fs::read_to_string(&prompt).unwrap();
+    let args = [
+        "delegate",
+        "--role",
+        "task-worker+ok",
+        "--payload",
+        &payload,
+        "--idempotency-key",
+        "k1",
+    ];
+    let r1 = s.ok_as(&owner, &args);
+    let (sid1, prompt1) = child_prompt(&s, "task-worker+ok");
+    let text1 = std::fs::read_to_string(&prompt1).unwrap();
     assert!(
-        text.ends_with(rolekit::spawn::admit::FIXED_REPORT_LINE),
-        "prompt file must end with the fixed report line:\n{text}"
+        text1.ends_with(rolekit::spawn::admit::FIXED_REPORT_LINE),
+        "prompt file must end with the fixed report line:\n{text1}"
+    );
+
+    let r2 = s.ok_as(&owner, &args);
+    assert_eq!(r1.out.trim(), r2.out.trim(), "same row id on repeat");
+    let (sid2, prompt2) = child_prompt(&s, "task-worker+ok");
+    assert_eq!(sid1, sid2, "a repeat starts no second session");
+    assert_eq!(prompt1, prompt2, "a repeat keeps the prompt path");
+    let text2 = std::fs::read_to_string(&prompt2).unwrap();
+    assert_eq!(text1, text2, "a repeat must not change the prompt bytes");
+    assert_eq!(
+        text2
+            .matches(rolekit::spawn::admit::FIXED_REPORT_LINE)
+            .count(),
+        1,
+        "the fixed line appears once:\n{text2}"
     );
 }
 
@@ -210,5 +220,10 @@ fn h15_parent_suffix_follows_the_parent_area_requirement() {
         six.parent("task-worker+a"),
         Some("project-manager+a".to_string()),
         "six-roles: project-manager requires an area"
+    );
+    assert_eq!(
+        six.parent("account-manager+a"),
+        Some("chief-of-staff".to_string()),
+        "six-roles: chief-of-staff takes no area"
     );
 }

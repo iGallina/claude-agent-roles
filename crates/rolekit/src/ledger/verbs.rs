@@ -676,6 +676,10 @@ pub fn check_delegate_spawn(
             format!("role type {target_type:?} is not in the roster"),
         ));
     };
+    let parsed = crate::spawn::spec::validate_role_key(role).map_err(|e| refuse("KEY-1", e))?;
+    if let Err((why, valid)) = roster.check_shape(&parsed) {
+        return Err(refuse("KEY-4", format!("{why}. valid: {valid}")));
+    }
     match spawn_chain_depth_safe(conn, &parent.role_key, target_type)? {
         Err(why) => {
             return Err(refuse(
