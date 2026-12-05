@@ -180,11 +180,14 @@ fn rel_04_release_workflow_and_doctor_flags_working_tree_vs_tag() {
     s.init_sandbox();
     let doc = s.run(&["doctor"]);
     doc.assert_ok("REL-4: doctor prints release/working-tree status");
-    let lower = doc.out.to_lowercase();
+    let rel_line = doc
+        .out
+        .lines()
+        .find(|l| l.starts_with("release:"))
+        .unwrap_or_else(|| panic!("REL-4: doctor missing `release:` line:\n{}", doc.out));
     assert!(
-        lower.contains("tag") || lower.contains("working tree") || lower.contains("release"),
-        "REL-4: doctor must show whether binary is a tagged release or working tree:\n{}",
-        doc.out
+        rel_line.contains("working tree") || rel_line.starts_with("release: tag "),
+        "REL-4: doctor must report `working tree` or `release: tag <tag>`, got:\n{rel_line}"
     );
 }
 

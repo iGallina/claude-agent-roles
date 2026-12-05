@@ -14,5 +14,5 @@ Summary: failures that the design answers, anonymized. Names, hosts, accounts an
 | 8 | The owner list grew faster than anyone read it. | Items with no due time, duplicates. | Caps, dedupe and a reserved slot for the oldest item (`drill desk-flood`). |
 | 9 | A summary model gave bad output. | A wrong group summary. | Code shows the raw view and raises no alarm (`drill bad-summarizer`). |
 | 10 | A tool claimed "sent" with no proof. | A message marked sent that nobody got. | Code owns each claim of `ok`, `sent`, a time or a count. `uncertain` never replays. |
-| 11 | A test touched live state. | A real roster changed by a test. | Tests and drills run only on a sandbox home with the `fake` adapter. |
+| 11 | A test touched live state. | A real roster changed by a test. | Tests and drills run only on a sandbox home with an offline adapter (`fake`, the sandboxed `cli` adapter, or a `paseo` replay); live daemons and network adapters are refused (`GEN-2`). |
 | 12 | The monitor host went down. | No alarm, because the alarm lived on that host. | A documented limit: keep an independent observer ([limits](limits.md)). |
