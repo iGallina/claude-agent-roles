@@ -194,7 +194,7 @@ pub fn execute(
             NONE,
             format!(
                 "DSK-24: {key} is frozen by a failed inverse; valid command: rolekit desk answer --key {} --choice 0",
-                recovery_key(key)
+                recovery_for(&tx, scope, key)?
             ),
         );
     }
@@ -261,6 +261,26 @@ pub fn is_frozen(db: &Connection, scope: &str, key: &str) -> Res<bool> {
         params![scope, key],
         |row| row.get(0),
     ))
+}
+
+/// The recovery item that holds `key` frozen (DSK-24, F-94): the item of the failed inverse whose
+/// freeze reaches `key` through `desk_dependency`, or `key` itself when it failed.
+pub fn recovery_for(db: &Connection, scope: &str, key: &str) -> Res<String> {
+    let root: Option<String> = sql(db
+        .query_row(
+            "SELECT r.key FROM desk_recovery r WHERE r.scope=?1 AND r.key IN (
+                WITH RECURSIVE reach(k, root) AS (
+                    SELECT key, key FROM desk_recovery WHERE scope=?1
+                    UNION
+                    SELECT d.dependent, reach.root FROM desk_dependency d JOIN reach ON reach.k=d.key
+                    WHERE d.scope=?1)
+                SELECT root FROM reach WHERE k=?2)
+             ORDER BY r.key LIMIT 1",
+            params![scope, key],
+            |row| row.get(0),
+        )
+        .optional())?;
+    Ok(recovery_key(root.as_deref().unwrap_or(key)))
 }
 
 pub fn override_answer(

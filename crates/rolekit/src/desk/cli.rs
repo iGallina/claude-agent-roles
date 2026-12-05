@@ -324,7 +324,7 @@ fn operator_only(verb: &str) -> Res<()> {
         return Err(crate::ledger::refuse(
             "GEN-6",
             format!(
-                "`rolekit desk {verb}` is an operator command; valid command: unset ROLEKIT_SESSION and ask the operator"
+                "`{verb}` is an operator verb and the caller is a session. Valid: rolekit desk {verb} (the operator runs it, with no session)"
             ),
         ));
     }
@@ -592,6 +592,49 @@ pub(super) fn create_as(
             }
             return Ok(e.code);
         }
+        // F-89b (KEY-4, DSK-33): a waiter named in the payload is a role type of the roster and
+        // holds no active lease in another scope, with or without a trigger.
+        if let Some(w) = req.waiter.as_deref().filter(|w| *w != role) {
+            let known = crate::state::Roster::load(home)?
+                .roles
+                .contains_key(crate::ledger::addr::role_type(w));
+            let elsewhere: bool = conn
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM leases WHERE role_key=?1 AND scope<>?2 AND state='active')",
+                    params![w, req.scope],
+                    |r| r.get(0),
+                )
+                .map_err(db_fail)?;
+            let why = if !known {
+                Some((
+                    "KEY-4",
+                    format!(
+                        "waiter `{w}` is a role type the roster does not declare; valid command: name a role of roster.json"
+                    ),
+                ))
+            } else if elsewhere {
+                Some((
+                    "DSK-33",
+                    format!(
+                        "waiter `{w}` belongs to another scope than `{}`; valid command: name a role key of this scope",
+                        req.scope
+                    ),
+                ))
+            } else {
+                None
+            };
+            if let Some((id, msg)) = why {
+                let r = Refusal::new(id, msg);
+                s.log_on(
+                    "refused",
+                    &log_scope,
+                    role,
+                    &format!("{r} (caller {role})"),
+                    now,
+                );
+                return Ok(refusal(&r));
+            }
+        }
         let waiter = req.waiter.clone().unwrap_or_else(|| role.to_string());
         if let Some(t) = req.trigger.as_mut() {
             (t.recorded, t.live_waiter) = trigger_recorded(conn, &req.scope, &t.id, &waiter)?;
@@ -730,7 +773,19 @@ fn close(home: &Path, rest: &[String]) -> Res<i32> {
                 format!("no open desk item {key}; valid command: rolekit desk list"),
             )));
         };
+        // DSK-24 (F-94): a frozen item stays open until its recovery item is closed.
+        if crate::desk_executor::is_frozen(conn, &item.scope, key)? {
+            return Ok(refusal(&Refusal::new(
+                "DSK-24",
+                format!(
+                    "{key} is frozen by a failed inverse; valid command: rolekit desk close --key {} --outcome TEXT",
+                    crate::desk_executor::recovery_for(conn, &item.scope, key)?
+                ),
+            )));
+        }
         s.close(key, by_owner, outcome, now);
+        // Closing the recovery item ends the freeze of the failed item and its dependents.
+        crate::desk_executor::end_recovery(conn, &item.scope, key)?;
         // F-87: the close reaches each waiter once, through the desk inbox (DSK-27, DSK-38).
         crate::desk_executor::chat::notify_waiters(conn, &item.scope, key, &item.waiters, outcome)?;
         Ok(0)
