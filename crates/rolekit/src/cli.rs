@@ -161,7 +161,10 @@ fn operator_verb(cmd: &str, rest: &[String]) -> bool {
         "approval" => sub == "record",
         "door" => sub == "mark-reversible",
         "outward" => matches!(sub, "approve" | "send" | "probe" | "reconcile"),
-        "desk" => sub == "close" || sub.starts_with("record-"),
+        "desk" => {
+            matches!(sub, "close" | "answer" | "probe-moot" | "resolve")
+                || sub.starts_with("record-")
+        }
         "pool" => matches!(sub, "upsert" | "close" | "reopen"),
         "tick" => rest.iter().any(|a| a == "--now"),
         _ => false,
