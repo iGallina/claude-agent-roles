@@ -238,9 +238,12 @@ impl RealDoor {
         })
     }
 
-    /// F-37 (DOOR-3): archiving is two-way only when each running child of the caller has an
-    /// accepted `DONE` report of its own generation, and at least one child does.
+    /// F-37 (DOOR-3): archiving is two-way only when each running ephemeral child of the caller
+    /// has an accepted `DONE` report of its own generation and scope, its `done_when` command (when
+    /// configured) exits `0` (LIF-8), and at least one ephemeral child exists. Standing (perennial)
+    /// children never satisfy `archive-ephemeral`.
     fn archive_ephemeral_met(&self) -> bool {
+        use crate::lifecycle::observe::DoneWhen;
         let (Some(home), Some(sid)) = (&self.home, &self.session) else {
             return false;
         };
@@ -253,20 +256,60 @@ impl RealDoor {
         if scope.trim().is_empty() {
             return false;
         }
-        conn.query_row(
-            "SELECT COUNT(*), COALESCE(SUM(EXISTS (
+        let Ok(roster) = Roster::load(home) else {
+            return false;
+        };
+        let Ok(mut st) = conn.prepare(
+            "SELECT l.role_key, l.generation, l.done_when, EXISTS (
                 SELECT 1 FROM messages m
                 WHERE m.kind = 'report' AND m.report_state = 'DONE'
                   AND m.from_role = l.role_key AND m.generation = l.generation
-             )), 0)
+                  AND m.scope = l.scope
+             )
              FROM leases l
              WHERE l.state IN ('active', 'rotating')
                AND l.spawned_by_role = ?1 AND l.scope = ?2",
-            params![role_key, scope],
-            |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)),
-        )
-        .map(|(children, done)| children > 0 && children == done)
-        .unwrap_or(false)
+        ) else {
+            return false;
+        };
+        type ChildRow = (String, i64, Option<String>, bool);
+        let Ok(rows) = st.query_map(params![role_key, scope], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, i64>(1)?,
+                r.get::<_, Option<String>>(2)?,
+                r.get::<_, bool>(3)?,
+            ))
+        }) else {
+            return false;
+        };
+        let mut ephemeral_count = 0usize;
+        let done_check = crate::lifecycle::observe::ShellDoneWhen::in_dir(home);
+        for row in rows {
+            let Ok((child_key, _gen, lease_done_when, has_done)): Result<ChildRow, _> = row else {
+                return false;
+            };
+            let role_type = crate::ledger::addr::role_type(&child_key);
+            let Some(role) = roster.roles.get(role_type) else {
+                continue;
+            };
+            if role.kind != crate::state::Kind::Ephemeral {
+                continue;
+            }
+            ephemeral_count += 1;
+            if !has_done {
+                return false;
+            }
+            let cmd = lease_done_when
+                .filter(|c| !c.trim().is_empty())
+                .or_else(|| role.done_when.clone().filter(|c| !c.trim().is_empty()));
+            if let Some(cmd) = cmd
+                && done_check.exit_code(&cmd).ok() != Some(0)
+            {
+                return false;
+            }
+        }
+        ephemeral_count > 0
     }
 
     /// The door of one effect, with the caller's sandbox and an optional raise.
@@ -288,12 +331,29 @@ impl RealDoor {
 }
 
 /// True when the roster role `name` is the child the effect names: `worker` is the worker type
-/// (`worker` or the preset-named `task-worker`), `researcher` the researcher type.
+/// (`worker` or the preset-named `task-worker`), `researcher` is a researcher with a read-only
+/// preset (SPEC §7.2, F-37).
 fn is_child_type(effect_child: &str, name: &str, role: &crate::state::Role) -> bool {
-    let preset = role.permission_preset.as_deref().unwrap_or("");
+    let preset = role.permission_preset.as_deref().map(str::trim);
     match effect_child {
-        "worker" => matches!(name, "worker" | "task-worker") || preset == "task-worker",
-        "researcher" => name == "researcher" || preset == "researcher",
+        "worker" => matches!(name, "worker" | "task-worker") || preset == Some("task-worker"),
+        "researcher" => {
+            let preset_ok = match preset {
+                Some("researcher" | "read-only") => true,
+                Some(_) => false,
+                None => !role.unattended && name == "researcher",
+            };
+            if !preset_ok {
+                return false;
+            }
+            if let Some(allowed) = &role.allowed_two_way {
+                const READ_ONLY: &[&str] = &["read", "sandbox-test", "report", "internal-choice"];
+                if allowed.iter().any(|e| !READ_ONLY.contains(&e.as_str())) {
+                    return false;
+                }
+            }
+            true
+        }
         other => name == other,
     }
 }

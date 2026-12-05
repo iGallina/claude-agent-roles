@@ -330,10 +330,18 @@ fn f04_set_retire_sweep_mark_reversible_and_answer_write_one_events_row_each() {
         .unwrap();
     let ask = n(&s, "SELECT MAX(id) FROM messages").to_string();
     let p = s.file("a.md", "yes");
-    let e4 = events(&s);
+    let max_ev = n(&s, "SELECT COALESCE(MAX(id), 0) FROM events");
     let r = s.as_session(&pm, &["answer", "--id", &ask, "--payload", &p]);
     assert_eq!(r.code, 0, "{}", r.all());
-    assert_eq!(events(&s) - e4, 1, "answer");
+    let mut kinds: Vec<String> = conn(&s)
+        .prepare("SELECT kind FROM events WHERE id > ?1 ORDER BY id")
+        .unwrap()
+        .query_map([max_ev], |r| r.get(0))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+    kinds.sort();
+    assert_eq!(kinds, vec!["closed", "enqueued"], "answer");
 }
 
 // ---------------------------------------------------------------- F-14

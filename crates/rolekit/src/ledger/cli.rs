@@ -243,6 +243,8 @@ fn run(cmd: &str, rest: &[String], home: &Path, runner: &dyn Runner) -> Res<i32>
             let topic = p.flags.get("--topic").map(String::as_str);
             if let Some(t) = topic {
                 crate::door::check_topic(t)?;
+                // C-A-12c: an owner topic always waits for owner/parent review.
+                spec.raise = true;
             }
             let verdict = l.door.classify(&spec)?;
             let (m, line) = verbs::ask(
@@ -280,21 +282,53 @@ fn run(cmd: &str, rest: &[String], home: &Path, runner: &dyn Runner) -> Res<i32>
             // together, so a refused or failed start leaves no row and no live session.
             let spawn_roster =
                 crate::spawn::spec::SpawnRoster::from_roster(&crate::state::Roster::load(home)?);
+            // F-26: check the desk spawn gate before taking the write lock when a new child would
+            // start (a repeat idempotency key or an already-active child starts no session).
+            if let Ok(lease) = who.lease("delegate") {
+                let skey = super::session_key(&lease.role_key, key);
+                let is_repeat = match skey.as_deref() {
+                    Some(k) => verbs::find_by_idempotency_key(&l, k)?.is_some(),
+                    None => false,
+                };
+                if !is_repeat
+                    && crate::leases::active(&conn, role)?.is_none()
+                    && let Some(line) =
+                        crate::desk::cli::spawn_gate(home, Some(&lease.scope), l.now)?
+                {
+                    return Err(Fail {
+                        code: crate::error::NONE,
+                        msg: line,
+                    });
+                }
+            }
             conn.execute_batch("BEGIN IMMEDIATE").map_err(super::db)?;
             let done = (|| -> Res<verbs::Msg> {
-                let row = verbs::delegate_re(&l, &who, role, need(&p, "--payload")?, key, re)?;
-                crate::origin::brief_with_origin(&conn, home, &row)?;
-                let row = verbs::get(&l, row.id)?.expect("row exists");
-                let brief = row.payload_path.clone().unwrap_or_default();
-                crate::wiring::spawn_child(
-                    &conn,
-                    runner,
+                let (row, created, chosen_pool) = verbs::delegate_re_admitted(
+                    &l,
+                    &who,
                     &spawn_roster,
-                    who.lease("delegate")?,
                     role,
-                    &brief,
+                    need(&p, "--payload")?,
+                    key,
+                    re,
                 )?;
-                Ok(row)
+                if created {
+                    crate::origin::brief_with_origin(&conn, home, &row)?;
+                    let row = verbs::get(&l, row.id)?.expect("row exists");
+                    let brief = row.payload_path.clone().unwrap_or_default();
+                    crate::wiring::spawn_child_with_pool(
+                        &conn,
+                        runner,
+                        &spawn_roster,
+                        who.lease("delegate")?,
+                        role,
+                        &brief,
+                        chosen_pool,
+                    )?;
+                    Ok(row)
+                } else {
+                    Ok(row)
+                }
             })();
             let end = if done.is_ok() { "COMMIT" } else { "ROLLBACK" };
             conn.execute_batch(end).map_err(super::db)?;

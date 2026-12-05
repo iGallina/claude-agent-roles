@@ -1078,7 +1078,7 @@ fn door_11_decided_list_until_override() {
     s.set_now(&t0_plus(25 * 3600));
     let r = s.ok(&["decided"]);
     assert!(
-        !r.out.contains("git revert --no-edit HEAD"),
+        !r.out.contains("git -C <worktree> revert"),
         "gone after override_until\n{}",
         r.all()
     );
