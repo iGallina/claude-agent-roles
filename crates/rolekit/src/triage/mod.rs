@@ -65,8 +65,7 @@ impl GroupKey {
     pub fn text(&self) -> String {
         format!("{}/{}/{}/{}", self.scope, self.task, self.role, self.kind)
     }
-
-    }
+}
 
 /// Longest summary kept, in characters.
 const SUMMARY_MAX: usize = 240;

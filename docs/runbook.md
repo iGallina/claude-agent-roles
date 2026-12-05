@@ -30,6 +30,8 @@ rolekit spawn --role task-worker+x
 
 With no `roster.json` in `ROLEKIT_HOME`, `rolekit` loads `solo`. To use another roster, pass `--preset <file>` to `init` or copy the file to `$ROLEKIT_HOME/roster.json`. A private roster stays outside this repository.
 
+Each ephemeral role in a preset sets `done_when` to `true`. That is the generic accept-report command: `tick` archives the role after a `DONE` report. Replace `true` in your roster with the command that proves the report of that role; `tick` runs it as the operator and takes it from the roster only (`LIF-8`).
+
 ## 4. Run the drills
 
 Each exits `0` offline.
