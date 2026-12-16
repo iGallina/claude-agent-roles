@@ -104,6 +104,21 @@ class ProblemClasses(unittest.TestCase):
                  agent("c2", role=None, archivedAt="2026-01-01T10:00:00.000Z", lastError="usage limit")]
         self.assertEqual(run(fleet)[:2], (0, []))
 
+    def test_idle_child_waiting_on_its_own_children_is_not_finished(self):
+        fleet = [agent("pm1", "project-manager", last_user="2026-01-01T09:00:00.000Z"),
+                 agent("w1", "task-worker", status="idle", updated="2026-01-01T11:30:00.000Z", parent="pm1", waitingOn=2)]
+        self.assertEqual(run(fleet)[:2], (0, []))
+
+    def test_non_manager_parent_with_running_children_is_never_silent(self):
+        fleet = [agent("t1", "task-worker", updated="2026-01-01T10:00:00.000Z"),
+                 agent("w1", "task-worker", parent="t1")]
+        self.assertEqual(run(fleet)[:2], (0, []))
+
+    def test_empty_role_is_nolabel(self):
+        code, problems, lines = run([agent("n1", role="")])
+        self.assertEqual((code, problems), (1, ["NOLABEL n1"]))
+        self.assertIn("session none n1 ", lines[0])
+
     def test_each_problem_class_gives_exactly_its_line_in_one_fleet(self):
         fleet = [agent("pm1", "project-manager", updated="2026-01-01T10:00:00.000Z", last_user="2026-01-01T09:00:00.000Z"),
                  agent("w1", "task-worker", parent="pm1"),
@@ -152,6 +167,46 @@ class Interface(unittest.TestCase):
                 self.assertIn("NOLABEL n1", f.read())
 
 
+class BadInput(unittest.TestCase):
+    def _main_with(self, records, *flags):
+        with tempfile.TemporaryDirectory() as d:
+            src = os.path.join(d, "ls.json")
+            with open(src, "w", encoding="utf-8") as f:
+                json.dump(records, f)
+            with contextlib.redirect_stderr(io.StringIO()), contextlib.redirect_stdout(io.StringIO()):
+                return fleet_health.main(["--from-file", src, "--now", NOW, *flags])
+
+    def test_record_that_is_not_an_object_exits_2(self):
+        self.assertEqual(self._main_with([agent("a1", "project-manager"), "oops"]), 2)
+
+    def test_record_without_id_exits_2(self):
+        rec = agent("a1", "project-manager")
+        del rec["id"]
+        self.assertEqual(self._main_with([rec]), 2)
+
+    def test_unwritable_out_exits_3(self):
+        with tempfile.TemporaryDirectory() as d:
+            bad = os.path.join(d, "no-such-dir", "report.txt")
+            self.assertEqual(self._main_with([agent("a1", "project-manager")], "--out", bad), 3)
+
+
+class HelpText(unittest.TestCase):
+    def test_help_states_the_limits_and_exit_codes(self):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), self.assertRaises(SystemExit):
+            fleet_health.main(["--help"])
+        text = " ".join(out.getvalue().split())
+        for needle in ("paseo.parent-agent-id", "paseo run", "five manager roles",
+                       "later message to the parent", "not proved", "other reasons than finishing",
+                       "3 output unwritable"):
+            self.assertIn(needle, text)
+
+    def test_docstring_states_the_same_limits(self):
+        doc = " ".join(fleet_health.__doc__.split())
+        for needle in ("paseo.parent-agent-id", "five manager roles", "3 output unwritable"):
+            self.assertIn(needle, doc)
+
+
 class OnlyCommand(unittest.TestCase):
     def test_calls_nothing_but_paseo_ls_json(self):
         ok = subprocess.CompletedProcess(["paseo", "ls", "--json"], 0, stdout=json.dumps([agent("a1", "project-manager")]), stderr="")
@@ -174,6 +229,12 @@ class OnlyCommand(unittest.TestCase):
     def test_missing_binary_exits_2(self):
         with unittest.mock.patch("subprocess.run", side_effect=FileNotFoundError), contextlib.redirect_stderr(io.StringIO()):
             self.assertEqual(fleet_health.main(["--now", NOW]), 2)
+
+    def test_hung_daemon_exits_2_and_the_call_has_a_timeout(self):
+        hung = subprocess.TimeoutExpired(["paseo", "ls", "--json"], 30)
+        with unittest.mock.patch("subprocess.run", side_effect=hung) as m, contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(fleet_health.main(["--now", NOW]), 2)
+        self.assertEqual(m.call_args.kwargs.get("timeout"), 30)
 
     def test_source_has_no_other_command_or_send_verb(self):
         with open(path("scripts", "fleet_health.py"), encoding="utf-8") as f:
