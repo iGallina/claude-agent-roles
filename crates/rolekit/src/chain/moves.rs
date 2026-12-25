@@ -1,6 +1,7 @@
 //! The tick of the chain: each open chain moves at most one step, and each move is one write
 //! transaction. Slow reads (the verdict file, the branch head) run before it, with no lock held.
-use super::open::{insert_pending, open, side_file};
+use super::admit::pool_now;
+use super::open::{cfg, insert_pending, open, side_file};
 use super::probe::{Heads, Probe, Raw, Status, Verdict, classify, read_verdict};
 use super::wake::{Target, Wake, wake_owner};
 use super::{Kind, MAX_FIX_ROUNDS, Next, Spec, Step, final_verdict_path, next};
@@ -187,13 +188,8 @@ fn move_chain(l: &Ledger, s: &Spec, probe: &dyn Probe, heads: &dyn Heads) -> Res
     };
     let late = step.deadline_at < l.now;
     match state.as_str() {
-        "pending" if late => end(
-            l,
-            &target(s),
-            Some((&step, "pending")),
-            Wake::new("error", "not-opened"),
-        ),
-        "pending" => open(l, s, &step).map(|()| None),
+        "pending" if late => expired(l, s, &step),
+        "pending" => open(l, s, &step).map(|_| None),
         // A spawn in flight. Past the deadline it is lost: never start it again.
         "opening" if late => end(
             l,
@@ -213,6 +209,18 @@ fn move_chain(l: &Ledger, s: &Spec, probe: &dyn Probe, heads: &dyn Heads) -> Res
             None => Ok(None),
         },
     }
+}
+
+/// A step that stayed `pending` past its deadline: the owner reads why the pool refused it.
+fn expired(l: &Ledger, s: &Spec, step: &Step) -> Res<Option<String>> {
+    let wake = match pool_now(l, s, cfg(s, step.kind)) {
+        Err(e) => Wake {
+            detail: e.msg,
+            ..Wake::new("error", "pool-refused")
+        },
+        Ok(_) => Wake::new("error", "not-opened"),
+    };
+    end(l, &target(s), Some((step, "pending")), wake)
 }
 
 /// What a finished step leads to, decided before the write.
@@ -282,6 +290,7 @@ fn act(l: &Ledger, s: &Spec, step: &Step, raw: Raw, heads: &dyn Heads) -> Res<Op
         let _ = l.runner.archive(&step.session);
     }
     if let Some(next) = pending {
+        // A refusal of the pool keeps the step `pending`: later ticks try again.
         open(l, s, &next)?;
     }
     Ok(line)

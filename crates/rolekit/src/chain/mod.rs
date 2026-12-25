@@ -4,6 +4,7 @@
 //!
 //! Flow: worker, reviewer. CHANGES: fix, reviewer. APPROVE: final reviewer (if set) on the same
 //! head. Final CHANGES: fix, reviewer, final. The last APPROVE: one report.
+mod admit;
 pub mod cli;
 mod moves;
 mod open;
@@ -34,6 +35,8 @@ pub struct StepCfg {
     pub model: String,
     pub options: BTreeMap<String, String>,
     pub preset: String,
+    /// The pool the roster binds the role to.
+    pub pool: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -195,7 +198,11 @@ pub fn start(l: &Ledger, s: &Spec) -> Res<()> {
         open::insert_pending(l, s, Kind::Worker, 0)
     })?
     .ok_or_else(moves::busy)?;
-    let opened = open::open(l, s, &step);
+    let opened = match open::open(l, s, &step) {
+        // The first child starts now or never: a full or closed pool refuses the start.
+        Ok(Some(refusal)) => Err(refusal),
+        other => other.map(|_| ()),
+    };
     if opened.is_err() {
         for sql in [
             "DELETE FROM chain_steps WHERE chain = ?1",

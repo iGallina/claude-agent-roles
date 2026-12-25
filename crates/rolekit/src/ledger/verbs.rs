@@ -685,6 +685,14 @@ fn spawn_chain_depth_safe(
     Ok(Ok(depth))
 }
 
+/// What a child would run on: the roster values of its role, or the values of a chain step.
+pub struct ChildAsk<'a> {
+    pub provider: &'a str,
+    pub model: &'a str,
+    pub options: &'a std::collections::BTreeMap<String, serde_json::Value>,
+    pub preset: &'a str,
+}
+
 /// F-26: full spawn-admission gate for `delegate` when the child has no active lease yet
 /// (LSE-1 rotating, SPN-1 cycle & `max_depth`, SPN-3 provider-model map, SPN-5 unattended preset,
 /// SPN-2/SPN-4/SPN-6 provider-filtered pool).
@@ -695,6 +703,39 @@ pub fn check_delegate_spawn(
     parent: &Lease,
     role: &str,
 ) -> Res<Option<crate::pools::Pool>> {
+    let target_type = addr::role_type(role);
+    let Some(target_spec) = roster.roles.get(target_type) else {
+        return Err(refuse(
+            "KEY-4",
+            format!("role type {target_type:?} is not in the roster"),
+        ));
+    };
+    let ask = ChildAsk {
+        provider: &target_spec.provider,
+        model: &target_spec.model,
+        options: &target_spec.options,
+        preset: target_spec.permission_preset.as_deref().unwrap_or(""),
+    };
+    check_child(conn, roster, &parent.role_key, role, &ask)?;
+    let allowed_providers = target_spec.effective_allowed_providers();
+    pool_for_role(
+        conn,
+        now,
+        &parent.scope,
+        &allowed_providers,
+        target_spec.pool.as_deref(),
+    )
+}
+
+/// The gates of a new child that do not depend on capacity: LSE-1 rotating, KEY-1 and KEY-4,
+/// SPN-1 cycle and depth, SPN-3 provider, model and options, SPN-5 preset.
+pub fn check_child(
+    conn: &rusqlite::Connection,
+    roster: &crate::spawn::spec::SpawnRoster,
+    parent_role: &str,
+    role: &str,
+    ask: &ChildAsk,
+) -> Res<()> {
     if leases::is_rotating(conn, role)? {
         return Err(refuse(
             "LSE-1",
@@ -714,7 +755,7 @@ pub fn check_delegate_spawn(
     if let Err((why, valid)) = roster.check_shape(&parsed) {
         return Err(refuse("KEY-4", format!("{why}. valid: {valid}")));
     }
-    match spawn_chain_depth_safe(conn, &parent.role_key, target_type)? {
+    match spawn_chain_depth_safe(conn, parent_role, target_type)? {
         Err(why) => {
             return Err(refuse(
                 "SPN-1",
@@ -738,13 +779,12 @@ pub fn check_delegate_spawn(
     // SPN-3: check provider, model, and options against provider_model_map whenever a map is
     // declared or the role sets a model or options.
     if (!roster.provider_models.providers.is_empty()
-        || !target_spec.model.is_empty()
-        || !target_spec.options.is_empty())
-        && let Err(why) = roster.provider_models.validate_role_options(
-            &target_spec.provider,
-            &target_spec.model,
-            &target_spec.options,
-        )
+        || !ask.model.is_empty()
+        || !ask.options.is_empty())
+        && let Err(why) =
+            roster
+                .provider_models
+                .validate_role_options(ask.provider, ask.model, ask.options)
     {
         return Err(refuse(
             "SPN-3",
@@ -752,11 +792,7 @@ pub fn check_delegate_spawn(
         ));
     }
     // SPN-5: an unattended role must carry its own generated permission preset.
-    let preset = target_spec
-        .permission_preset
-        .as_deref()
-        .unwrap_or("")
-        .trim();
+    let preset = ask.preset.trim();
     if target_spec.unattended && (preset.is_empty() || preset != target_type) {
         let why = if preset.is_empty() {
             format!("unattended role {target_type:?} has no permission preset")
@@ -770,14 +806,7 @@ pub fn check_delegate_spawn(
             format!("{why}. valid: rolekit presets generate"),
         ));
     }
-    let allowed_providers = target_spec.effective_allowed_providers();
-    pool_for_role(
-        conn,
-        now,
-        &parent.scope,
-        &allowed_providers,
-        target_spec.pool.as_deref(),
-    )
+    Ok(())
 }
 
 /// `delegate --role <ROLE_KEY> --payload <PATH>`: the only verb that names a receiver, and it names

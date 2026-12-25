@@ -1,10 +1,12 @@
 //! Opening one step. A step is first a `pending` row, written in the same transaction as the move
 //! that asked for it; the child then starts with no lock held; a second transaction binds the lease
 //! and makes the step `open`. `opening` marks a spawn in flight: it is never started again.
+//! The pool slot is taken with the lease; a full or closed pool leaves the step `pending`.
+use super::admit::pool_now;
 use super::moves::{busy, write};
 use super::{Kind, Spec, Step, StepCfg, chain_role, child_key, final_verdict_path};
 use crate::adapters::SpawnSpec;
-use crate::error::{ERR, Fail, Res};
+use crate::error::{ERR, Fail, NONE, Res};
 use crate::leases::{self, Bind};
 use crate::ledger::{Ledger, db};
 use rusqlite::{OptionalExtension, params};
@@ -101,21 +103,25 @@ pub(super) fn insert_pending(l: &Ledger, s: &Spec, kind: Kind, round: i64) -> Re
     Ok(step)
 }
 
-/// Starts the child of a `pending` step. A busy store leaves the step `pending` for the next tick.
-pub(super) fn open(l: &Ledger, s: &Spec, step: &Step) -> Res<()> {
-    let claimed = write(l, || {
-        l.conn
-            .execute(
-                "UPDATE chain_steps SET state = 'opening' WHERE chain = ?1 AND seq = ?2
-                 AND state = 'pending'",
-                params![s.id, step.seq],
-            )
-            .map_err(db)
+/// Starts the child of a `pending` step. `Some`: the pool refused it and the step stays `pending`.
+/// A busy store also leaves it `pending` for the next tick.
+pub(super) fn open(l: &Ledger, s: &Spec, step: &Step) -> Res<Option<Fail>> {
+    let claimed = write(l, || match pool_now(l, s, cfg(s, step.kind)) {
+        Err(e) if e.code == NONE => Ok(Claim::Refused(e)),
+        Err(e) => Err(e),
+        // Another tick may hold the step already.
+        Ok(_) => Ok(if set_state(l, step, "pending", "opening")? {
+            Claim::Mine
+        } else {
+            Claim::Taken
+        }),
     })?;
-    if claimed != Some(1) {
-        return Ok(());
+    match claimed {
+        Some(Claim::Mine) => {}
+        Some(Claim::Refused(e)) => return Ok(Some(e)),
+        Some(Claim::Taken) | None => return Ok(None),
     }
-    let (session, key) = (start_child(l, s, step)?, &step.role_key);
+    let session = start_child(l, s, step)?;
     let mut bound = Ok(None);
     for _ in 0..BIND_TRIES {
         bound = write(l, || bind(l, s, step, &session));
@@ -123,25 +129,48 @@ pub(super) fn open(l: &Ledger, s: &Spec, step: &Step) -> Res<()> {
             break;
         }
     }
-    match bound {
-        Ok(Some(true)) => Ok(()),
-        // The chain or the step moved meanwhile: the child has nothing to do.
-        Ok(Some(false)) => {
-            let _ = l.runner.archive(&session);
-            Ok(())
-        }
-        Ok(None) => {
-            let _ = l.runner.archive(&session);
-            Err(Fail {
-                code: ERR,
-                msg: format!("{key} started, but its lease was not bound: {}", busy().msg),
-            })
-        }
-        Err(e) => {
-            let _ = l.runner.archive(&session);
-            Err(e)
-        }
+    if matches!(bound, Ok(Some(Bound::Done))) {
+        return Ok(None);
     }
+    let _ = l.runner.archive(&session);
+    match bound? {
+        // The chain or the step moved meanwhile: the child had nothing to do.
+        Some(Bound::Done | Bound::Moved) => Ok(None),
+        // The pool filled while the child started.
+        Some(Bound::Refused(e)) => Ok(Some(e)),
+        None => Err(Fail {
+            code: ERR,
+            msg: format!(
+                "{} started, but its lease was not bound: {}",
+                step.role_key,
+                busy().msg
+            ),
+        }),
+    }
+}
+
+enum Claim {
+    Mine,
+    Taken,
+    Refused(Fail),
+}
+
+enum Bound {
+    Done,
+    Moved,
+    Refused(Fail),
+}
+
+/// Moves a step from one state to another. `false`: it was not in `from`.
+fn set_state(l: &Ledger, step: &Step, from: &str, to: &str) -> Res<bool> {
+    let changed = l
+        .conn
+        .execute(
+            "UPDATE chain_steps SET state = ?4 WHERE chain = ?1 AND seq = ?2 AND state = ?3",
+            params![step.chain, step.seq, from, to],
+        )
+        .map_err(db)?;
+    Ok(changed == 1)
 }
 
 /// Writes the brief and starts the session (the `spawn command` setting of the paseo adapter
@@ -179,20 +208,34 @@ fn start_child(l: &Ledger, s: &Spec, step: &Step) -> Res<String> {
     })
 }
 
-/// Lease and `open` row in one transaction. `false`: the step is not waiting for this child.
-fn bind(l: &Ledger, s: &Spec, step: &Step, session: &str) -> Res<bool> {
-    let changed = l
+/// Lease, pool slot and `open` row in one transaction.
+fn bind(l: &Ledger, s: &Spec, step: &Step, session: &str) -> Res<Bound> {
+    let live: bool = l
         .conn
+        .query_row(
+            "SELECT EXISTS (SELECT 1 FROM chain_steps t JOIN chains c ON c.id = t.chain
+             WHERE t.chain = ?1 AND t.seq = ?2 AND t.state = 'opening' AND c.state = 'open')",
+            params![s.id, step.seq],
+            |r| r.get(0),
+        )
+        .map_err(db)?;
+    if !live {
+        return Ok(Bound::Moved);
+    }
+    let pool = match pool_now(l, s, cfg(s, step.kind)) {
+        Err(e) if e.code == NONE => {
+            set_state(l, step, "opening", "pending")?;
+            return Ok(Bound::Refused(e));
+        }
+        other => other?,
+    };
+    l.conn
         .execute(
             "UPDATE chain_steps SET state = 'open', session = ?3, deadline_at = ?4
-             WHERE chain = ?1 AND seq = ?2 AND state = 'opening'
-             AND EXISTS (SELECT 1 FROM chains WHERE id = ?1 AND state = 'open')",
+             WHERE chain = ?1 AND seq = ?2",
             params![s.id, step.seq, session, l.now + s.step_secs],
         )
         .map_err(db)?;
-    if changed == 0 {
-        return Ok(false);
-    }
     leases::bind_in(
         l.conn,
         &Bind {
@@ -204,5 +247,8 @@ fn bind(l: &Ledger, s: &Spec, step: &Step, session: &str) -> Res<bool> {
         },
         &l.now_text(),
     )?;
-    Ok(true)
+    if let Some(p) = &pool {
+        crate::pools::bind_pool(l.conn, &step.role_key, &p.name, &s.scope)?;
+    }
+    Ok(Bound::Done)
 }

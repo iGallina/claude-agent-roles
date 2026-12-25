@@ -1,4 +1,5 @@
 //! `rolekit chain start`: a session with a lease becomes the owner of a new chain.
+use super::admit::admit;
 use super::{Spec, StepCfg, start};
 use crate::error::{Fail, OK, Res, USAGE};
 use crate::ledger::Ledger;
@@ -107,6 +108,7 @@ fn parse(home: &Path, rest: &[String]) -> Res<Spec> {
                         .collect()
                 })
                 .unwrap_or_default(),
+            pool: spec.and_then(|r| r.pool.clone()),
         }
     };
     let worker = need("--worker")?;
@@ -144,6 +146,15 @@ pub fn run(home: &Path, rest: &[String], runner: &dyn Runner) -> Res<i32> {
         };
         spec.owner = lease.role_key;
         spec.scope = lease.scope;
+        // The desk gate, once for the whole chain (DSK-7, DSK-10).
+        if let Some(line) = crate::desk::cli::spawn_gate(home, Some(&spec.scope), l.now)? {
+            return Err(Fail {
+                code: crate::error::NONE,
+                msg: line,
+            });
+        }
+        let roster = crate::spawn::spec::SpawnRoster::load(home, None)?;
+        admit(l, &roster, &spec)?;
         start(l, &spec)
     })?;
     println!("chain {} started", spec.id);
