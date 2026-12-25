@@ -13,6 +13,5 @@
     "urgent": "now",
     "notification": "now"
   },
-  "held_older_than": "5m",
   "burst_max": 3
 }

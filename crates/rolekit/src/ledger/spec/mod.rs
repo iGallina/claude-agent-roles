@@ -5,6 +5,7 @@ mod envelope;
 mod key;
 mod lease;
 mod msg;
+mod nointerrupt;
 mod status;
 mod store;
 mod verbs;

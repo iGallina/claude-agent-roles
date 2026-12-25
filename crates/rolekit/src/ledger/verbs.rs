@@ -179,6 +179,14 @@ pub fn enqueue_with_status(l: &Ledger, m: NewMsg) -> Res<(Msg, bool)> {
     Ok((row, true))
 }
 
+/// The line after `WAIT ASK-<id>` (A2): the caller ends its turn; the reply is delivered at the turn
+/// end and wakes it. A wait inside the turn blocks the answerer's way back (a deadlock).
+pub fn wait_hint(id: i64) -> String {
+    format!(
+        "END TURN: end your turn now, do not wait inside it; the reply to ASK-{id} wakes you (resume ASK-{id})"
+    )
+}
+
 fn payload(path: &str) -> Res<&str> {
     if path.is_empty() || !std::path::Path::new(path).is_file() {
         return Err(crate::error::Fail {

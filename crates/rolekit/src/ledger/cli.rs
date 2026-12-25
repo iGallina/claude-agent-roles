@@ -276,6 +276,9 @@ fn run(cmd: &str, rest: &[String], home: &Path, runner: &dyn Runner) -> Res<i32>
             for extra in crate::origin::after_ask(&conn, home, &m, &verdict.rule, topic, path)? {
                 println!("{extra}");
             }
+            if line.starts_with("WAIT") {
+                println!("{}", verbs::wait_hint(m.id));
+            }
         }
         "answer" => println!(
             "row {}",
@@ -426,7 +429,7 @@ pub fn tick(home: &Path, runner: &dyn Runner, now: i64) -> Res<Vec<String>> {
         events: &events,
         runner,
     };
-    let mut lines = super::tick::tick(&l)?;
+    let mut lines = super::tick::tick_with(&l, &super::wake::TimingTable::load(home)?)?;
     lines.extend(crate::origin::route_stale_waits(&l)?);
     Ok(lines)
 }
