@@ -1,0 +1,25 @@
+[
+  {
+    "id": "agent-alpha-01",
+    "shortId": "ag01",
+    "name": "Worker Alpha",
+    "provider": "provider-a/model-1",
+    "thinking": "medium",
+    "status": "idle",
+    "cwd": "/work/project-alpha",
+    "created": "2026-01-31T10:00:00.000Z",
+    "createdAt": "2026-01-31T10:00:00.000Z",
+    "updatedAt": "2026-01-31T11:00:00.000Z",
+    "lastUserMessageAt": "2026-01-31T10:30:00.000Z",
+    "archivedAt": null,
+    "waitingOn": 0,
+    "background": false,
+    "labels": {
+      "role": "pm+alpha",
+      "spawned_by_role": "am+alpha",
+      "scope": "alpha",
+      "rolekit_session": "session-alpha-01"
+    },
+    "workspaceId": "ws-alpha-01"
+  }
+]
