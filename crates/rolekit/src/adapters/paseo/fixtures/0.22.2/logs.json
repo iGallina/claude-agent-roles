@@ -1,0 +1,14 @@
+{
+  "agentId": "agent-alpha-01",
+  "items": [
+    {
+      "type": "reasoning",
+      "text": "Checking synthetic build output."
+    },
+    {
+      "type": "assistant_message",
+      "text": "Details at https://example.test/page?id=7 and the build passed.",
+      "messageId": "msg-alpha-01"
+    }
+  ]
+}

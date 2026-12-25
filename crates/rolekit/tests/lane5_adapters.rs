@@ -761,3 +761,81 @@ fn f109_paseo_react_ignores_vacant_and_rotating_leases() {
         );
     }
 }
+
+// ADP-1: a runner version is accepted only when the adapter lists it as tested, and each listed
+// version carries a recorded fixture set.
+#[test]
+fn adp1_tested_versions_include_the_old_pin_and_the_current_runner() {
+    assert!(paseo::TESTED_RUNNERS.contains(&"0.18.2"));
+    assert!(paseo::TESTED_RUNNERS.contains(&"0.22.2"));
+    assert!(paseo::TESTED_RUNNERS.contains(&paseo::PINNED_RUNNER));
+}
+
+#[test]
+fn adp1_each_tested_version_has_a_fixture_set_that_the_gate_accepts() {
+    for v in paseo::TESTED_RUNNERS {
+        let obs = paseo::fixture(v, "observations.json")
+            .unwrap_or_else(|| panic!("ADP-1: no recorded fixture set for {v}"));
+        let r = Replay::from_fixture(obs).unwrap();
+        assert!(
+            PaseoAdapter::new(r, BTreeMap::new()).is_ok(),
+            "ADP-1: the recorded fixture of {v} must pass the version gate"
+        );
+        assert!(paseo::fixture(v, "nonexistent.json").is_none());
+    }
+    for name in ["version.txt", "ls.json", "ls-all.json", "inspect.json", "logs.json"] {
+        assert!(paseo::fixture("0.22.2", name).is_some(), "missing {name}");
+    }
+}
+
+#[test]
+fn adp1_an_untested_version_is_refused_and_names_the_nearest_tested_one() {
+    let base = paseo::fixture("0.22.2", "observations.json").unwrap();
+    for (reported, nearest) in [
+        ("0.19.0", "0.18.2"),
+        ("0.22.20", "0.22.2"),
+        ("0.23.0", "0.22.2"),
+        ("1.0.0", "0.22.2"),
+        ("0.1.0", "0.18.2"),
+    ] {
+        let text = base.replace(
+            "\"runner_version\": \"0.22.2\"",
+            &format!("\"runner_version\": \"{reported}\""),
+        );
+        let r = Replay::from_fixture(&text).unwrap();
+        let err = PaseoAdapter::new(r, BTreeMap::new())
+            .err()
+            .unwrap_or_else(|| panic!("ADP-1: {reported} must be refused"));
+        assert!(err.msg.contains("ADP-1"), "got: {}", err.msg);
+        assert!(
+            err.msg.contains(&format!("nearest tested version {nearest}")),
+            "{reported}: got: {}",
+            err.msg
+        );
+        assert_eq!(paseo::nearest_tested(reported), nearest);
+    }
+}
+
+// The 0.22.2 recorded `ls` output, served by a stand-in `paseo`, passes the gate and lists the
+// recorded session through the real shell daemon.
+#[test]
+fn adp1_shell_daemon_accepts_paseo_0_22_2_and_reads_its_recorded_ls() {
+    let dir = tempfile::tempdir().unwrap();
+    let ls = dir.path().join("ls.json");
+    fs::write(&ls, paseo::fixture("0.22.2", "ls.json").unwrap()).unwrap();
+    let bin = dir.path().join("paseo");
+    fs::write(
+        &bin,
+        format!(
+            "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo 0.22.2; exit 0; fi\ncat '{}'\n",
+            ls.display()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&bin, fs::Permissions::from_mode(0o755)).unwrap();
+    let a = PaseoAdapter::new(ShellDaemon::new(bin.to_str().unwrap()), BTreeMap::new())
+        .expect("ADP-1: paseo 0.22.2 is a tested version");
+    let listed = a.list().unwrap();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].id, "session-alpha-01");
+}

@@ -22,7 +22,7 @@ Summary: how to add a runner adapter. An adapter turns the six calls of `rolekit
   - `enforced`: a harness hook denies a call that does not pass through `rolekit`.
   - `detected`: `tick` finds the effect in one tick and raises one alarm.
   - `open`: neither.
-- The adapter pins its runner version.
+- The adapter lists the runner versions it was tested against. It refuses any other version with `ADP-1` and names the nearest tested version. A version is listed only with a recorded fixture set.
 - Claim only what the level supports. Never write "enforced" for a `detected` or `open` verb (`ADP-5`).
 - A `send` to a `retired` session never leaves the adapter (`ADP-3`). When the lease store cannot be opened or read, `send` fails closed and refuses with `ADP-3`.
 - Label updates (`set` and `retire`) propagate to the harness (`paseo agent update <id> --label ...`), and id resolution for `inspect` and `archive` includes archived sessions (`paseo ls -g -a --json`).
@@ -56,3 +56,13 @@ Select an adapter with `ROLEKIT_RUNNER=fake` (the default), `ROLEKIT_RUNNER=cli`
 | Gone session | `inspect` of an unknown id returns `NotFound`, not an error |
 | Retired send | zero calls reach the harness |
 | Replay | the fixture run needs no network and no daemon |
+
+## Add a runner version
+
+For the `paseo` adapter. Do each step in order. Never list a version before step 4 passes.
+
+1. Install the version. Run `paseo --version` and confirm it prints that version.
+2. Make `crates/rolekit/src/adapters/paseo/fixtures/<version>/`. Save the real output of `--version`, `ls -g --json`, `ls -g -a --json`, `inspect --json <id>` and `logs --filter text --tail 1 --json <id>`, one file for each.
+3. Scrub every id, title, path, label and timestamp to synthetic values. Keep the keys and value types as the CLI prints them. Add `observations.json`, the replay file, with `runner_version` set to the version.
+4. Add the version to `TESTED_RUNNERS` and to `fixture()` in `crates/rolekit/src/adapters/paseo/mod.rs`. Run `cargo test --workspace` and `python3 scripts/leak_scan.py`. The tests of ADP-1 check that each listed version has its fixture set and passes the gate.
+5. Set `PINNED_RUNNER` to the newest listed version, which `rolekit doctor` prints.
