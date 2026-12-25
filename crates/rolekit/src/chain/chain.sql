@@ -8,7 +8,7 @@ CREATE TABLE IF NOT EXISTS chains (
     fix_rounds    INTEGER NOT NULL DEFAULT 0,
     approved_head TEXT,
     moved_at      INTEGER NOT NULL,
-    state         TEXT NOT NULL CHECK (state IN ('open','done','woken')),
+    state         TEXT NOT NULL CHECK (state IN ('open','done','woken','cancelled')),
     created_at    TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS chain_steps (

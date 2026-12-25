@@ -5,6 +5,7 @@
 //! Flow: worker, reviewer. CHANGES: fix, reviewer. APPROVE: final reviewer (if set) on the same
 //! head. Final CHANGES: fix, reviewer, final. The last APPROVE: one report.
 mod admit;
+mod cancel;
 pub mod cli;
 mod moves;
 mod open;

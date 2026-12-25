@@ -1,6 +1,6 @@
 //! The one row that wakes the owner of a chain.
-use super::chain_role;
 use super::probe::Raw;
+use super::{Kind, chain_role};
 use crate::error::Res;
 use crate::ledger::verbs::{NewMsg, enqueue};
 use crate::ledger::{Ledger, db};
@@ -16,6 +16,8 @@ pub(super) struct Wake {
     pub verdict: Option<&'static str>,
     pub report_state: Option<&'static str>,
     pub child: Raw,
+    /// The step the wake is about: its kind and the role key of its child.
+    pub step: Option<(Kind, String)>,
 }
 
 impl Wake {
@@ -41,6 +43,16 @@ pub(super) struct Target<'a> {
 /// (no silent retry, W7). The caller holds the write transaction.
 pub(super) fn wake_owner(l: &Ledger, t: &Target, w: Wake) -> Res<String> {
     let mut text = format!("chain: {}\nreason: {}\n", t.id, w.why);
+    if let Some((kind, child)) = &w.step {
+        text.push_str(&format!("step: {}\nchild: {child}\n", kind.as_str()));
+    }
+    if let Some(row) = w.child.row {
+        text.push_str(&format!("row: {row}\n"));
+    }
+    if w.report_state != Some("DONE") {
+        // A woken chain reads nothing more: a late report of the child stays unread.
+        text.push_str(&format!("stop: rolekit chain cancel --id {}\n", t.id));
+    }
     if let Some(v) = w.verdict {
         text.push_str(&format!("verdict: {v}\n"));
     }

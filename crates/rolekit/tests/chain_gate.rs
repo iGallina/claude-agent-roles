@@ -276,3 +276,92 @@ fn a_done_child_whose_done_when_passes_goes_on() {
     s.ok(&["tick"]);
     assert_eq!(states(&s), "worker:closed reviewer:open");
 }
+
+const CHILD_LIVE: &str =
+    "SELECT COUNT(*) FROM leases WHERE role_key = 'worker+c1' AND state = 'active'";
+const UNREAD: &str =
+    "SELECT COUNT(*) FROM messages WHERE to_role = 'chain+c1' AND status = 'queued'";
+
+fn wake_file(s: &Sandbox) -> String {
+    let file: String = Connection::open(s.store())
+        .unwrap()
+        .query_row(
+            "SELECT payload_path FROM messages WHERE to_role = 'pm+x'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    std::fs::read_to_string(file).unwrap()
+}
+
+fn cancel(s: &Sandbox, session: &str) -> Run {
+    s.as_session(session, &["chain", "cancel", "--id", "c1"])
+}
+
+#[test]
+fn a_late_report_is_not_read_and_the_owner_cancels_the_child_the_wake_names() {
+    let (s, pm) = sandbox(json!({}));
+    assert_eq!(start(&s, &pm, "provider-a/model-r").code, 0);
+    s.ok(&["tick", "--now", LATER]);
+    let text = wake_file(&s);
+    for part in [
+        "reason: deadline",
+        "step: worker",
+        "child: worker+c1",
+        "rolekit chain cancel --id c1",
+    ] {
+        assert!(text.contains(part), "{part}: {text}");
+    }
+    assert_eq!(count(&s, CHILD_LIVE), 1);
+    done(&s, "worker+c1");
+    s.ok(&["tick"]);
+    assert_eq!(
+        (count(&s, WAKES), states(&s).as_str()),
+        (1, "worker:closed")
+    );
+    assert_eq!(count(&s, UNREAD), 1);
+
+    let other = s.bind("pm+y");
+    let r = cancel(&s, &other);
+    assert_ne!(r.code, 0, "{}", r.all());
+    assert!(r.all().contains("GEN-6"), "{}", r.all());
+    assert_eq!(count(&s, CHILD_LIVE), 1);
+
+    let r = cancel(&s, &pm);
+    assert_eq!(r.code, 0, "{}", r.all());
+    assert_eq!((count(&s, CHILD_LIVE), count(&s, UNREAD)), (0, 0));
+    assert_eq!(s.sessions(&["role=worker+c1"]).len(), 0);
+    assert_eq!(
+        count(&s, "SELECT COUNT(*) FROM chains WHERE state = 'cancelled'"),
+        1
+    );
+}
+
+#[test]
+fn a_cancel_of_a_running_chain_stops_its_child_and_wakes_nobody() {
+    let (s, pm) = sandbox(json!({}));
+    assert_eq!(start(&s, &pm, "provider-a/model-r").code, 0);
+    let r = cancel(&s, &pm);
+    assert_eq!(r.code, 0, "{}", r.all());
+    s.ok(&["tick", "--now", LATER]);
+    assert_eq!((count(&s, CHILD_LIVE), count(&s, WAKES)), (0, 0));
+    assert_eq!(states(&s), "worker:closed");
+}
+
+#[test]
+fn the_wake_of_a_child_that_reported_blocked_names_its_row() {
+    let (s, pm) = sandbox(json!({}));
+    assert_eq!(start(&s, &pm, "provider-a/model-r").code, 0);
+    let sid = s.sessions(&["role=worker+c1"]).pop().unwrap();
+    assert_eq!(
+        s.as_session(&sid, &["report", "--status", "BLOCKED"]).code,
+        0
+    );
+    let row = count(&s, "SELECT id FROM messages WHERE to_role = 'chain+c1'");
+    s.ok(&["tick"]);
+    assert!(
+        wake_file(&s).contains(&format!("row: {row}\n")),
+        "{}",
+        wake_file(&s)
+    );
+}

@@ -117,7 +117,8 @@ fn close(l: &Ledger, st: &Step, state: &str, result: &str) -> Res<bool> {
 
 /// Ends the chain with one wake, unless it already left `open` or its step moved. `at` is the step
 /// and the state the caller saw; `None` closes whatever step is not closed.
-fn end(l: &Ledger, t: &Target, at: Option<(&Step, &str)>, wake: Wake) -> Res<Option<String>> {
+fn end(l: &Ledger, t: &Target, at: Option<(&Step, &str)>, mut wake: Wake) -> Res<Option<String>> {
+    wake.step = at.map(|(s, _)| (s.kind, s.role_key.clone()));
     let done = write(l, || {
         if !is_open(l, t.id)? {
             return Ok(None);
@@ -295,7 +296,10 @@ fn act(l: &Ledger, s: &Spec, step: &Step, raw: Raw, heads: &dyn Heads) -> Res<Op
                     .map_err(db)?;
                 pending = Some(insert_pending(l, s, kind, rounds)?);
             }
-            Move::Wake(wake) => line = Some(wake_owner(l, &target(s), wake)?),
+            Move::Wake(mut wake) => {
+                wake.step = Some((step.kind, step.role_key.clone()));
+                line = Some(wake_owner(l, &target(s), wake)?);
+            }
         }
         Ok(())
     })?;

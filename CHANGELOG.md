@@ -6,7 +6,7 @@ All notable changes to `rolekit` are listed here. The format follows [Keep a Cha
 
 ### Added
 
-- The chain (`rolekit chain start`): worker, reviewer, an optional final reviewer, a fix loop of at most three rounds, and one report with a verdict to the owner. `tick` moves it; each step has a provider, a model and a deadline.
+- The chain (`rolekit chain start`): worker, reviewer, an optional final reviewer, a fix loop of at most three rounds, and one report with a verdict to the owner. `tick` moves it; each step has a provider, a model and a deadline. The children pass the same admission as a `delegate` and take a pool slot; `rolekit chain cancel` lets the owner stop a chain.
 
 ## [0.1.0] - 2026-12-05
 
