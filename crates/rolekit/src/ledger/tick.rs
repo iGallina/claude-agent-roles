@@ -47,8 +47,8 @@ pub fn tick_with(l: &Ledger, table: &TimingTable) -> Res<Vec<String>> {
     Ok(lines)
 }
 
-/// W3: a child whose session ended, or whose turn the ledger records as idle or closed, with no
-/// `report` of its generation and no open ask, gets one `stopped-no-report` row to its
+/// W3: a child whose session ended, or whose turn the ledger records as idle or closed while it
+/// waits for nothing (`waits`), with no `report` of its generation, gets one `stopped-no-report` row to its
 /// `reply_to_role`. The idempotency key makes a repeat tick insert nothing. More new rows for one
 /// owner in one tick than `burst_max` fold into one alarm: the extra rows are recorded `closed`, and
 /// the payload of the alarm names every stalled child.
@@ -63,7 +63,7 @@ fn stopped_no_report(l: &Ledger, table: &TimingTable) -> Res<()> {
             || (matches!(
                 wake::recorded(l, &lease.role_key)?,
                 Some(wake::Busy::Idle | wake::Busy::Closed)
-            ) && !has_open_ask(l, &lease.role_key)?);
+            ) && !waits(l, &lease)?);
         if !ended {
             continue;
         }
@@ -176,11 +176,23 @@ fn burst_payload(l: &Ledger, key: &str, stalls: &[&(leases::Lease, String)]) -> 
     Ok(path.to_string_lossy().into_owned())
 }
 
-fn has_open_ask(l: &Ledger, role: &str) -> Res<bool> {
+/// An idle child that waits as designed. It waits for: the reply to an `ask` of this generation;
+/// what follows its `blocked`, `decision` or `escalate`, until a newer row reaches it; a row on its
+/// way to it (`queued`, or delivered after its turn ended and not acked); or a child of its own.
+fn waits(l: &Ledger, lease: &leases::Lease) -> Res<bool> {
     l.conn
         .query_row(
-            "SELECT EXISTS (SELECT 1 FROM messages WHERE kind = 'ask' AND from_role = ?1 AND status IN ('queued','delivered','acked'))",
-            [role],
+            "SELECT EXISTS (SELECT 1 FROM messages m WHERE m.from_role = ?1 AND m.generation = ?2
+                    AND m.status IN ('queued','delivered','acked')
+                    AND (m.kind = 'ask' OR (m.kind IN ('blocked','decision','escalate')
+                         AND NOT EXISTS (SELECT 1 FROM messages n WHERE n.to_role = ?1 AND n.id > m.id))))
+             OR EXISTS (SELECT 1 FROM messages m WHERE m.to_role = ?1 AND (m.status = 'queued'
+                    OR (m.status = 'delivered' AND EXISTS (SELECT 1 FROM message_records d
+                        JOIN agent_state s ON s.role_key = ?1
+                        WHERE d.message_id = m.id AND d.record = 'delivery' AND d.generation = ?2
+                          AND d.at >= s.since))))
+             OR EXISTS (SELECT 1 FROM leases c WHERE c.state = 'active' AND c.reply_to_role = ?1)",
+            params![lease.role_key, lease.generation],
             |r| r.get(0),
         )
         .map_err(db)

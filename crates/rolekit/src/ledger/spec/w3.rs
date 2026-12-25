@@ -121,3 +121,91 @@ fn a_burst_alarm_names_every_stalled_child_and_the_count() {
         assert!(text.contains(&format!("worker+{k}")), "{text}");
     }
 }
+
+fn row(w: &World, kind: &str, from: &str, to: &str) -> i64 {
+    verbs::enqueue(
+        &w.l(),
+        verbs::NewMsg {
+            kind,
+            from_role: from,
+            to_role: Some(to),
+            scope: SCOPE,
+            generation: 1,
+            status: "queued",
+            ..Default::default()
+        },
+    )
+    .unwrap()
+    .id
+}
+
+fn pair_idle() -> World {
+    let w = World::new();
+    w.bind("pm+x", None, None, SCOPE);
+    w.bind("worker+a", Some("pm+x"), Some("pm+x"), SCOPE);
+    wake::set_state(&w.l(), "worker+a", Busy::Idle).unwrap();
+    w
+}
+
+fn stalls(w: &World) -> i64 {
+    tick_with(&w.at(T0 + 120), &TimingTable::neutral()).unwrap();
+    count(w, "stopped-no-report")
+}
+
+#[test]
+fn a_child_with_a_row_on_its_way_is_not_stalled() {
+    let w = pair_idle();
+    row(&w, "answer", "operator", "worker+a");
+    assert_eq!(stalls(&w), 0);
+}
+
+#[test]
+fn a_row_delivered_after_the_child_went_idle_is_still_on_its_way() {
+    let w = pair_idle();
+    row(&w, "answer", "operator", "worker+a");
+    crate::ledger::deliver::deliver(&w.at(T0 + 30)).unwrap();
+    assert_eq!(stalls(&w), 0);
+}
+
+#[test]
+fn a_row_the_child_had_a_turn_with_excuses_nothing() {
+    let w = World::new();
+    w.bind("pm+x", None, None, SCOPE);
+    w.bind("worker+a", Some("pm+x"), Some("pm+x"), SCOPE);
+    row(&w, "delegate", "pm+x", "worker+a");
+    crate::ledger::deliver::deliver(&w.l()).unwrap();
+    wake::set_state(&w.at(T0 + 60), "worker+a", Busy::Idle).unwrap();
+    assert_eq!(stalls(&w), 1, "delivered, never acked, turn ended");
+}
+
+#[test]
+fn a_child_that_said_it_waits_is_not_stalled() {
+    for kind in ["blocked", "decision", "escalate"] {
+        let w = pair_idle();
+        row(&w, kind, "worker+a", "pm+x");
+        assert_eq!(stalls(&w), 0, "{kind}");
+    }
+}
+
+#[test]
+fn a_wait_ends_when_a_newer_row_reaches_the_child() {
+    let w = World::new();
+    w.bind("pm+x", None, None, SCOPE);
+    w.bind("worker+a", Some("pm+x"), Some("pm+x"), SCOPE);
+    row(&w, "blocked", "worker+a", "pm+x");
+    row(&w, "delegate", "pm+x", "worker+a");
+    crate::ledger::deliver::deliver(&w.l()).unwrap();
+    wake::set_state(&w.at(T0 + 60), "worker+a", Busy::Idle).unwrap();
+    assert_eq!(stalls(&w), 1);
+}
+
+#[test]
+fn a_coordinator_that_waits_on_its_child_is_not_stalled() {
+    let w = World::new();
+    w.bind("am+x", None, None, SCOPE);
+    w.bind("pm+x", Some("am+x"), Some("am+x"), SCOPE);
+    w.bind("worker+a", Some("pm+x"), Some("pm+x"), SCOPE);
+    wake::set_state(&w.l(), "pm+x", Busy::Idle).unwrap();
+    wake::set_state(&w.l(), "worker+a", Busy::Running).unwrap();
+    assert_eq!(stalls(&w), 0);
+}
