@@ -25,6 +25,8 @@ pub struct SpawnRequest {
     pub operator_origin: Option<Origin>,
     /// `--re <ROW>`: the order this spawn serves; its origin is the one the child carries (ORG-2).
     pub re: Option<i64>,
+    /// `--reply-to <ROLE_KEY>`: the live parent an operator spawn reports to (#36).
+    pub reply_to: Option<String>,
     pub now_secs: i64,
     pub briefs_dir: PathBuf,
 }
@@ -577,6 +579,14 @@ fn admit_inner(
         );
     }
 
+    // #36: decide where the reports go before anything is written or started.
+    let reply_to_role = match reply_target(conn, roster, req, &caller_role, target_spec, &scope)? {
+        Ok(r) => r,
+        Err((why, valid)) => {
+            return refuse(conn, &scope, &caller_role, &now_str, "SPN-7", why, &valid);
+        }
+    };
+
     // 7. SPN-7: Write child brief (with verbatim origin + fixed report line), attach labels, spawn.
     let generation = next_generation(conn, &parsed_target.raw)?;
     fs::create_dir_all(&req.briefs_dir).or_else(|e| {
@@ -602,8 +612,6 @@ fn admit_inner(
         format!("spawned_by_role={caller_role}"),
         format!("scope={scope}"),
     ];
-    // #36: an operator spawn reports to the roster parent, not to the operator.
-    let reply_to_role = reply_target(conn, &caller_role, target_spec, &scope)?;
     let spec = SpawnSpec {
         role: parsed_target.raw.clone(),
         provider: pool.provider.clone(),
@@ -719,38 +727,72 @@ fn admit_inner(
     }
 }
 
-/// #36: where the reports of a new session go. A session caller is the parent; an operator spawn
-/// follows the roster `parent`: the live key of that role type in `scope`, else the type name (its
-/// reports wait until a holder exists). No roster parent keeps the operator.
+/// #36: where the reports of a new session go. A session caller is the parent. An operator spawn
+/// follows the roster `parent`: the one live key of that role type in `scope`, or the key that
+/// `--reply-to` names. With no live holder, the type name is the key only when the parent takes a
+/// bare key: its reports wait until a holder exists. No roster parent keeps the operator.
+/// `Err` is the reason and the valid command.
 fn reply_target(
     conn: &Connection,
+    roster: &SpawnRoster,
+    req: &SpawnRequest,
     caller_role: &str,
     target_spec: &crate::spawn::spec::RoleSpec,
     scope: &str,
-) -> Res<String> {
+) -> Res<Result<String, (String, String)>> {
+    let child = &req.role_key;
     if caller_role != "operator" {
-        return Ok(caller_role.to_string());
+        return Ok(match req.reply_to {
+            None => Ok(caller_role.to_string()),
+            Some(_) => Err((
+                "--reply-to is an operator flag; a session is the parent of its children".into(),
+                format!("rolekit spawn --role {child}"),
+            )),
+        });
     }
     let Some(parent) = target_spec
         .parent
         .as_deref()
         .filter(|p| !p.trim().is_empty())
     else {
-        return Ok(caller_role.to_string());
+        return Ok(match req.reply_to {
+            None => Ok(caller_role.to_string()),
+            Some(_) => Err((
+                format!("the role of {child:?} has no roster parent, so --reply-to has no use"),
+                format!("rolekit spawn --role {child} --scope {scope}"),
+            )),
+        });
     };
     let mut stmt = conn
         .prepare(
-            "SELECT role_key FROM leases WHERE scope = ?1 AND state IN ('active','rotating')
-             ORDER BY role_key",
+            "SELECT DISTINCT role_key FROM leases
+             WHERE scope = ?1 AND state IN ('active','rotating') ORDER BY role_key",
         )
         .or_else(|e| fail(ERR, format!("query parent lease failed: {e}")))?;
-    let keys = stmt
+    let live = stmt
         .query_map(params![scope], |r| r.get::<_, String>(0))
         .or_else(|e| fail(ERR, format!("query parent lease failed: {e}")))?
         .collect::<Result<Vec<String>, _>>()
-        .or_else(|e| fail(ERR, format!("read parent lease failed: {e}")))?;
-    Ok(keys
+        .or_else(|e| fail(ERR, format!("read parent lease failed: {e}")))?
         .into_iter()
-        .find(|k| k.split('+').next() == Some(parent))
-        .unwrap_or_else(|| parent.to_string()))
+        .filter(|k| k.split('+').next() == Some(parent))
+        .collect::<Vec<_>>();
+    Ok(match live.as_slice() {
+        [one] => Ok(one.clone()),
+        [] => {
+            let bare_fits =
+                validate_role_key(parent).is_ok_and(|k| roster.check_shape(&k).is_ok());
+            if bare_fits {
+                Ok(parent.to_string())
+            } else {
+                Err((
+                    format!(
+                        "no live {parent} in scope {scope:?} to take the reports; spawn the parent first"
+                    ),
+                    format!("rolekit spawn --role {parent}+<area> --scope {scope}"),
+                ))
+            }
+        }
+        [first, ..] => Ok(first.clone()),
+    })
 }
