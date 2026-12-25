@@ -97,3 +97,27 @@ fn a_burst_folds_into_one_alarm() {
     assert_eq!(count(&w, "stopped-no-report"), 5, "no repeat");
     assert_eq!(count(&w, "alarm"), 1, "no second alarm");
 }
+
+#[test]
+fn a_burst_alarm_names_every_stalled_child_and_the_count() {
+    let w = World::new();
+    w.bind("pm+x", None, None, SCOPE);
+    for k in ["a", "b", "c", "d", "e"] {
+        w.bind(&format!("worker+{k}"), Some("pm+x"), Some("pm+x"), SCOPE);
+        wake::set_state(&w.l(), &format!("worker+{k}"), Busy::Idle).unwrap();
+    }
+    tick_with(&w.l(), &TimingTable::parse(r#"{"burst_max":2}"#).unwrap()).unwrap();
+    let path: String = w
+        .conn
+        .query_row(
+            "SELECT payload_path FROM messages WHERE kind = 'alarm' AND to_role = 'pm+x'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let text = std::fs::read_to_string(path).unwrap();
+    assert!(text.contains("stopped-no-report 5"), "{text}");
+    for k in ["a", "b", "c", "d", "e"] {
+        assert!(text.contains(&format!("worker+{k}")), "{text}");
+    }
+}

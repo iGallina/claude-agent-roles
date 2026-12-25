@@ -50,7 +50,8 @@ pub fn tick_with(l: &Ledger, table: &TimingTable) -> Res<Vec<String>> {
 /// W3: a child whose session ended, or whose turn the ledger records as idle or closed, with no
 /// `report` of its generation and no open ask, gets one `stopped-no-report` row to its
 /// `reply_to_role`. The idempotency key makes a repeat tick insert nothing. More new rows for one
-/// owner in one tick than `burst_max` fold into one alarm: the extra rows are recorded `closed`.
+/// owner in one tick than `burst_max` fold into one alarm: the extra rows are recorded `closed`, and
+/// the payload of the alarm names every stalled child.
 fn stopped_no_report(l: &Ledger, table: &TimingTable) -> Res<()> {
     let mut fresh: Vec<(leases::Lease, String)> = Vec::new();
     for lease in leases::active_children(l.conn)? {
@@ -83,47 +84,96 @@ fn stopped_no_report(l: &Ledger, table: &TimingTable) -> Res<()> {
         }
         fresh.push((lease, key));
     }
-    let mut sent: std::collections::BTreeMap<String, usize> = Default::default();
-    for (lease, key) in &fresh {
-        let owner = lease.reply_to_role.clone().unwrap_or_default();
-        let n = sent.entry(owner.clone()).or_default();
-        *n += 1;
-        let over = *n > table.burst_max;
-        enqueue(
-            l,
-            NewMsg {
-                kind: "stopped-no-report",
-                from_role: &lease.role_key,
-                to_role: lease.reply_to_role.as_deref(),
-                reply_to_role: lease.reply_to_role.as_deref(),
-                spawned_by_role: lease.spawned_by_role.as_deref(),
-                scope: &lease.scope,
-                generation: lease.generation,
-                status: if over { "closed" } else { "queued" },
-                idempotency_key: Some(key),
-                ..NewMsg::default()
-            },
-        )?;
-        if *n == table.burst_max + 1
-            && let Some(owner) = lease.reply_to_role.as_deref()
-        {
-            let akey = format!("burst:{key}");
+    // One transaction: a `closed` row and the alarm that names it stand or fall together.
+    l.conn.execute_batch("BEGIN IMMEDIATE").map_err(db)?;
+    let wrote = write_stalls(l, table, &fresh);
+    l.conn
+        .execute_batch(if wrote.is_ok() { "COMMIT" } else { "ROLLBACK" })
+        .map_err(db)?;
+    wrote
+}
+
+/// One row for each stalled child, and one alarm for each owner past `burst_max`.
+fn write_stalls(l: &Ledger, table: &TimingTable, fresh: &[(leases::Lease, String)]) -> Res<()> {
+    let mut by_owner: std::collections::BTreeMap<&str, Vec<&(leases::Lease, String)>> =
+        Default::default();
+    for f in fresh {
+        let owner = f.0.reply_to_role.as_deref().unwrap_or_default();
+        by_owner.entry(owner).or_default().push(f);
+    }
+    for (owner, stalls) in by_owner {
+        for (i, (lease, key)) in stalls.iter().enumerate() {
             enqueue(
                 l,
                 NewMsg {
-                    kind: "alarm",
-                    from_role: owner,
-                    to_role: Some(owner),
+                    kind: "stopped-no-report",
+                    from_role: &lease.role_key,
+                    to_role: lease.reply_to_role.as_deref(),
+                    reply_to_role: lease.reply_to_role.as_deref(),
+                    spawned_by_role: lease.spawned_by_role.as_deref(),
                     scope: &lease.scope,
                     generation: lease.generation,
-                    status: "queued",
-                    idempotency_key: Some(&akey),
+                    status: if i < table.burst_max { "queued" } else { "closed" },
+                    idempotency_key: Some(key),
                     ..NewMsg::default()
                 },
             )?;
         }
+        if stalls.len() <= table.burst_max {
+            continue;
+        }
+        let (lease, key) = stalls[table.burst_max];
+        let path = burst_payload(l, key, &stalls)?;
+        let akey = format!("burst:{key}");
+        enqueue(
+            l,
+            NewMsg {
+                kind: "alarm",
+                from_role: owner,
+                to_role: Some(owner),
+                scope: &lease.scope,
+                generation: lease.generation,
+                status: "queued",
+                payload_path: Some(&path),
+                idempotency_key: Some(&akey),
+                ..NewMsg::default()
+            },
+        )?;
     }
     Ok(())
+}
+
+/// The payload of a burst alarm: the count and every stalled child of this tick. It sits beside the
+/// store file; a store in memory has none and uses the temp directory.
+fn burst_payload(l: &Ledger, key: &str, stalls: &[&(leases::Lease, String)]) -> Res<String> {
+    let dir = l
+        .conn
+        .path()
+        .filter(|p| !p.is_empty())
+        .and_then(|p| std::path::Path::new(p).parent())
+        .map_or_else(
+            || std::env::temp_dir().join(format!("rolekit-alarms-{}", std::process::id())),
+            |d| d.join("alarms"),
+        );
+    let name: String = key
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect();
+    let path = dir.join(format!("burst-{name}.txt"));
+    let mut text = format!("stopped-no-report {}\n", stalls.len());
+    for (lease, _) in stalls {
+        text.push_str(&format!(
+            "{} generation={}\n",
+            lease.role_key, lease.generation
+        ));
+    }
+    std::fs::create_dir_all(&dir)
+        .and_then(|()| std::fs::write(&path, text))
+        .map_err(|e| crate::error::Fail {
+            code: crate::error::ERR,
+            msg: format!("{}: {e}", path.display()),
+        })?;
+    Ok(path.to_string_lossy().into_owned())
 }
 
 fn has_open_ask(l: &Ledger, role: &str) -> Res<bool> {
