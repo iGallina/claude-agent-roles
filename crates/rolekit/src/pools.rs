@@ -30,6 +30,15 @@ pub struct Pool {
 }
 
 impl Pool {
+    /// The spawn labels that tell a runner which pool admission chose, and its account when set.
+    pub fn labels(&self) -> Vec<String> {
+        let mut out = vec![format!("pool={}", self.name)];
+        if !self.account.is_empty() {
+            out.push(format!("account={}", self.account));
+        }
+        out
+    }
+
     pub fn allows_scope(&self, scope: &str) -> bool {
         let s = scope.trim();
         !s.is_empty() && self.allowed_scopes.iter().any(|allowed| allowed == s)

@@ -72,6 +72,7 @@ mod tests {
                 brief_text: "do work".into(),
                 operator_origin: None,
                 re: None,
+                reply_to: None,
                 now_secs: clock::parse_rfc3339("2026-01-31T12:00:00Z").unwrap(),
                 briefs_dir: dir.path().to_path_buf(),
             },
@@ -129,6 +130,7 @@ mod tests {
                 brief_text: "Implement the fix.".into(),
                 operator_origin: None,
                 re: None,
+                reply_to: None,
                 now_secs: clock::parse_rfc3339("2026-01-31T12:00:00Z").unwrap(),
                 briefs_dir: dir.path().to_path_buf(),
             },
@@ -145,6 +147,8 @@ mod tests {
                 "role=worker+ok".to_string(),
                 "spawned_by_role=pm+checkout".to_string(),
                 "scope=client-a".to_string(),
+                "pool=pool-a".to_string(),
+                "account=acct-1".to_string(),
             ]
         );
         let brief = std::fs::read_to_string(&accepted.brief_path).unwrap();
@@ -194,6 +198,7 @@ mod tests {
                 brief_text: "test".into(),
                 operator_origin: None,
                 re: None,
+                reply_to: None,
                 now_secs: clock::parse_rfc3339("2026-01-31T12:00:00Z").unwrap(),
                 briefs_dir: dir.path().to_path_buf(),
             },
@@ -262,6 +267,7 @@ fn role_outside_may_spawn_refused() {
             brief_text: "Model chose cos outside pm.may_spawn".into(),
             operator_origin: None,
             re: None,
+            reply_to: None,
             now_secs: clock::parse_rfc3339("2026-01-31T12:00:00Z").unwrap(),
             briefs_dir: dir.path().to_path_buf(),
         },
@@ -325,6 +331,7 @@ mod operator_reply_to {
                 brief_text: "do work".into(),
                 operator_origin: None,
                 re: None,
+                reply_to: None,
                 now_secs: clock::parse_rfc3339("2026-01-31T12:00:00Z").unwrap(),
                 briefs_dir: dir.path().to_path_buf(),
             },

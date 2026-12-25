@@ -40,14 +40,22 @@ Summary: how to add a runner adapter. An adapter turns the six calls of `rolekit
 
 Select an adapter with `ROLEKIT_RUNNER=fake` (the default), `ROLEKIT_RUNNER=cli`, or `ROLEKIT_RUNNER=paseo`. Tests and drills run only offline on a sandbox home with `fake`, `cli` in the sandbox, or a `paseo` fixture replay (`GEN-2`).
 
+## Turn state
+
+`rolekit tick` and `rolekit deliver` first record the turn of each lease holder, from one `paseo ls`: `running`, `idle` (also a turn that ended in `error`), `closed`, or `tool` while a permission prompt is open. A row waits while its receiver's turn is open, and a child that goes idle with no report wakes its owner. An adapter that cannot tell returns nothing, and only the operator verb `state` sets the state.
+
 ## Setting `spawn command` (`paseo` adapter)
 
 A host may need a wrapper around the start of a session: a new workspace for each task, a title, an account label. Set `ROLEKIT_SPAWN_COMMAND` to a JSON array of strings (an argv, so no shell quoting applies). The `paseo` adapter then runs that argv in place of `paseo run`.
 
 - The wrapper receives the argv you gave, then the flags that `paseo run` would receive, without the word `run`: `--no-wait -q --provider <p> --model <m> --env ROLEKIT_SESSION=<id> --label rolekit_session=<id>`, each role `options` entry as `--<key> <value>` (for example `--title`, `--new-workspace`), each spawn label as `--label <k>=<v>`, and the prompt as the last argument. If the wrapper needs the word `run`, put it in the array.
 - The wrapper prints the agent id on stdout and exits `0`. The adapter reads that id as it reads the output of `paseo run`.
-- A non-zero exit is a refusal. The error names the command, the exit status and the last of its stderr. An empty stdout is a refusal too.
-- Unset, blank or `[]`: the adapter runs `paseo run` as before. A value that is not a JSON array of non-empty strings is refused with a usage error.
+- The wrapper must pass `--env` and every `--label` to `paseo run` unchanged: rolekit finds the session only by the label `rolekit_session`. After exit `0`, the adapter looks up that label. With no agent that carries it, the adapter archives the printed id and refuses the spawn.
+- After a non-zero exit or a time limit, the adapter archives the agent that carries the label, if the wrapper started one.
+- A non-zero exit is a refusal. The error names the command, the exit status and the last lines of its stderr (at most 10). An empty stdout is a refusal too.
+- Unset, blank or `[]`: the adapter runs `paseo run` as before. A value that is not a JSON array of non-empty strings, or a time limit that is not a whole number above 0, refuses each spawn with a usage error. The other verbs run; `rolekit doctor` names the bad setting.
+- Time limit: `ROLEKIT_SPAWN_TIMEOUT_SECS` (default `120`). At the limit, the adapter kills the wrapper's process group and refuses the spawn. The limit also covers the end of stdout and stderr: a background child of the wrapper must close both (`>/dev/null 2>&1`).
+- A spawn holds the store's write lock while the wrapper runs. A wrapper must not call a `rolekit` verb that writes: it waits for its own parent. A wrapper that runs longer than the store's busy timeout (some seconds) can make another session's write fail with a locked store.
 - The setting changes only the start of a session. `send`, `ls`, `inspect` and `archive` still call `paseo`.
 
 Example, with an invented wrapper `start-in-workspace` that creates a workspace and then calls `paseo run` with the flags it received:

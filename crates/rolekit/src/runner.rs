@@ -3,6 +3,7 @@
 //! share one world.
 pub use crate::adapters::{Capabilities, Inspected, Obs, SpawnSpec};
 use crate::error::{DRIFT, Res, fail};
+use crate::ledger::wake::Busy;
 use crate::store::write_atomic;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -39,6 +40,11 @@ pub trait Runner {
     fn list(&self, labels: &[String]) -> Res<Vec<String>>;
     /// Archive a session. Archiving an archived session is not an error.
     fn archive(&self, id: &str) -> Res<()>;
+    /// `(session, turn state)` of each session the runner can see in one read. A runner that
+    /// cannot tell returns nothing: the recorded state stays.
+    fn turn_states(&self) -> Res<Vec<(String, Busy)>> {
+        Ok(vec![])
+    }
     /// State of one session.
     fn inspect(&self, id: &str) -> Res<Agent>;
     /// Detailed session state: context size, turn health, open prompt age, labels (SPEC Section 13 call 4).
@@ -538,6 +544,10 @@ impl<A: crate::adapters::Adapter> Runner for AdapterRunner<A> {
     fn capabilities(&self) -> Capabilities {
         self.inner.capabilities()
     }
+
+    fn turn_states(&self) -> Res<Vec<(String, Busy)>> {
+        self.inner.turn_states()
+    }
 }
 
 fn cli_cmd_from_env() -> Vec<String> {
@@ -548,6 +558,15 @@ fn cli_cmd_from_env() -> Vec<String> {
         Some(cmd) => vec!["sh".into(), "-c".into(), cmd],
         None => vec!["sleep".into(), "300".into()],
     }
+}
+
+/// The settings `spawn command` and `spawn timeout` of the `paseo` adapter, from the environment.
+pub fn spawn_settings() -> Res<(Vec<String>, std::time::Duration)> {
+    let var = |name: &str| std::env::var(name).ok();
+    Ok((
+        crate::adapters::paseo::parse_spawn_command(var("ROLEKIT_SPAWN_COMMAND").as_deref())?,
+        crate::adapters::paseo::parse_spawn_timeout(var("ROLEKIT_SPAWN_TIMEOUT_SECS").as_deref())?,
+    ))
 }
 
 /// The adapter named by `ROLEKIT_RUNNER`: `fake` (default), `cli`, or `paseo` (`F-66`).
@@ -566,12 +585,15 @@ pub fn from_env(home: &std::path::Path) -> Res<Box<dyn Runner>> {
                 .ok()
                 .filter(|s| !s.trim().is_empty())
                 .unwrap_or_else(|| "paseo".into());
-            let spawn_command = crate::adapters::paseo::parse_spawn_command(
-                std::env::var("ROLEKIT_SPAWN_COMMAND").ok().as_deref(),
-            )?;
             let daemon =
-                crate::adapters::paseo::ShellDaemon::with_state(&bin, &home.join("paseo-events"))
-                    .with_spawn_command(spawn_command);
+                crate::adapters::paseo::ShellDaemon::with_state(&bin, &home.join("paseo-events"));
+            // A bad setting stops a spawn only: `run` returns it, and `doctor` names it.
+            let daemon = match spawn_settings() {
+                Ok((command, limit)) => {
+                    daemon.with_spawn_command(command).with_spawn_timeout(limit)
+                }
+                Err(e) => daemon.with_spawn_setting_error(e.msg),
+            };
             let adapter = crate::adapters::paseo::PaseoAdapter::with_home(
                 daemon,
                 BTreeMap::new(),

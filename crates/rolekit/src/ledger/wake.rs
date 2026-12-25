@@ -174,7 +174,7 @@ const HOLDER: &str =
     "COALESCE((SELECT generation FROM leases WHERE role_key = ?1 AND state = 'active'), 0)";
 
 /// Records the state of a holder's turn. The state belongs to the holder that is active now: the
-/// next holder of the role does not inherit it.
+/// next holder of the role does not inherit it. The operator verb `state` and `feed_states` call it.
 pub fn set_state(l: &Ledger, role: &str, state: Busy) -> Res<()> {
     // `since` and the ceiling alarm live as long as the holder stays busy, or stays not busy.
     let same = "agent_state.generation = excluded.generation
@@ -191,6 +191,29 @@ pub fn set_state(l: &Ledger, role: &str, state: Busy) -> Res<()> {
             params![role, state.name(), l.now_text()],
         )
         .map_err(db)?;
+    Ok(())
+}
+
+/// Records what the runner sees of each lease holder's turn, so the busy hold and W3 read the
+/// present. A runner that cannot be read leaves the recorded states: it must not stop delivery.
+pub fn feed_states(l: &Ledger) -> Res<()> {
+    let Ok(seen) = l.runner.turn_states() else {
+        return Ok(());
+    };
+    let mut st = l
+        .conn
+        .prepare("SELECT role_key, holder_session_id FROM leases WHERE state = 'active' AND holder_session_id IS NOT NULL")
+        .map_err(db)?;
+    let holders: Vec<(String, String)> = st
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+        .map_err(db)?
+        .collect::<Result<_, _>>()
+        .map_err(db)?;
+    for (role, session) in holders {
+        if let Some((_, state)) = seen.iter().find(|(s, _)| *s == session) {
+            set_state(l, &role, *state)?;
+        }
+    }
     Ok(())
 }
 

@@ -3,9 +3,11 @@
 //! `paseo` CLI. `react` turns each observation into one transition, and `Guarded` refuses a
 //! `send` to a `retired` session before it reaches the daemon.
 pub mod drill;
+mod spawn_command;
 
 use super::{Adapter, Capabilities, Inspected, Level, Listed, Obs, SpawnSpec, check_labels};
 use crate::error::{DRIFT, ERR, Res, USAGE, fail, refuse_why};
+use crate::ledger::wake::Busy;
 use crate::runner::Agent;
 use rusqlite::{OptionalExtension, params};
 use serde::Deserialize;
@@ -160,6 +162,10 @@ pub trait Daemon {
     fn run(&self, spec: &SpawnSpec) -> Res<String>;
     fn message(&self, id: &str, text: &str) -> Res<()>;
     fn agents(&self) -> Res<Vec<Listed>>;
+    /// The turn state of each listed session, from one `ls`.
+    fn turn_states(&self) -> Res<Vec<(String, Busy)>> {
+        Ok(vec![])
+    }
     fn inspect(&self, id: &str) -> Res<Inspected>;
     fn archive(&self, id: &str) -> Res<()>;
     fn events(&self, cursor: u64) -> Res<(Vec<Obs>, u64)>;
@@ -423,6 +429,9 @@ pub struct ShellDaemon {
     state: Option<PathBuf>,
     /// Setting `spawn command`: an argv that starts a session in place of `paseo run`. Empty: unset.
     spawn_command: Vec<String>,
+    spawn_timeout: std::time::Duration,
+    /// Why the spawn settings could not be read: `run` refuses with it.
+    spawn_setting_error: Option<String>,
 }
 
 /// Reads the setting `spawn command` from `ROLEKIT_SPAWN_COMMAND`: a JSON array of strings (an
@@ -441,6 +450,22 @@ pub fn parse_spawn_command(raw: Option<&str>) -> Res<Vec<String>> {
         return fail(USAGE, "ROLEKIT_SPAWN_COMMAND must not hold an empty string");
     }
     Ok(argv)
+}
+
+/// Reads the setting `spawn timeout` from `ROLEKIT_SPAWN_TIMEOUT_SECS`: whole seconds, at least 1.
+pub fn parse_spawn_timeout(raw: Option<&str>) -> Res<std::time::Duration> {
+    let Some(raw) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(spawn_command::DEFAULT_LIMIT);
+    };
+    match raw.parse::<u64>() {
+        Ok(secs) if secs > 0 => Ok(std::time::Duration::from_secs(secs)),
+        _ => fail(
+            USAGE,
+            format!(
+                "ROLEKIT_SPAWN_TIMEOUT_SECS must be a whole number of seconds above 0, got {raw:?}"
+            ),
+        ),
+    }
 }
 
 /// What the event source remembers of one live agent between two polls.
@@ -477,6 +502,8 @@ impl ShellDaemon {
             bin: bin.to_string(),
             state: None,
             spawn_command: Vec::new(),
+            spawn_timeout: spawn_command::DEFAULT_LIMIT,
+            spawn_setting_error: None,
         }
     }
 
@@ -488,12 +515,26 @@ impl ShellDaemon {
         self
     }
 
+    /// Setting `spawn timeout`: the longest a `spawn command` may run (default 120 s).
+    pub fn with_spawn_timeout(mut self, limit: std::time::Duration) -> ShellDaemon {
+        self.spawn_timeout = limit;
+        self
+    }
+
+    /// A bad spawn setting: every `run` refuses with `why`; the other calls work.
+    pub fn with_spawn_setting_error(mut self, why: String) -> ShellDaemon {
+        self.spawn_setting_error = Some(why);
+        self
+    }
+
     /// Like `new`, with a state directory for the event source (`events`).
     pub fn with_state(bin: &str, dir: &Path) -> ShellDaemon {
         ShellDaemon {
             bin: bin.to_string(),
             state: Some(dir.to_path_buf()),
             spawn_command: Vec::new(),
+            spawn_timeout: spawn_command::DEFAULT_LIMIT,
+            spawn_setting_error: None,
         }
     }
 
@@ -657,6 +698,13 @@ impl ShellDaemon {
     /// label, including archived agents (`-a`, G-11). An id with no such agent goes to paseo as
     /// it is.
     fn agent_id(&self, session: &str) -> Res<String> {
+        Ok(self
+            .find_agent(session)?
+            .unwrap_or_else(|| session.to_string()))
+    }
+
+    /// The agent that carries the `rolekit_session` label of `session`, if any.
+    fn find_agent(&self, session: &str) -> Res<Option<String>> {
         let want = format!("{SESSION_LABEL}={session}");
         let text = self.sh(&["ls", "-g", "-a", "--json"])?;
         let v: serde_json::Value =
@@ -670,7 +718,47 @@ impl ShellDaemon {
                     .flatten()
             })
         });
-        Ok(found.unwrap_or_else(|| session.to_string()))
+        Ok(found)
+    }
+
+    fn archive_agent(&self, agent: &str) -> Res<()> {
+        self.mark_ours(agent)?;
+        match self.sh(&["archive", agent]) {
+            Ok(_) => Ok(()),
+            Err(e) if e.msg.to_lowercase().contains("already archived") => Ok(()),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// Runs the `spawn command` and confirms its agent by the `rolekit_session` label: later calls
+    /// find a session by that label only. A spawn that fails leaves no agent live; the cleanup is
+    /// best effort and never replaces the reason of the refusal.
+    fn run_wrapped(&self, prog: &str, lead: &[String], flags: &[String], session: &str) -> Res<()> {
+        let printed = match spawn_command::run(prog, lead, flags, self.spawn_timeout) {
+            Ok(printed) => printed,
+            Err(e) => {
+                if let Ok(Some(agent)) = self.find_agent(session) {
+                    let _ = self.archive_agent(&agent);
+                }
+                return Err(e);
+            }
+        };
+        let failed = match self.find_agent(session) {
+            Ok(Some(_)) => return Ok(()),
+            Ok(None) => fail(
+                DRIFT,
+                format!(
+                    "spawn command {prog}: no agent carries {SESSION_LABEL}={session}; \
+                     the wrapper did not forward --label"
+                ),
+            ),
+            Err(e) => Err(e),
+        };
+        // Noise on stdout is no id: it must not reach paseo as a flag or as several words.
+        if !printed.starts_with('-') && !printed.contains(char::is_whitespace) {
+            let _ = self.archive_agent(&printed);
+        }
+        failed
     }
 
     /// Live paseo agents as `(rolekit_session_or_agent_id, paseo_agent_id)`.
@@ -688,30 +776,6 @@ impl ShellDaemon {
                 Some((session, agent))
             })
             .collect())
-    }
-
-    /// Runs the `spawn command`; stdout passes through, a non-zero exit is a refusal.
-    fn sh_spawn_command(&self, prog: &str, lead: &[String], flags: &[String]) -> Res<String> {
-        let out = std::process::Command::new(prog)
-            .args(lead)
-            .args(flags)
-            .output()
-            .or_else(|e| fail(ERR, format!("spawn command {prog}: {e}")))?;
-        if !out.status.success() {
-            return fail(
-                ERR,
-                format!(
-                    "spawn command {prog} refused the spawn ({}): {}",
-                    out.status,
-                    String::from_utf8_lossy(&out.stderr).trim()
-                ),
-            );
-        }
-        let agent = String::from_utf8_lossy(&out.stdout).trim().to_string();
-        if agent.is_empty() {
-            return fail(DRIFT, format!("spawn command {prog} printed no agent id"));
-        }
-        Ok(agent)
     }
 
     fn sh(&self, args: &[&str]) -> Res<String> {
@@ -752,6 +816,22 @@ fn session_of(labels: &[String]) -> Option<String> {
         .map(String::from)
 }
 
+/// The turn state of one `ls` row. A permission prompt (`waitingOn`) keeps the turn open; a turn
+/// that ended in `error` is not running. An unknown status says nothing.
+fn turn_state(row: &serde_json::Value) -> Option<(String, Busy)> {
+    let id = row.get("id")?.as_str()?;
+    let waiting = row.get("waitingOn").and_then(|n| n.as_u64()).unwrap_or(0) > 0;
+    let state = match row.get("status")?.as_str()? {
+        "closed" => Busy::Closed,
+        _ if waiting => Busy::Tool,
+        "running" => Busy::Running,
+        "idle" | "error" => Busy::Idle,
+        _ => return None,
+    };
+    let session = session_of(&parse_labels(row.get("labels"))).unwrap_or_else(|| id.into());
+    Some((session, state))
+}
+
 fn parse_labels(val: Option<&serde_json::Value>) -> Vec<String> {
     match val {
         Some(serde_json::Value::Object(m)) => m
@@ -772,6 +852,9 @@ impl Daemon for ShellDaemon {
     }
 
     fn run(&self, spec: &SpawnSpec) -> Res<String> {
+        if let Some(why) = &self.spawn_setting_error {
+            return fail(USAGE, why.clone());
+        }
         let mut owned: Vec<String> = vec!["run".into(), "--no-wait".into(), "-q".into()];
         if !spec.provider.is_empty() {
             owned.push("--provider".into());
@@ -816,15 +899,14 @@ impl Daemon for ShellDaemon {
                 .or_else(|e| fail(ERR, format!("{}: {e}", spec.prompt_path)))?
         };
         owned.push(prompt);
-        let agent = if let Some((prog, lead)) = self.spawn_command.split_first() {
+        if let Some((prog, lead)) = self.spawn_command.split_first() {
             // Setting `spawn command`: the flags of `paseo run` without the `run` word.
-            self.sh_spawn_command(prog, lead, &owned[1..])?
+            self.run_wrapped(prog, lead, &owned[1..], &session_env)?;
         } else {
             let refs: Vec<&str> = owned.iter().map(String::as_str).collect();
-            self.sh(&refs)?
-        };
-        if agent.trim().is_empty() {
-            return fail(DRIFT, "paseo run printed no agent id");
+            if self.sh(&refs)?.trim().is_empty() {
+                return fail(DRIFT, "paseo run printed no agent id");
+            }
         }
         Ok(session_env)
     }
@@ -851,6 +933,14 @@ impl Daemon for ShellDaemon {
                 Some(Listed { id, labels })
             })
             .collect())
+    }
+
+    fn turn_states(&self) -> Res<Vec<(String, Busy)>> {
+        let text = self.sh(&["ls", "-g", "--json"])?;
+        let v: serde_json::Value =
+            serde_json::from_str(&text).or_else(|e| fail(DRIFT, format!("paseo ls: {e}")))?;
+        let rows = v.as_array().cloned().unwrap_or_default();
+        Ok(rows.iter().filter_map(turn_state).collect())
     }
 
     fn inspect(&self, id: &str) -> Res<Inspected> {
@@ -925,12 +1015,7 @@ impl Daemon for ShellDaemon {
 
     fn archive(&self, id: &str) -> Res<()> {
         let agent = self.agent_id(id)?;
-        self.mark_ours(&agent)?;
-        match self.sh(&["archive", &agent]) {
-            Ok(_) => Ok(()),
-            Err(e) if e.msg.to_lowercase().contains("already archived") => Ok(()),
-            Err(e) => Err(e),
-        }
+        self.archive_agent(&agent)
     }
 
     fn set_labels(&self, id: &str, labels: &[String]) -> Res<()> {
@@ -1315,6 +1400,10 @@ impl<D: Daemon> Adapter for PaseoAdapter<D> {
 
     fn list(&self) -> Res<Vec<Listed>> {
         self.daemon.agents()
+    }
+
+    fn turn_states(&self) -> Res<Vec<(String, Busy)>> {
+        self.daemon.turn_states()
     }
 
     fn inspect(&self, id: &str) -> Res<Inspected> {

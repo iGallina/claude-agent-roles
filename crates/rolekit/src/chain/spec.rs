@@ -391,9 +391,18 @@ fn children_open_through_the_spawn_command_setting() {
     std::fs::set_permissions(&wrap, std::fs::Permissions::from_mode(0o755)).unwrap();
     let brief = dir.path().join("brief.md");
     std::fs::write(&brief, "do the task").unwrap();
-    // A stand-in `paseo`: the adapter asks it for its version only; a spawn never reaches it.
+    // A stand-in `paseo`: its version, and `ls` with the `rolekit_session` labels of the wrapper.
     let paseo = dir.path().join("paseo");
-    std::fs::write(&paseo, "#!/bin/sh\necho 0.22.2\n").unwrap();
+    std::fs::write(
+        &paseo,
+        format!(
+            "#!/bin/sh\n[ \"$1\" = ls ] || {{ echo 0.22.2; exit; }}\nprintf '['\n\
+             sed -n 's/^rolekit_session=\\(.*\\)/{{\"id\":\"\\1\",\"labels\":[\"rolekit_session=\\1\"]}},/p' '{d}/args.log'\n\
+             printf '{{}}]'\n",
+            d = dir.path().display()
+        ),
+    )
+    .unwrap();
     std::fs::set_permissions(&paseo, std::fs::Permissions::from_mode(0o755)).unwrap();
     let daemon = ShellDaemon::new(paseo.to_str().unwrap())
         .with_spawn_command(vec![wrap.to_str().unwrap().into(), "run".into()]);

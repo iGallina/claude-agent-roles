@@ -165,6 +165,10 @@ pub trait Adapter {
     }
     /// Live sessions with their labels.
     fn list(&self) -> Res<Vec<Listed>>;
+    /// The turn state of each session the harness lists (`Runner::turn_states`).
+    fn turn_states(&self) -> Res<Vec<(String, crate::ledger::wake::Busy)>> {
+        Ok(vec![])
+    }
     fn inspect(&self, id: &str) -> Res<Inspected>;
     /// Archiving an archived session is not an error.
     fn archive(&self, id: &str) -> Res<()>;

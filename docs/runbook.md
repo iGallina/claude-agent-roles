@@ -32,6 +32,8 @@ With no `roster.json` in `ROLEKIT_HOME`, `rolekit` loads `solo`. To use another 
 
 Each ephemeral role in a preset sets `done_when` to `true`. That is the generic accept-report command: `tick` archives the role after a `DONE` report. Replace `true` in your roster with the command that proves the report of that role; `tick` runs it as the operator and takes it from the roster only (`LIF-8`).
 
+An operator spawn (no `ROLEKIT_SESSION`) reports to the roster `parent` of the role. With one live holder of that type in the scope, the reports go to it. With several, the spawn is refused until `--reply-to <ROLE_KEY>` names one. With none, a parent that takes a bare key (for example `chief-of-staff`) keeps the reports waiting for its holder. A parent that needs an area is refused: spawn the parent first, so a `six-roles` fleet starts from the top of the chain.
+
 ## 4. Run the drills
 
 Each exits `0` offline.
