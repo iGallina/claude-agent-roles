@@ -21,6 +21,7 @@ const USAGE_TEXT: &str = "usage: rolekit <command>
   operator init                        create the operator token file (mode 0600, outside the home)
   sweep                                drop archived or gone ephemeral entries
   report ask answer escalate delegate pending ack send deliver status drill decided approval door   ledger verbs
+  chain start --id ID ...              worker, reviewer, fix loop, one report (chain start alone: usage)
   drill <name>                         blind-reader lost-reply deadlock-parent-child replace-holder spawn-gates closed-pool adapter desk-flood door-replay
   build [--check] [--root DIR]         generate role prompts and the PROTOCOL.md roster block
 key: <role> | <role>+<area> (ephemeral roles: <role>+<task name>)
@@ -64,6 +65,9 @@ fn tick(home: &std::path::Path, rest: &[String]) -> Res<i32> {
     };
     let runner = runner::from_env(home)?;
     for line in crate::ledger::cli::tick(home, runner.as_ref(), now)? {
+        println!("{line}");
+    }
+    for line in crate::chain::tick_home(home, runner.as_ref(), now)? {
         println!("{line}");
     }
     let at = clock::rfc3339(now);
@@ -390,6 +394,10 @@ fn run(args: &[String]) -> Res<i32> {
     }
     if cmd == "tick" {
         return tick(&home, rest);
+    }
+    if cmd == "chain" {
+        let runner = runner::from_env(&home)?;
+        return crate::chain::cli::run(&home, rest, runner.as_ref());
     }
     if cmd == "rotate" || cmd == "archive" {
         let runner = runner::from_env(&home)?;
