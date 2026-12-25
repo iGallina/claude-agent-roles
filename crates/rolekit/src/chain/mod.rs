@@ -69,6 +69,10 @@ fn open_step(l: &Ledger, s: &Spec, kind: Kind, round: i64) -> Res<()> {
             |r| r.get(0),
         )
         .map_err(db)?;
+    if kind == Kind::Reviewer {
+        // A verdict of an earlier round must not read as the verdict of this one.
+        let _ = std::fs::remove_file(&s.verdict_path);
+    }
     let key = child_key(&s.id, kind, round);
     let spec = SpawnSpec {
         role: key.clone(),
@@ -339,13 +343,79 @@ pub fn tick(l: &Ledger, probe: &dyn Probe, heads: &dyn Heads) -> Res<Vec<String>
     Ok(lines)
 }
 
+/// A reviewer verdict.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Verdict {
+    Approve,
+    Changes,
+}
+
+/// Reads the verdict file: line 1 `VERDICT: APPROVE|CHANGES`, line 2 `HEAD: <sha>`. `Err` carries the
+/// reason that wakes the owner: the file is missing, holds no verdict or more than one, has no head
+/// on line 2, or a verdict word that code does not know. Code reads these two lines and nothing else.
+pub fn read_verdict(path: &str) -> Result<(Verdict, String), &'static str> {
+    let text = std::fs::read_to_string(path).map_err(|_| "verdict-missing")?;
+    let lines: Vec<&str> = text.lines().map(str::trim).collect();
+    let verdicts = lines.iter().filter(|l| l.starts_with("VERDICT:")).count();
+    if verdicts > 1 {
+        return Err("two-verdicts");
+    }
+    let word = lines
+        .first()
+        .and_then(|l| l.strip_prefix("VERDICT:"))
+        .map(str::trim)
+        .ok_or("verdict-missing")?;
+    let head = lines
+        .get(1)
+        .and_then(|l| l.strip_prefix("HEAD:"))
+        .map(str::trim)
+        .filter(|h| !h.is_empty())
+        .ok_or("verdict-no-head")?;
+    let v = match word {
+        "APPROVE" => Verdict::Approve,
+        "CHANGES" => Verdict::Changes,
+        _ => return Err("verdict-unknown"),
+    };
+    Ok((v, head.to_string()))
+}
+
+/// A reviewer is done: compare its verdict file with the head of the branch. Anything but one
+/// verdict on the current head wakes the owner.
+fn judge(l: &Ledger, s: &Spec, step: &Step, heads: &dyn Heads) -> Res<Option<String>> {
+    let woke = |l: &Ledger, why: &'static str| -> Res<Option<String>> {
+        wake_owner(l, s, "error", why, None, None)?;
+        Ok(Some(format!("ALARM chain-{why} {}", s.id)))
+    };
+    let (verdict, head) = match read_verdict(&s.verdict_path) {
+        Ok(v) => v,
+        Err(why) => return woke(l, why),
+    };
+    if head != heads.head(&s.repo, &s.branch)? {
+        return woke(l, "stale-head");
+    }
+    match verdict {
+        Verdict::Approve => {
+            wake_owner(l, s, "report", "approved", Some("APPROVE"), Some("DONE"))?;
+            l.conn
+                .execute("UPDATE chains SET state = 'done' WHERE id = ?1", [&s.id])
+                .map_err(db)?;
+            Ok(Some(format!("REPORT chain {} APPROVE", s.id)))
+        }
+        Verdict::Changes => {
+            let _ = step;
+            open_step(l, s, Kind::Fix, 1)?;
+            Ok(None)
+        }
+    }
+}
+
 /// Moves the chain after a step ended with `status`.
 fn advance(
     l: &Ledger,
     s: &Spec,
     step: &Step,
     status: Status,
-    _heads: &dyn Heads,
+    heads: &dyn Heads,
 ) -> Res<Option<String>> {
     close_step(l, step, &format!("{status:?}"))?;
     match next(step.kind, status) {
@@ -353,10 +423,7 @@ fn advance(
             open_step(l, s, kind, step.round)?;
             Ok(None)
         }
-        Next::Verdict => {
-            wake_owner(l, s, "error", "no-verdict", None, None)?;
-            Ok(Some(format!("ALARM chain-no-verdict {}", s.id)))
-        }
+        Next::Verdict => judge(l, s, step, heads),
         Next::Wake(kind, why) => {
             let rs = (kind == "report").then_some("PARTIAL");
             wake_owner(l, s, kind, why, None, rs)?;

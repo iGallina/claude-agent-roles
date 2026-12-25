@@ -156,3 +156,135 @@ fn w2_the_tick_acts_on_each_status() {
         }
     }
 }
+
+/// A chain whose worker is done and whose reviewer step is open. Returns the world, the verdict
+/// file path and the time.
+fn at_review(dir: &tempfile::TempDir) -> (World, Spec) {
+    let w = World::new();
+    let mut s = spec();
+    s.verdict_path = dir.path().join("verdict").to_string_lossy().into();
+    start(&w.at(T0), &s).unwrap();
+    tick(
+        &w.at(T0 + 5),
+        &Script::of(vec![good("DONE")]),
+        &Head::at("h1"),
+    )
+    .unwrap();
+    assert_eq!(
+        w.n("SELECT COUNT(*) FROM chain_steps WHERE kind = 'reviewer'"),
+        1
+    );
+    (w, s)
+}
+
+fn review(w: &World, head: &str) {
+    tick(
+        &w.at(T0 + 10),
+        &Script::of(vec![good("DONE")]),
+        &Head::at(head),
+    )
+    .unwrap();
+}
+
+/// A verdict file: missing, two verdicts or another head wakes the owner; a correct one advances.
+#[test]
+fn verdict_file_missing_two_verdicts_or_another_head_wake_the_owner() {
+    let cases: [(&str, Option<&str>); 3] = [
+        ("missing", None),
+        (
+            "two verdicts",
+            Some("VERDICT: APPROVE\nHEAD: h1\nVERDICT: CHANGES\n"),
+        ),
+        ("another head", Some("VERDICT: APPROVE\nHEAD: h0\n")),
+    ];
+    for (name, text) in cases {
+        let dir = tempfile::tempdir().unwrap();
+        let (w, s) = at_review(&dir);
+        if let Some(t) = text {
+            std::fs::write(&s.verdict_path, t).unwrap();
+        }
+        review(&w, "h1");
+        assert_eq!(w.wakes(), 1, "{name}: one wake");
+        assert_eq!(
+            w.n("SELECT COUNT(*) FROM messages WHERE to_role = 'pm+x' AND verdict = 'APPROVE'"),
+            0,
+            "{name}: a stale or doubtful approval never passes"
+        );
+    }
+}
+
+#[test]
+fn a_correct_verdict_file_advances() {
+    let dir = tempfile::tempdir().unwrap();
+    let (w, s) = at_review(&dir);
+    std::fs::write(&s.verdict_path, "VERDICT: CHANGES\nHEAD: h1\n").unwrap();
+    review(&w, "h1");
+    assert_eq!(w.wakes(), 0, "CHANGES opens a fix step, no wake");
+    assert_eq!(
+        w.n("SELECT COUNT(*) FROM chain_steps WHERE kind = 'fix'"),
+        1
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let (w, s) = at_review(&dir);
+    std::fs::write(&s.verdict_path, "VERDICT: APPROVE\nHEAD: h1\n").unwrap();
+    review(&w, "h1");
+    assert_eq!(w.wakes(), 1, "APPROVE sends the one report");
+    assert_eq!(
+        w.n("SELECT COUNT(*) FROM messages WHERE to_role = 'pm+x' AND kind = 'report' AND verdict = 'APPROVE' AND report_state = 'DONE'"),
+        1
+    );
+    assert_eq!(w.n("SELECT COUNT(*) FROM chains WHERE state = 'done'"), 1);
+}
+
+/// W5: four bad outputs wake the owner, one good advances.
+#[test]
+fn w5_four_bad_outputs_wake_one_good_advances() {
+    let bad = [
+        Raw {
+            exit: Some(0),
+            stdout: "{not json".into(),
+            ..Raw::default()
+        },
+        Raw {
+            exit: Some(2),
+            stdout: "{\"status\":\"DONE\"}".into(),
+            ..Raw::default()
+        },
+        Raw {
+            exit: None,
+            timed_out: true,
+            ..Raw::default()
+        },
+        Raw {
+            exit: Some(0),
+            permission: true,
+            stdout: "{\"status\":\"DONE\"}".into(),
+            ..Raw::default()
+        },
+    ];
+    for r in bad {
+        let w = World::new();
+        start(&w.at(T0), &spec()).unwrap();
+        tick(&w.at(T0 + 5), &Script::of(vec![r.clone()]), &Head::at("h")).unwrap();
+        assert_eq!(w.wakes(), 1, "{r:?} wakes the owner");
+        assert_eq!(
+            w.n("SELECT COUNT(*) FROM chain_steps WHERE kind = 'reviewer'"),
+            0
+        );
+    }
+    let w = World::new();
+    start(&w.at(T0), &spec()).unwrap();
+    tick(
+        &w.at(T0 + 5),
+        &Script::of(vec![good("DONE")]),
+        &Head::at("h"),
+    )
+    .unwrap();
+    assert_eq!(
+        (
+            w.wakes(),
+            w.n("SELECT COUNT(*) FROM chain_steps WHERE kind = 'reviewer'")
+        ),
+        (0, 1)
+    );
+}
