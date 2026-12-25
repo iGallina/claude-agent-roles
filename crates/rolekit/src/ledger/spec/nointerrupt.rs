@@ -268,3 +268,34 @@ fn the_hold_ceiling_is_a_table_value() {
     assert!(TimingTable::parse(r#"{"hold_max":"soon"}"#).is_err());
     assert!(TimingTable::parse(r#"{"hold_max":7}"#).is_err());
 }
+
+#[test]
+fn a_cycle_break_leaves_the_vacancy_alarm_of_another_role_to_deliver() {
+    let w = World::new();
+    pair(&w);
+    put(&w, "report", "worker+a", "am+y", "queued", None);
+    put(&w, "ask", "pm+x", "worker+a", "acked", None);
+    let held = put(&w, "report", "worker+a", "pm+x", "queued", None);
+    wake::set_state(&w.l(), "pm+x", Busy::Running).unwrap();
+    let t = TimingTable::neutral();
+    let lines = tick_with(&w.l(), &t).unwrap();
+    assert_eq!(lines, vec![format!("ALARM wait-cycle ROW-{held}")]);
+    let d = deliver_with(&w.l(), &t).unwrap();
+    assert_eq!(d.alarms, vec!["ALARM no-holder am+y".to_string()]);
+}
+
+#[test]
+fn a_cycle_break_that_cannot_send_says_so() {
+    let w = World::new();
+    let (pm, _) = w.bind("pm+x", None, None, SCOPE);
+    w.bind("worker+a", Some("pm+x"), Some("pm+x"), SCOPE);
+    put(&w, "ask", "pm+x", "worker+a", "acked", None);
+    let held = put(&w, "report", "worker+a", "pm+x", "queued", None);
+    wake::set_state(&w.l(), "pm+x", Busy::Running).unwrap();
+    crate::runner::Runner::archive(&w.fake, &pm).unwrap();
+    let lines = tick_with(&w.l(), &TimingTable::neutral()).unwrap();
+    assert!(
+        lines.iter().any(|l| l.contains(&format!("row {held}: adapter send failed"))),
+        "{lines:?}"
+    );
+}

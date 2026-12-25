@@ -283,7 +283,10 @@ fn break_cycles(l: &Ledger, table: &TimingTable) -> Res<Vec<String>> {
             lines.push(format!("ALARM wait-cycle ROW-{id}"));
         }
     }
-    super::deliver::deliver_only(l, &release)?;
+    let d = super::deliver::deliver_only(l, &release)?;
+    lines.extend(d.alarms);
+    lines.extend(d.refused);
+    lines.extend(d.failed);
     Ok(lines)
 }
 
