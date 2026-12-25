@@ -23,7 +23,7 @@ pub const USAGE: &str =
   delegate --role <ROLE_KEY> --payload <P> [--re <ROW>]   to a child role (--re: the order it answers)
   pending | ack --id <ID>                                 rows for the caller role, receipts
   send --to-role <ROLE_KEY> --payload <P> [--scope S] [--origin F]   operator only
-  ingest --from-role <ROLE_KEY> --kind <KIND> [--task T] [--result R] [--to-role ROLE_KEY] [--payload P] [--key ID]   operator only
+  ingest --from-role <ROLE_KEY> --kind <KIND> [--task T] [--result R] [--to-role ROLE_KEY] [--payload P] [--key ID] [--generation N]   operator only
   state <ROLE_KEY> <running|tool|idle|closed>             operator only: the turn state of a holder
   deliver | status | drill lost-reply | deadlock-parent-child";
 
@@ -218,6 +218,7 @@ fn run(cmd: &str, rest: &[String], home: &Path, runner: &dyn Runner) -> Res<i32>
                 "--to-role",
                 "--payload",
                 "--key",
+                "--generation",
             ],
             &[],
         )?,
@@ -421,6 +422,18 @@ fn run(cmd: &str, rest: &[String], home: &Path, runner: &dyn Runner) -> Res<i32>
                     result: p.flags.get("--result").map(String::as_str),
                     payload: p.flags.get("--payload").map(String::as_str),
                     key: p.flags.get("--key").map(String::as_str),
+                    generation: p
+                        .flags
+                        .get("--generation")
+                        .map(|g| {
+                            g.parse().or_else(|_| {
+                                fail(
+                                    crate::error::USAGE,
+                                    format!("--generation {g:?} is not a number"),
+                                )
+                            })
+                        })
+                        .transpose()?,
                 },
             )?;
             println!("row {}", m.id);
@@ -452,8 +465,9 @@ fn run(cmd: &str, rest: &[String], home: &Path, runner: &dyn Runner) -> Res<i32>
             if matches!(who, Caller::Session(_)) {
                 return Err(refuse("VRB-4", "deliver is an operator command"));
             }
-            let d = deliver::deliver_with(&l, &super::wake::TimingTable::load(home)?)?;
-            for a in &d.alarms {
+            let (table, bad_table) = super::wake::TimingTable::load_or_neutral(home);
+            let d = deliver::deliver_with(&l, &table)?;
+            for a in bad_table.iter().chain(&d.alarms) {
                 println!("{a}");
             }
             for r in &d.refused {
@@ -497,7 +511,9 @@ pub fn tick(home: &Path, runner: &dyn Runner, now: i64) -> Res<Vec<String>> {
         events: &events,
         runner,
     };
-    let mut lines = super::tick::tick_with(&l, &super::wake::TimingTable::load(home)?)?;
+    let (table, bad_table) = super::wake::TimingTable::load_or_neutral(home);
+    let mut lines: Vec<String> = bad_table.into_iter().collect();
+    lines.extend(super::tick::tick_with(&l, &table)?);
     lines.extend(crate::origin::route_stale_waits(&l)?);
     Ok(lines)
 }
