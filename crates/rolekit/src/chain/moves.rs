@@ -51,9 +51,20 @@ pub fn tick(l: &Ledger, probe: &dyn Probe, heads: &dyn Heads) -> Res<Vec<String>
         .collect::<Result<_, _>>()
         .map_err(db)?;
     let mut lines = Vec::new();
-    for (id, _owner, _scope, json) in chains {
+    for (id, owner, scope, json) in chains {
         let Ok(s) = serde_json::from_str::<Spec>(&json) else {
-            lines.push(format!("ALARM chain {id}: its stored spec does not parse"));
+            // The columns name the owner; the report file needs the spec, so the row carries none.
+            let t = Target {
+                id: &id,
+                owner: &owner,
+                scope: &scope,
+                file: None,
+            };
+            let wake = Wake::new("error", "spec-unreadable");
+            match end(l, &t, None, wake) {
+                Ok(line) => lines.extend(line),
+                Err(e) => lines.push(format!("ALARM chain {id}: {}", e.msg)),
+            }
             continue;
         };
         match move_chain(l, &s, probe, heads) {
@@ -63,7 +74,7 @@ pub fn tick(l: &Ledger, probe: &dyn Probe, heads: &dyn Heads) -> Res<Vec<String>
                     detail: e.msg,
                     ..Wake::new("error", "chain-error")
                 };
-                match end(l, &s, None, wake) {
+                match end(l, &target(&s), None, wake) {
                     Ok(line) => lines.extend(line),
                     Err(e) => lines.push(format!("ALARM chain {id}: {}", e.msg)),
                 }
@@ -103,9 +114,9 @@ fn close(l: &Ledger, st: &Step, state: &str, result: &str) -> Res<bool> {
 
 /// Ends the chain with one wake, unless it already left `open` or its step moved. `at` is the step
 /// and the state the caller saw; `None` closes whatever step is not closed.
-fn end(l: &Ledger, s: &Spec, at: Option<(&Step, &str)>, wake: Wake) -> Res<Option<String>> {
+fn end(l: &Ledger, t: &Target, at: Option<(&Step, &str)>, wake: Wake) -> Res<Option<String>> {
     let done = write(l, || {
-        if !is_open(l, &s.id)? {
+        if !is_open(l, t.id)? {
             return Ok(None);
         }
         if let Some((step, state)) = at {
@@ -117,11 +128,11 @@ fn end(l: &Ledger, s: &Spec, at: Option<(&Step, &str)>, wake: Wake) -> Res<Optio
                 .execute(
                     "UPDATE chain_steps SET state = 'closed', result = ?2
                      WHERE chain = ?1 AND state <> 'closed'",
-                    params![s.id, wake.why],
+                    params![t.id, wake.why],
                 )
                 .map_err(db)?;
         }
-        wake_owner(l, &target(s), wake).map(Some)
+        wake_owner(l, t, wake).map(Some)
     })?;
     Ok(done.flatten())
 }
@@ -172,13 +183,13 @@ fn move_chain(l: &Ledger, s: &Spec, probe: &dyn Probe, heads: &dyn Heads) -> Res
         if moved + s.step_secs >= l.now {
             return Ok(None);
         }
-        return end(l, s, None, Wake::new("error", "no-open-step"));
+        return end(l, &target(s), None, Wake::new("error", "no-open-step"));
     };
     let late = step.deadline_at < l.now;
     match state.as_str() {
         "pending" if late => end(
             l,
-            s,
+            &target(s),
             Some((&step, "pending")),
             Wake::new("error", "not-opened"),
         ),
@@ -186,14 +197,19 @@ fn move_chain(l: &Ledger, s: &Spec, probe: &dyn Probe, heads: &dyn Heads) -> Res
         // A spawn in flight. Past the deadline it is lost: never start it again.
         "opening" if late => end(
             l,
-            s,
+            &target(s),
             Some((&step, "opening")),
             Wake::new("error", "not-opened"),
         ),
         "opening" => Ok(None),
         _ => match probe.observe(l, &step)? {
             Some(raw) => act(l, s, &step, raw, heads),
-            None if late => end(l, s, Some((&step, "open")), Wake::new("alarm", "deadline")),
+            None if late => end(
+                l,
+                &target(s),
+                Some((&step, "open")),
+                Wake::new("alarm", "deadline"),
+            ),
             None => Ok(None),
         },
     }

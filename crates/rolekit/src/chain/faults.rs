@@ -102,3 +102,16 @@ fn a_tick_that_another_tick_overtook_does_nothing() {
         assert_eq!((w.wakes(), w.n(REVIEWERS)), (0, 1));
     }
 }
+
+#[test]
+fn a_stored_spec_that_does_not_parse_wakes_the_owner_once() {
+    let w = World::new();
+    start(&w.at(T0), &spec()).unwrap();
+    w.conn
+        .execute("UPDATE chains SET spec_json = '{}'", [])
+        .unwrap();
+    tick(&w.at(T0 + 1), &LedgerProbe, &Head::at("h")).unwrap();
+    tick(&w.at(T0 + 2), &LedgerProbe, &Head::at("h")).unwrap();
+    assert_eq!(w.wakes(), 1);
+    assert_eq!(w.n("SELECT COUNT(*) FROM chains WHERE state = 'woken'"), 1);
+}
