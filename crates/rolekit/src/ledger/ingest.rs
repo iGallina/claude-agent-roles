@@ -22,9 +22,9 @@ pub struct Ingest<'a> {
     pub payload: Option<&'a str>,
     /// The id of the inbox message: a repeat with the same id returns the first row.
     pub key: Option<&'a str>,
-    /// The lease generation of the session that wrote the message. The bridge is asynchronous:
-    /// with none, the row takes the active lease of the role, else its newest one.
-    pub generation: Option<i64>,
+    /// The lease generation of the session that wrote the message: the bridge is asynchronous, and
+    /// the role may have a new holder by now.
+    pub generation: i64,
 }
 
 pub fn ingest(l: &Ledger, m: Ingest) -> Res<Msg> {
@@ -77,13 +77,7 @@ pub fn ingest(l: &Ledger, m: Ingest) -> Res<Msg> {
         return Ok(first);
     }
     // The bridge is late: the session may be gone, or the role may have a new holder.
-    let lease = match m.generation {
-        Some(g) => leases::at(l.conn, m.from_role, g)?,
-        None => match leases::active(l.conn, m.from_role)? {
-            Some(x) => Some(x),
-            None => leases::latest(l.conn, m.from_role)?,
-        },
-    };
+    let lease = leases::at(l.conn, m.from_role, m.generation)?;
     let Some(lease) = lease else {
         return Err(refuse(
             "KEY-5",

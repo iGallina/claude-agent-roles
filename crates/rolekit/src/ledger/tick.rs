@@ -2,12 +2,12 @@
 //! One alarm for each episode: the row remembers that it alarmed.
 use super::verbs::{NewMsg, enqueue};
 use super::wake::{self, TimingTable};
-use super::{Ledger, db};
+use super::{Ledger, db, stall};
 use crate::clock;
 use crate::error::Res;
 use crate::leases;
 use crate::runner::Agent;
-use rusqlite::{OptionalExtension, params};
+use rusqlite::params;
 
 /// Returns the alarm lines this tick raised, under the neutral timing table.
 pub fn tick(l: &Ledger) -> Res<Vec<String>> {
@@ -47,11 +47,12 @@ pub fn tick_with(l: &Ledger, table: &TimingTable) -> Res<Vec<String>> {
     Ok(lines)
 }
 
-/// W3: a child whose session ended, or whose turn the ledger records as idle or closed while it
-/// waits for nothing (`waits`), with no `report` that covers its newest order, gets one `stopped-no-report` row to its
-/// `reply_to_role`. The idempotency key makes a repeat tick insert nothing. More new rows for one
-/// owner in one tick than `burst_max` fold into one alarm: the extra rows are recorded `closed`, and
-/// the payload of the alarm names every stalled child.
+/// W3: a child whose session ended, or whose turn the ledger records as idle or closed while
+/// nothing will move it (`stall`), with no `report` that covers its newest order, gets one
+/// `stopped-no-report` row to its `reply_to_role`. The idempotency key makes a repeat tick insert
+/// nothing: one alarm for each order, or for each generation of a child with no order. More new
+/// rows for one owner in one tick than `burst_max` fold into one alarm: the extra rows are recorded
+/// `closed`, and the payload of the alarm names every stalled child.
 fn stopped_no_report(l: &Ledger, table: &TimingTable) -> Res<()> {
     let mut fresh: Vec<(leases::Lease, String)> = Vec::new();
     for lease in leases::active_children(l.conn)? {
@@ -59,27 +60,24 @@ fn stopped_no_report(l: &Ledger, table: &TimingTable) -> Res<()> {
             .holder_session_id
             .as_deref()
             .expect("an active lease has a holder");
+        let role = lease.role_key.as_str();
+        let first = stall::tenure(l, role, lease.generation)?;
         let ended = !matches!(l.runner.inspect(session)?, Agent::Live)
             || (matches!(
-                wake::recorded(l, &lease.role_key)?,
+                wake::recorded(l, role)?,
                 Some(wake::Busy::Idle | wake::Busy::Closed)
-            ) && !waits(l, &lease)?);
+            ) && !stall::excused(l, table, &lease, first)?);
         if !ended {
             continue;
         }
-        let order = newest_order(l, &lease)?;
-        if reported(l, &lease, order.as_ref())? {
+        let order = stall::newest_order(l, role, &lease.scope, first)?;
+        if stall::covered(l, role, first, order.as_ref(), false)? {
             continue;
         }
-        // One alarm for each episode: the order the child stalls on, else the idle turn.
-        let episode = match &order {
-            Some((id, _)) => Some(format!("order-{id}")),
-            None => wake::entry(l, &lease.role_key)?.map(|e| format!("since-{}", e.1)),
+        let key = match &order {
+            Some((id, _)) => format!("stopped-no-report:{role}:order-{id}"),
+            None => format!("stopped-no-report:{role}:{}", lease.generation),
         };
-        let mut key = format!("stopped-no-report:{}:{}", lease.role_key, lease.generation);
-        if let Some(e) = episode {
-            key = format!("{key}:{e}");
-        }
         if super::verbs::find_by_idempotency_key(l, &key)?.is_some() {
             continue;
         }
@@ -103,6 +101,16 @@ fn write_stalls(l: &Ledger, table: &TimingTable, fresh: &[(leases::Lease, String
         by_owner.entry(owner).or_default().push(f);
     }
     for (owner, stalls) in by_owner {
+        // The alarm's payload first: with no payload to name them, the extra rows stay `queued`.
+        let burst = (stalls.len() > table.burst_max).then(|| {
+            let (lease, key) = stalls[table.burst_max];
+            let path = burst_payload(l, key, &stalls);
+            if let Err(e) = &path {
+                l.events.record("alarm_raised", &lease.scope, &e.msg);
+            }
+            (lease, key, path.ok())
+        });
+        let fold = burst.as_ref().is_some_and(|b| b.2.is_some());
         for (i, (lease, key)) in stalls.iter().enumerate() {
             enqueue(
                 l,
@@ -114,7 +122,7 @@ fn write_stalls(l: &Ledger, table: &TimingTable, fresh: &[(leases::Lease, String
                     spawned_by_role: lease.spawned_by_role.as_deref(),
                     scope: &lease.scope,
                     generation: lease.generation,
-                    status: if i < table.burst_max {
+                    status: if i < table.burst_max || !fold {
                         "queued"
                     } else {
                         "closed"
@@ -124,11 +132,9 @@ fn write_stalls(l: &Ledger, table: &TimingTable, fresh: &[(leases::Lease, String
                 },
             )?;
         }
-        if stalls.len() <= table.burst_max {
+        let Some((lease, key, path)) = burst else {
             continue;
-        }
-        let (lease, key) = stalls[table.burst_max];
-        let path = burst_payload(l, key, &stalls)?;
+        };
         let akey = format!("burst:{key}");
         enqueue(
             l,
@@ -139,7 +145,7 @@ fn write_stalls(l: &Ledger, table: &TimingTable, fresh: &[(leases::Lease, String
                 scope: &lease.scope,
                 generation: lease.generation,
                 status: "queued",
-                payload_path: Some(&path),
+                payload_path: path.as_deref(),
                 idempotency_key: Some(&akey),
                 ..NewMsg::default()
             },
@@ -181,59 +187,6 @@ fn burst_payload(l: &Ledger, key: &str, stalls: &[&(leases::Lease, String)]) -> 
     Ok(path.to_string_lossy().into_owned())
 }
 
-/// The newest order to the child in this generation (a `delegate` or an `answer`): its id and,
-/// once delivered, the time of the delivery.
-fn newest_order(l: &Ledger, lease: &leases::Lease) -> Res<Option<(i64, Option<String>)>> {
-    l.conn
-        .query_row(
-            "SELECT m.id, d.at FROM messages m
-             LEFT JOIN message_records d ON d.message_id = m.id AND d.record = 'delivery' AND d.generation = ?2
-             WHERE m.to_role = ?1 AND m.scope = ?3 AND m.kind IN ('delegate','answer')
-               AND (m.status = 'queued' OR d.id IS NOT NULL)
-             ORDER BY m.id DESC LIMIT 1",
-            params![lease.role_key, lease.generation, lease.scope],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )
-        .optional()
-        .map_err(db)
-}
-
-/// A `report` of this generation that covers the order: newer than the order, and not made before
-/// the order reached the child (a held order arrives after the report of the earlier task).
-fn reported(l: &Ledger, lease: &leases::Lease, order: Option<&(i64, Option<String>)>) -> Res<bool> {
-    let (id, arrived) = order.map_or((0, None), |o| (o.0, o.1.as_deref()));
-    l.conn
-        .query_row(
-            "SELECT EXISTS (SELECT 1 FROM messages WHERE kind = 'report' AND from_role = ?1
-                    AND generation = ?2 AND id > ?3 AND (?4 IS NULL OR created_at >= ?4))",
-            params![lease.role_key, lease.generation, id, arrived],
-            |r| r.get(0),
-        )
-        .map_err(db)
-}
-
-/// An idle child that waits as designed. It waits for: the reply to an `ask` of this generation;
-/// what follows its `blocked`, `decision` or `escalate`, until a newer row reaches it; a row on its
-/// way to it (`queued`, or delivered after its turn ended and not acked); or a child of its own.
-fn waits(l: &Ledger, lease: &leases::Lease) -> Res<bool> {
-    l.conn
-        .query_row(
-            "SELECT EXISTS (SELECT 1 FROM messages m WHERE m.from_role = ?1 AND m.generation = ?2
-                    AND m.status IN ('queued','delivered','acked')
-                    AND (m.kind = 'ask' OR (m.kind IN ('blocked','decision','escalate')
-                         AND NOT EXISTS (SELECT 1 FROM messages n WHERE n.to_role = ?1 AND n.id > m.id))))
-             OR EXISTS (SELECT 1 FROM messages m WHERE m.to_role = ?1 AND (m.status = 'queued'
-                    OR (m.status = 'delivered' AND EXISTS (SELECT 1 FROM message_records d
-                        JOIN agent_state s ON s.role_key = ?1
-                        WHERE d.message_id = m.id AND d.record = 'delivery' AND d.generation = ?2
-                          AND d.at >= s.since))))
-             OR EXISTS (SELECT 1 FROM leases c WHERE c.state = 'active' AND c.reply_to_role = ?1)",
-            params![lease.role_key, lease.generation],
-            |r| r.get(0),
-        )
-        .map_err(db)
-}
-
 /// A3: the wait-for graph. An edge is an open one-way ask, from the asker to the role it waits on.
 /// A held row is no wait. A busy holder whose own ask leads, ask by ask, to the sender of a held
 /// row waits for that row and holds it with its turn: it is delivered now, with one alarm for the
@@ -261,7 +214,7 @@ fn break_cycles(l: &Ledger, table: &TimingTable) -> Res<Vec<String>> {
     let mut release = std::collections::BTreeSet::new();
     for m in &held {
         let (from, to) = (m.from_role.as_str(), m.to_role.as_deref().expect("target"));
-        if from != to && wake::holds(l, table, to)? && reaches(&edges, to, from) {
+        if from != to && wake::state(l, to)?.is_busy() && reaches(&edges, to, from) {
             release.insert(m.id);
         }
     }

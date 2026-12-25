@@ -7,6 +7,7 @@ pub mod cli;
 pub mod deliver;
 pub mod drill;
 pub mod ingest;
+pub(crate) mod stall;
 pub mod status;
 pub mod tick;
 pub mod traits;

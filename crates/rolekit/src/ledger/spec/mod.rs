@@ -7,6 +7,7 @@ mod key;
 mod lease;
 mod msg;
 mod nointerrupt;
+mod stall;
 mod status;
 mod store;
 mod verbs;
