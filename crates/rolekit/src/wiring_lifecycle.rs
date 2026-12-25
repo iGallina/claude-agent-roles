@@ -445,11 +445,15 @@ impl crate::lifecycle::observe::Observer for Observation<'_> {
         let live = detail.state == crate::runner::Agent::Live;
         // LIF-8: a live holder whose last turn failed cannot take a turn. An adapter with no
         // event source returns none, and the holder reads healthy.
-        let failed = self.runner.observe(0).is_ok_and(|(events, _)| {
+        // The `paseo` event log is read once for each tick by `drain_events`; its failed turns
+        // reach this check through `inspect_detail` (`Status`), not through a replay from 0.
+        let paseo = self.runner.capabilities().adapter == "paseo";
+        let seen = self.runner.observe(0).is_ok_and(|(events, _)| {
             events.iter().any(
                 |e| matches!(e, crate::adapters::Obs::TurnFailure { session: s } if s == session),
             )
         });
+        let failed = seen && !paseo;
         Ok(crate::lifecycle::observe::Obs {
             context_used: detail.context_size,
             can_take_turn: live && detail.turn_healthy && !failed,
@@ -466,6 +470,46 @@ pub fn policy(roster: &Roster) -> crate::lifecycle::observe::Policy {
         }
     }
     p
+}
+
+/// The `paseo` event source, once for each tick: the events after the cursor in
+/// `<home>/paseo-events/cursor`, one line each, and the cursor moves on. Other adapters print none.
+pub fn drain_events(
+    home: &std::path::Path,
+    runner: &dyn crate::runner::Runner,
+) -> Res<Vec<String>> {
+    if runner.capabilities().adapter != "paseo" {
+        return Ok(vec![]);
+    }
+    let file = home.join("paseo-events").join("cursor");
+    let cursor: u64 = std::fs::read_to_string(&file)
+        .ok()
+        .and_then(|t| t.trim().parse().ok())
+        .unwrap_or(0);
+    let (events, next) = runner.observe(cursor)?;
+    if next != cursor {
+        if let Some(dir) = file.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        std::fs::write(&file, next.to_string()).or_else(|e| {
+            crate::error::fail(crate::error::ERR, format!("{}: {e}", file.display()))
+        })?;
+    }
+    use crate::adapters::Obs;
+    Ok(events
+        .iter()
+        .map(|e| match e {
+            Obs::ManualArchive { session } => format!("observed manual-archive {session}"),
+            Obs::TurnFailure { session } => format!("observed turn-failure {session}"),
+            Obs::ExitNoReport { session } => format!("observed stopped {session}"),
+            Obs::PermissionPrompt {
+                session, age_secs, ..
+            } => {
+                format!("observed permission-prompt {session} {age_secs}s")
+            }
+            Obs::UnsupportedModel { model } => format!("observed unsupported-model {model}"),
+        })
+        .collect())
 }
 
 /// The lifecycle part of `rolekit tick` over the store of `home`.

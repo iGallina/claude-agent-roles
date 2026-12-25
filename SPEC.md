@@ -35,7 +35,7 @@ This table is the single source for every name that code shares. A builder MUST 
 | Event kind | `beat_ok`, `beat_fail`, `needs_hands`, `alarm_raised`, `alarm_suppressed`, `recovered`, `refused` | Column `events.kind`. Later phases add kinds. They never rename these. |
 | Monitor output | `ALARM <name> <state>`, `RECOVERED <name> <proof>` | One line of `tick` or `beat` stdout for each episode start and each episode end. |
 | Session labels | `role`, `spawned_by_role`, `scope` | The adapter attaches all three at `spawn`. |
-| Capability level | `enforced`, `detected`, `open` | One level for each verb: `spawn`, `send`, `report`, `rotate`, `archive`, `gate`. `enforced` = a harness hook denies a call that does not pass through `rolekit`. `detected` = `tick` finds the effect in one tick and raises one alarm. `open` = neither. |
+| Capability level | `enforced`, `detected`, `open` | One level for each verb: `spawn`, `send`, `report`, `rotate`, `archive`, `gate`. `enforced` = a harness hook denies a call that does not pass through `rolekit`. `detected` = `tick` finds the effect in one tick and raises one alarm. `open` = neither. The `paseo` adapter declares `rotate` (failed turn) and `archive` (archive outside `rolekit`) as `detected`: it diffs `paseo ls -g --json` in each tick. Its other verbs are `open`. |
 | Tables | `leases`, `messages`, `monitors`, `pools`, `events`, `desk_items` | One SQLite file under `ROLEKIT_HOME`. Each row of each table has a non-empty `scope`. |
 | Desk item | `key`, `scope`, `project`, `kind`, `state`, `title`, `description`, `options`, `door`, `priority`, `due_at`, `latest_safe_answer_at`, `assignee`, `reporter`, `labels`, `notes`, `est_minutes`, `links`, `dedupe_key`, `origin_order_id`, `filter_evidence`, `created_at`, `updated_at` | One row of `desk_items` (Phase 5, Section 12.6). `kind` is `decision` or `hands`. `filter_evidence` is `hands` or `owner-only`. |
 | Desk item `state` | `admitted`, `advisor_review`, `owner_queue`, `decided`, `awaiting_receipt`, `closed`, `withdrawn`, `superseded`, `expired` | Closed set. |
@@ -434,7 +434,7 @@ Three adapters ship: `fake` (tests and drills), `paseo` (a harness with a daemon
 |---|---|---|---|
 | RUN-1 | CODE | 1 | The `fake` adapter MUST implement the six calls in memory, with no account, no network and no model. |
 | RUN-2 | CODE | 1 | Adapter `spawn` MUST attach the labels `role`, `spawned_by_role`, `scope`, and set `ROLEKIT_SESSION`. |
-| ADP-1 | CODE | 5 | Each adapter MUST declare one capability level for each verb: `spawn`, `send`, `report`, `rotate`, `archive`, `gate`. Each adapter MUST pin its runner version. |
+| ADP-1 | CODE | 5 | Each adapter MUST declare one capability level for each verb: `spawn`, `send`, `report`, `rotate`, `archive`, `gate`. Each adapter MUST list the runner versions it was tested against, each with a recorded fixture set, and MUST refuse any other version with an `ADP-1` error that names the nearest tested version. |
 | ADP-2 | CODE | 5 | The conformance suite MUST pass on `fake` and on `cli`. |
 | ADP-3 | CODE | 5 | The `paseo` adapter MUST pass a replay of recorded observations with no daemon, and MUST send nothing to a `retired` session. |
 | ADP-4 | CODE | 5 | `rolekit doctor` MUST print the capability level of each verb and the installed SHA against the repository head. It MUST print each literal session id outside `leases`, each lease with no session and each session with no lease. It MUST print the count and the oldest age of open desk items. |

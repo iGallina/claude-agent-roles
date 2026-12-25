@@ -559,7 +559,8 @@ pub fn from_env(home: &std::path::Path) -> Res<Box<dyn Runner>> {
                 .ok()
                 .filter(|s| !s.trim().is_empty())
                 .unwrap_or_else(|| "paseo".into());
-            let daemon = crate::adapters::paseo::ShellDaemon::new(&bin);
+            let daemon =
+                crate::adapters::paseo::ShellDaemon::with_state(&bin, &home.join("paseo-events"));
             let adapter = crate::adapters::paseo::PaseoAdapter::with_home(
                 daemon,
                 BTreeMap::new(),

@@ -14,17 +14,71 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-/// The `paseo` CLI version this adapter was written against.
-pub const PINNED_RUNNER: &str = "0.18.2";
+/// Every `paseo` CLI version this adapter accepts. A version is listed only with a recorded
+/// fixture set under `fixtures/<version>/` (`ADP-1`). Add one with the steps in
+/// `docs/adapter-guide.md`.
+pub const TESTED_RUNNERS: &[&str] = &["0.18.2", "0.22.2"];
+/// The newest tested version. `doctor` prints it, and the fixture replay is recorded against it.
+pub const PINNED_RUNNER: &str = "0.22.2";
 /// A permission prompt older than this many seconds becomes one `BLOCKED` row (`PRE-2`).
 pub const PROMPT_LIMIT_SECS: u64 = 600;
-pub const FIXTURE: &str = include_str!("fixture.json");
+/// The replay fixture of the first tested version.
+pub const FIXTURE: &str = include_str!("fixtures/0.18.2/observations.json");
 
-/// `ShellDaemon::events` reads no live event stream from the `paseo` CLI, so every verb without a
-/// live detector declares `open` (`ADP-1`, `ADP-5`, F-72). Raise a level only when its detector or
-/// hook ships with a test.
+/// One recorded file of a tested version: `observations.json`, and for 0.22.2 also `version.txt`,
+/// `ls.json`, `ls-all.json`, `inspect.json` and `logs.json`. `None` for a version or file with no
+/// record.
+pub fn fixture(version: &str, name: &str) -> Option<&'static str> {
+    Some(match (version, name) {
+        ("0.18.2", "observations.json") => FIXTURE,
+        ("0.22.2", "observations.json") => include_str!("fixtures/0.22.2/observations.json"),
+        ("0.22.2", "version.txt") => include_str!("fixtures/0.22.2/version.txt"),
+        ("0.22.2", "ls.json") => include_str!("fixtures/0.22.2/ls.json"),
+        ("0.22.2", "ls-all.json") => include_str!("fixtures/0.22.2/ls-all.json"),
+        ("0.22.2", "inspect.json") => include_str!("fixtures/0.22.2/inspect.json"),
+        ("0.22.2", "logs.json") => include_str!("fixtures/0.22.2/logs.json"),
+        _ => return None,
+    })
+}
+
+fn version_key(v: &str) -> Option<(u64, u64, u64)> {
+    let mut parts = v.trim().trim_start_matches('v').split('.');
+    let mut next = || parts.next()?.parse::<u64>().ok();
+    Some((next()?, next()?, next()?))
+}
+
+/// The tested version nearest to `reported`, for the `ADP-1` refusal text. A text that is not a
+/// version gives the newest tested one.
+pub fn nearest_tested(reported: &str) -> &'static str {
+    let flat = |(a, b, c): (u64, u64, u64)| a * 1_000_000 + b * 1_000 + c;
+    let newest = TESTED_RUNNERS[TESTED_RUNNERS.len() - 1];
+    let Some(want) = reported.split_whitespace().find_map(version_key).map(flat) else {
+        return newest;
+    };
+    TESTED_RUNNERS
+        .iter()
+        .copied()
+        .min_by_key(|t| version_key(t).map(flat).unwrap_or(u64::MAX).abs_diff(want))
+        .unwrap_or(newest)
+}
+
+/// `ShellDaemon::events` diffs snapshots of `paseo ls`. It detects an archive outside `rolekit`
+/// (`archive`) and a failed turn (`rotate`), each with a test. Every verb without a detector
+/// declares `open` (`ADP-1`, `ADP-5`, F-72). Raise a level only when its detector or hook ships
+/// with a test. Order: spawn, send, report, rotate, archive, gate.
 pub fn capabilities() -> Capabilities {
-    Capabilities::new("paseo", PINNED_RUNNER, [Level::Open; 6])
+    Capabilities::new(
+        "paseo",
+        PINNED_RUNNER,
+        [
+            Level::Open,
+            Level::Open,
+            Level::Open,
+            Level::Detected,
+            Level::Detected,
+            Level::Open,
+        ],
+    )
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -360,18 +414,213 @@ impl Daemon for Replay {
     }
 }
 
-/// The pinned `paseo` CLI. A different version is refused, because the observation shapes are
-/// recorded against `PINNED_RUNNER`. This daemon reads no event stream from the CLI: `events` is
+/// The tested `paseo` CLI. A version outside `TESTED_RUNNERS` is refused, because the observation
+/// shapes are recorded against those versions. This daemon reads no event stream from the CLI: `events` is
 /// empty, which is why the levels in [`capabilities`] stay `detected` and `open`.
 pub struct ShellDaemon {
     bin: String,
+    /// Where the snapshot and the event log live. None: `events` returns nothing.
+    state: Option<PathBuf>,
+}
+
+/// What the event source remembers of one live agent between two polls.
+#[derive(Debug, Clone, Default, serde::Serialize, Deserialize)]
+#[serde(default)]
+struct Seen {
+    status: String,
+    session: String,
+    wait_since: Option<i64>,
+    prompted: bool,
+}
+
+#[derive(Debug, Clone, Default, serde::Serialize, Deserialize)]
+#[serde(default)]
+struct Snapshot {
+    agents: BTreeMap<String, Seen>,
+    /// Agents that `rolekit` itself archived: their leaving the list is no event.
+    ours: Vec<String>,
+    seq: u64,
+    started: bool,
+}
+
+#[derive(Debug, serde::Serialize, Deserialize)]
+struct Logged {
+    seq: u64,
+    kind: String,
+    session: String,
+    age_secs: u64,
 }
 
 impl ShellDaemon {
     pub fn new(bin: &str) -> ShellDaemon {
         ShellDaemon {
             bin: bin.to_string(),
+            state: None,
         }
+    }
+
+    /// Like `new`, with a state directory for the event source (`events`).
+    pub fn with_state(bin: &str, dir: &Path) -> ShellDaemon {
+        ShellDaemon {
+            bin: bin.to_string(),
+            state: Some(dir.to_path_buf()),
+        }
+    }
+
+    fn load_snapshot(dir: &Path) -> Res<Snapshot> {
+        match std::fs::read_to_string(dir.join("snapshot.json")) {
+            Ok(t) => serde_json::from_str(&t).or_else(|e| {
+                fail(
+                    DRIFT,
+                    format!("{}: {e}", dir.join("snapshot.json").display()),
+                )
+            }),
+            Err(_) => Ok(Snapshot::default()),
+        }
+    }
+
+    /// Read `paseo ls -g --json` once and diff it against the stored snapshot at time `now`
+    /// (seconds). Each change appends rows to `events.jsonl`. The first poll is a baseline and
+    /// appends nothing.
+    pub fn poll(&self, now: i64) -> Res<()> {
+        let Some(dir) = &self.state else {
+            return Ok(());
+        };
+        std::fs::create_dir_all(dir).or_else(|e| fail(ERR, format!("{}: {e}", dir.display())))?;
+        let text = self.sh(&["ls", "-g", "--json"])?;
+        let v: serde_json::Value =
+            serde_json::from_str(&text).or_else(|e| fail(DRIFT, format!("paseo ls: {e}")))?;
+        let mut snap = Self::load_snapshot(dir)?;
+        let mut cur: BTreeMap<String, Seen> = BTreeMap::new();
+        for r in v.as_array().cloned().unwrap_or_default() {
+            let Some(id) = r.get("id").and_then(|i| i.as_str()) else {
+                continue;
+            };
+            let session = session_of(&parse_labels(r.get("labels"))).unwrap_or_else(|| id.into());
+            let status = r
+                .get("status")
+                .and_then(|s| s.as_str())
+                .unwrap_or("")
+                .to_string();
+            let waiting = r.get("waitingOn").and_then(|n| n.as_u64()).unwrap_or(0) > 0;
+            let old = snap.agents.get(id);
+            let wait_since = if waiting {
+                Some(old.and_then(|o| o.wait_since).unwrap_or(now))
+            } else {
+                None
+            };
+            let prompted = waiting && old.is_some_and(|o| o.prompted);
+            cur.insert(
+                id.to_string(),
+                Seen {
+                    status,
+                    session,
+                    wait_since,
+                    prompted,
+                },
+            );
+        }
+        let mut rows: Vec<(&str, String, u64)> = Vec::new();
+        if snap.started {
+            for (id, old) in &snap.agents {
+                match cur.get(id) {
+                    None if !snap.ours.contains(id) => {
+                        rows.push(("manual_archive", old.session.clone(), 0));
+                    }
+                    None => {}
+                    Some(new) => {
+                        if new.status == "error" && old.status != "error" {
+                            rows.push(("turn_failure", new.session.clone(), 0));
+                        } else if old.status == "running"
+                            && matches!(new.status.as_str(), "idle" | "closed")
+                        {
+                            rows.push(("exit_no_report", new.session.clone(), 0));
+                        }
+                    }
+                }
+            }
+            for new in cur.values_mut() {
+                if let (Some(since), false) = (new.wait_since, new.prompted) {
+                    let age = (now - since).max(0) as u64;
+                    if age > PROMPT_LIMIT_SECS {
+                        new.prompted = true;
+                        rows.push(("permission_prompt", new.session.clone(), age));
+                    }
+                }
+            }
+        }
+        snap.ours.retain(|id| cur.contains_key(id));
+        snap.agents = cur;
+        snap.started = true;
+        if !rows.is_empty() {
+            use std::io::Write;
+            let mut f = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(dir.join("events.jsonl"))
+                .or_else(|e| fail(ERR, format!("events.jsonl: {e}")))?;
+            for (kind, session, age_secs) in rows {
+                snap.seq += 1;
+                let row = Logged {
+                    seq: snap.seq,
+                    kind: kind.into(),
+                    session,
+                    age_secs,
+                };
+                writeln!(f, "{}", serde_json::to_string(&row).unwrap_or_default())
+                    .or_else(|e| fail(ERR, format!("events.jsonl: {e}")))?;
+            }
+        }
+        let tmp = dir.join("snapshot.json.tmp");
+        std::fs::write(&tmp, serde_json::to_string(&snap).unwrap_or_default())
+            .and_then(|_| std::fs::rename(&tmp, dir.join("snapshot.json")))
+            .or_else(|e| fail(ERR, format!("snapshot.json: {e}")))
+    }
+
+    /// The logged events after `cursor` and the next cursor. It runs no poll.
+    pub fn read_events(&self, cursor: u64) -> Res<(Vec<Obs>, u64)> {
+        let Some(dir) = &self.state else {
+            return Ok((vec![], cursor));
+        };
+        let text = std::fs::read_to_string(dir.join("events.jsonl")).unwrap_or_default();
+        let mut next = cursor;
+        let mut out = Vec::new();
+        for row in text
+            .lines()
+            .filter_map(|l| serde_json::from_str::<Logged>(l).ok())
+            .filter(|r| r.seq > cursor)
+        {
+            next = next.max(row.seq);
+            let session = row.session;
+            out.push(match row.kind.as_str() {
+                "manual_archive" => Obs::ManualArchive { session },
+                "turn_failure" => Obs::TurnFailure { session },
+                "exit_no_report" => Obs::ExitNoReport { session },
+                "permission_prompt" => Obs::PermissionPrompt {
+                    session,
+                    age_secs: row.age_secs,
+                    call: String::new(),
+                },
+                _ => continue,
+            });
+        }
+        Ok((out, next))
+    }
+
+    fn mark_ours(&self, agent: &str) -> Res<()> {
+        let Some(dir) = &self.state else {
+            return Ok(());
+        };
+        std::fs::create_dir_all(dir).or_else(|e| fail(ERR, format!("{}: {e}", dir.display())))?;
+        let mut snap = Self::load_snapshot(dir)?;
+        if !snap.ours.iter().any(|a| a == agent) {
+            snap.ours.push(agent.to_string());
+        }
+        std::fs::write(
+            dir.join("snapshot.json"),
+            serde_json::to_string(&snap).unwrap_or_default(),
+        )
+        .or_else(|e| fail(ERR, format!("snapshot.json: {e}")))
     }
 
     /// The paseo agent id of a rolekit session: the agent that carries its `rolekit_session`
@@ -523,7 +772,10 @@ impl Daemon for ShellDaemon {
 
     fn message(&self, id: &str, text: &str) -> Res<()> {
         let agent = self.agent_id(id)?;
-        self.sh(&["send", "--no-wait", &agent, text]).map(|_| ())
+        // `queue` waits for a running turn to end. The default for a person is `interrupt`, which
+        // breaks the turn.
+        self.sh(&["send", "--no-wait", "--behavior", "queue", &agent, text])
+            .map(|_| ())
     }
 
     fn agents(&self) -> Res<Vec<Listed>> {
@@ -559,13 +811,20 @@ impl Daemon for ShellDaemon {
         };
         let v: serde_json::Value =
             serde_json::from_str(&text).or_else(|e| fail(DRIFT, format!("paseo inspect: {e}")))?;
-        let status_str = v
-            .get("status")
+        // `paseo inspect --json` prints PascalCase keys (0.22.x). The lowercase keys stay for the
+        // older shape.
+        let key = |a: &str, b: &str| v.get(a).or_else(|| v.get(b));
+        let status_str = key("Status", "status")
             .or_else(|| v.get("state"))
             .and_then(|s| s.as_str())
             .unwrap_or("live")
             .to_lowercase();
+        let archived_flag = key("Archived", "archived")
+            .and_then(|b| b.as_bool())
+            .unwrap_or(false)
+            || key("ArchivedAt", "archivedAt").is_some_and(|t| !t.is_null());
         let state = match status_str.as_str() {
+            _ if archived_flag => Agent::Archived,
             "archived" | "deleted" => Agent::Archived,
             "not_found" | "notfound" => Agent::NotFound,
             _ => Agent::Live,
@@ -607,6 +866,7 @@ impl Daemon for ShellDaemon {
 
     fn archive(&self, id: &str) -> Res<()> {
         let agent = self.agent_id(id)?;
+        self.mark_ours(&agent)?;
         match self.sh(&["archive", &agent]) {
             Ok(_) => Ok(()),
             Err(e) if e.msg.to_lowercase().contains("already archived") => Ok(()),
@@ -629,7 +889,10 @@ impl Daemon for ShellDaemon {
     }
 
     fn events(&self, cursor: u64) -> Res<(Vec<Obs>, u64)> {
-        Ok((vec![], cursor))
+        if self.state.is_some() {
+            self.poll(crate::clock::now_secs()?)?;
+        }
+        self.read_events(cursor)
     }
 
     /// F-101 (DSK-26): read the latest assistant text entry of each live agent via `paseo logs`.
@@ -705,7 +968,7 @@ fn extract_last_assistant_text(raw: &str) -> Option<String> {
 fn version_matches(reported: &str) -> bool {
     reported
         .split_whitespace()
-        .any(|tok| tok.trim_start_matches('v') == PINNED_RUNNER)
+        .any(|tok| TESTED_RUNNERS.contains(&tok.trim_start_matches('v')))
 }
 
 /// One marker file for each (session, delivery id) sent, under `<home>/paseo-delivered/`.
@@ -807,7 +1070,7 @@ pub struct PaseoAdapter<D: Daemon> {
 }
 
 impl<D: Daemon> PaseoAdapter<D> {
-    /// Refuses a daemon that is not at `PINNED_RUNNER` (exact version token match, F-76).
+    /// Refuses a daemon that is not at one of `TESTED_RUNNERS` (exact version token match, F-76).
     pub fn new(daemon: D, leases: BTreeMap<String, LeaseRef>) -> Res<PaseoAdapter<D>> {
         Self::build(daemon, leases, None)
     }
@@ -831,7 +1094,12 @@ impl<D: Daemon> PaseoAdapter<D> {
         if !version_matches(&v) {
             return refuse_why(
                 "ADP-1",
-                format!("paseo {v} found, this adapter pins {PINNED_RUNNER}"),
+                format!(
+                    "paseo {} found, tested versions are {}; nearest tested version {}",
+                    v.trim(),
+                    TESTED_RUNNERS.join(", "),
+                    nearest_tested(&v)
+                ),
                 "ROLEKIT_RUNNER=fake rolekit doctor",
             );
         }
