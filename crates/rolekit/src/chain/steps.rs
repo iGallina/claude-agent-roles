@@ -70,7 +70,7 @@ pub(super) fn open_step(
         Kind::Final => drop(std::fs::remove_file(final_verdict_path(s))),
         _ => {}
     }
-    let key = child_key(&s.id, kind, round);
+    let key = child_key(s, kind, round);
     let prompt = side_file(s, &key);
     std::fs::write(&prompt, brief(s, kind, findings)).map_err(|e| crate::error::Fail {
         code: crate::error::ERR,
