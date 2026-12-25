@@ -40,6 +40,26 @@ Summary: how to add a runner adapter. An adapter turns the six calls of `rolekit
 
 Select an adapter with `ROLEKIT_RUNNER=fake` (the default), `ROLEKIT_RUNNER=cli`, or `ROLEKIT_RUNNER=paseo`. Tests and drills run only offline on a sandbox home with `fake`, `cli` in the sandbox, or a `paseo` fixture replay (`GEN-2`).
 
+## Setting `spawn command` (`paseo` adapter)
+
+A host may need a wrapper around the start of a session: a new workspace for each task, a title, an account label. Set `ROLEKIT_SPAWN_COMMAND` to a JSON array of strings (an argv, so no shell quoting applies). The `paseo` adapter then runs that argv in place of `paseo run`.
+
+- The wrapper receives the argv you gave, then the flags that `paseo run` would receive, without the word `run`: `--no-wait -q --provider <p> --model <m> --env ROLEKIT_SESSION=<id> --label rolekit_session=<id>`, each role `options` entry as `--<key> <value>` (for example `--title`, `--new-workspace`), each spawn label as `--label <k>=<v>`, and the prompt as the last argument. If the wrapper needs the word `run`, put it in the array.
+- The wrapper prints the agent id on stdout and exits `0`. The adapter reads that id as it reads the output of `paseo run`.
+- A non-zero exit is a refusal. The error names the command, the exit status and the last of its stderr. An empty stdout is a refusal too.
+- Unset, blank or `[]`: the adapter runs `paseo run` as before. A value that is not a JSON array of non-empty strings is refused with a usage error.
+- The setting changes only the start of a session. `send`, `ls`, `inspect` and `archive` still call `paseo`.
+
+Example, with an invented wrapper `start-in-workspace` that creates a workspace and then calls `paseo run` with the flags it received:
+
+```sh
+export ROLEKIT_RUNNER=paseo
+export ROLEKIT_SPAWN_COMMAND='["start-in-workspace","--account","acme-main"]'
+rolekit spawn --role worker+ticket-1
+# the wrapper runs as:
+# start-in-workspace --account acme-main --no-wait -q --provider ... --env ROLEKIT_SESSION=... --label rolekit_session=... "<prompt>"
+```
+
 ## Add one
 
 1. Implement the six calls in a new file under `crates/rolekit/src/`. Return the closed errors of the runner interface, never a free string.
