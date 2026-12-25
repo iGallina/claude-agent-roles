@@ -1,7 +1,9 @@
 //! Lane 5 regression tests (F-66 to F-78, F-109, F-08).
 //! Each test maps to a finding of the lane 5 fix round (adapters, runner, doctor).
 use rolekit::adapters::cli::{self, CliAdapter};
-use rolekit::adapters::paseo::{self, LeaseRef, LeaseState, PaseoAdapter, Replay, ShellDaemon};
+use rolekit::adapters::paseo::{
+    self, Daemon, LeaseRef, LeaseState, PaseoAdapter, Replay, ShellDaemon,
+};
 use rolekit::adapters::{
     Adapter, Capabilities, FakeAdapter, Inspected, Level, Listed, Obs, SpawnSpec, Verb, conformance,
 };
@@ -494,12 +496,20 @@ esac
 #[test]
 fn f72_verbs_without_detector_declare_open() {
     let pc = paseo::capabilities();
+    // Only `rotate` (failed turn) and `archive` (archive outside rolekit) have a detector with a
+    // test: see `i31_event_source_diffs_snapshots_and_never_repeats`.
     for v in rolekit::adapters::VERBS {
+        let want = if matches!(v, Verb::Rotate | Verb::Archive) {
+            Level::Detected
+        } else {
+            Level::Open
+        };
         assert_eq!(
             pc.level(v),
-            Level::Open,
-            "F-72: paseo ShellDaemon has empty events(), so verb {} must be open, got {:?}",
+            want,
+            "F-72: paseo verb {} must be {:?}, got {:?}",
             v.name(),
+            want,
             pc.level(v)
         );
     }
@@ -783,7 +793,13 @@ fn adp1_each_tested_version_has_a_fixture_set_that_the_gate_accepts() {
         );
         assert!(paseo::fixture(v, "nonexistent.json").is_none());
     }
-    for name in ["version.txt", "ls.json", "ls-all.json", "inspect.json", "logs.json"] {
+    for name in [
+        "version.txt",
+        "ls.json",
+        "ls-all.json",
+        "inspect.json",
+        "logs.json",
+    ] {
         assert!(paseo::fixture("0.22.2", name).is_some(), "missing {name}");
     }
 }
@@ -808,7 +824,8 @@ fn adp1_an_untested_version_is_refused_and_names_the_nearest_tested_one() {
             .unwrap_or_else(|| panic!("ADP-1: {reported} must be refused"));
         assert!(err.msg.contains("ADP-1"), "got: {}", err.msg);
         assert!(
-            err.msg.contains(&format!("nearest tested version {nearest}")),
+            err.msg
+                .contains(&format!("nearest tested version {nearest}")),
             "{reported}: got: {}",
             err.msg
         );
@@ -838,4 +855,206 @@ fn adp1_shell_daemon_accepts_paseo_0_22_2_and_reads_its_recorded_ls() {
     let listed = a.list().unwrap();
     assert_eq!(listed.len(), 1);
     assert_eq!(listed[0].id, "session-alpha-01");
+}
+
+// ---- Issue 31: inspect keys, send behavior, event source ----
+
+/// A stand-in `paseo`: `--version` prints 0.22.2, `ls` prints the file `ls.json`, `inspect`
+/// prints `inspect.json`, and every call is appended to `calls.log` (one line each).
+fn stand_in(dir: &Path) -> String {
+    let bin = dir.join("paseo");
+    fs::write(
+        &bin,
+        format!(
+            "#!/bin/sh\necho \"$@\" >> '{d}/calls.log'\n\
+             case \"$1\" in\n\
+             --version) echo 0.22.2;;\n\
+             ls) cat '{d}/ls.json';;\n\
+             inspect) cat '{d}/inspect.json';;\n\
+             *) echo ok;;\nesac\n",
+            d = dir.display()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&bin, fs::Permissions::from_mode(0o755)).unwrap();
+    bin.to_str().unwrap().to_string()
+}
+
+fn ls_row(id: &str, session: &str, status: &str, waiting: u32) -> String {
+    format!(
+        "{{\"id\":\"{id}\",\"status\":\"{status}\",\"waitingOn\":{waiting},\"archivedAt\":null,\
+         \"labels\":{{\"rolekit_session\":\"{session}\"}}}}"
+    )
+}
+
+fn set_ls(dir: &Path, rows: &[String]) {
+    fs::write(dir.join("ls.json"), format!("[{}]", rows.join(","))).unwrap();
+}
+
+#[test]
+fn i31_inspect_reads_the_pascal_case_keys_of_paseo_0_22_2() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = ShellDaemon::new(&stand_in(dir.path()));
+    set_ls(
+        dir.path(),
+        &[ls_row("agent-alpha-01", "session-alpha-01", "idle", 0)],
+    );
+    let live = paseo::fixture("0.22.2", "inspect.json").unwrap();
+    fs::write(dir.path().join("inspect.json"), live).unwrap();
+    assert_eq!(d.inspect("session-alpha-01").unwrap().state, Agent::Live);
+    let archived = live.replace("\"Archived\": false", "\"Archived\": true");
+    assert_ne!(archived, live);
+    fs::write(dir.path().join("inspect.json"), archived).unwrap();
+    let got = d.inspect("session-alpha-01").unwrap();
+    assert_eq!(
+        got.state,
+        Agent::Archived,
+        "an archived agent must not read as Live"
+    );
+    assert!(!got.turn_healthy);
+    let failed = live.replace("\"Status\": \"idle\"", "\"Status\": \"error\"");
+    assert_ne!(failed, live);
+    fs::write(dir.path().join("inspect.json"), failed).unwrap();
+    let got = d.inspect("session-alpha-01").unwrap();
+    assert_eq!(got.state, Agent::Live);
+    assert!(!got.turn_healthy, "status error is an unhealthy turn");
+}
+
+#[test]
+fn i31_send_queues_behind_a_running_turn() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = ShellDaemon::new(&stand_in(dir.path()));
+    set_ls(
+        dir.path(),
+        &[ls_row("agent-alpha-01", "session-alpha-01", "running", 0)],
+    );
+    d.message("session-alpha-01", "hello").unwrap();
+    let calls = fs::read_to_string(dir.path().join("calls.log")).unwrap();
+    let send = calls.lines().find(|l| l.starts_with("send")).unwrap();
+    assert!(send.contains("--behavior queue"), "got: {send}");
+    assert!(send.contains("--no-wait"), "got: {send}");
+}
+
+#[test]
+fn i31_event_source_diffs_snapshots_and_never_repeats() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = dir.path().join("state");
+    let d = ShellDaemon::with_state(&stand_in(dir.path()), &state);
+    let a = |s: &str, w: u32| ls_row("agent-alpha-01", "session-alpha-01", s, w);
+    let b = |s: &str| ls_row("agent-beta-02", "session-beta-02", s, 0);
+
+    // First poll: a baseline. Nothing that already exists is an event.
+    set_ls(dir.path(), &[a("running", 0), b("running")]);
+    d.poll(1000).unwrap();
+    let (obs, c0) = d.read_events(0).unwrap();
+    assert!(obs.is_empty(), "baseline must emit nothing: {obs:?}");
+
+    // A running agent that stops.
+    set_ls(dir.path(), &[a("idle", 0), b("running")]);
+    d.poll(1010).unwrap();
+    let (obs, c1) = d.read_events(c0).unwrap();
+    assert_eq!(
+        obs,
+        vec![Obs::ExitNoReport {
+            session: "session-alpha-01".into()
+        }]
+    );
+    assert!(c1 > c0);
+    d.poll(1011).unwrap();
+    assert!(
+        d.read_events(c1).unwrap().0.is_empty(),
+        "no repeat on an unchanged snapshot"
+    );
+
+    // A failed turn.
+    set_ls(dir.path(), &[a("idle", 0), b("error")]);
+    d.poll(1020).unwrap();
+    let (obs, c2) = d.read_events(c1).unwrap();
+    assert_eq!(
+        obs,
+        vec![Obs::TurnFailure {
+            session: "session-beta-02".into()
+        }]
+    );
+
+    // An archive outside rolekit: the agent leaves the live list.
+    set_ls(dir.path(), &[b("error")]);
+    d.poll(1030).unwrap();
+    let (obs, c3) = d.read_events(c2).unwrap();
+    assert_eq!(
+        obs,
+        vec![Obs::ManualArchive {
+            session: "session-alpha-01".into()
+        }]
+    );
+
+    // An archive by rolekit itself is no event.
+    d.archive("session-beta-02").unwrap();
+    set_ls(dir.path(), &[]);
+    d.poll(1040).unwrap();
+    assert!(
+        d.read_events(c3).unwrap().0.is_empty(),
+        "our own archive is not manual"
+    );
+
+    // A permission prompt: one event once it is older than the limit, then none.
+    set_ls(dir.path(), &[a("running", 1)]);
+    d.poll(2000).unwrap();
+    d.poll(2000 + paseo::PROMPT_LIMIT_SECS as i64 - 1).unwrap();
+    let (obs, c4) = d.read_events(c3).unwrap();
+    assert!(obs.is_empty(), "{obs:?}");
+    d.poll(2000 + paseo::PROMPT_LIMIT_SECS as i64 + 5).unwrap();
+    let (obs, c5) = d.read_events(c4).unwrap();
+    assert_eq!(obs.len(), 1, "{obs:?}");
+    assert!(
+        matches!(&obs[0], Obs::PermissionPrompt { session, age_secs, .. }
+        if session == "session-alpha-01" && age_secs > &paseo::PROMPT_LIMIT_SECS)
+    );
+    d.poll(2000 + paseo::PROMPT_LIMIT_SECS as i64 + 50).unwrap();
+    assert!(d.read_events(c5).unwrap().0.is_empty());
+
+    // A second daemon over the same state continues the same cursor.
+    let d2 = ShellDaemon::with_state(&stand_in(dir.path()), &state);
+    assert!(d2.read_events(c5).unwrap().0.is_empty());
+}
+
+#[test]
+fn i31_capability_levels_follow_the_proven_detectors() {
+    let c = paseo::capabilities();
+    assert_eq!(c.level(Verb::Archive), Level::Detected);
+    assert_eq!(c.level(Verb::Rotate), Level::Detected);
+    for v in [Verb::Spawn, Verb::Send, Verb::Report, Verb::Gate] {
+        assert_eq!(c.level(v), Level::Open, "{v:?} has no proof yet");
+    }
+}
+
+#[test]
+fn i31_tick_prints_the_stop_of_a_session_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let bin = stand_in(dir.path());
+    let home = tempfile::tempdir().unwrap();
+    let user = tempfile::tempdir().unwrap();
+    let env = [
+        ("ROLEKIT_RUNNER", "paseo"),
+        ("ROLEKIT_PASEO_BIN", bin.as_str()),
+    ];
+    let (code, _, err) = run_cli(home.path(), user.path(), &[], &["init", "--sandbox"]);
+    assert_eq!(code, 0, "{err}");
+    let row = |s: &str| ls_row("agent-alpha-01", "session-alpha-01", s, 0);
+
+    set_ls(dir.path(), &[row("running")]);
+    let (code, out, err) = run_cli(home.path(), user.path(), &env, &["tick"]);
+    assert_eq!(code, 0, "{out}\n{err}");
+    assert!(!out.contains("observed"), "baseline prints nothing: {out}");
+
+    set_ls(dir.path(), &[row("idle")]);
+    let (code, out, err) = run_cli(home.path(), user.path(), &env, &["tick"]);
+    assert_eq!(code, 0, "{out}\n{err}");
+    assert!(
+        out.contains("observed stopped session-alpha-01"),
+        "got: {out}"
+    );
+
+    let (_, out, _) = run_cli(home.path(), user.path(), &env, &["tick"]);
+    assert!(!out.contains("observed"), "the stop prints once: {out}");
 }

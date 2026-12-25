@@ -163,7 +163,14 @@ if cmd == "archive":
 
 if cmd == "send":
     target = None
+    skip = False
     for a in args[1:]:
+        if skip:
+            skip = False
+            continue
+        if a == "--behavior":
+            skip = True
+            continue
         if not a.startswith("-"):
             target = a
             break

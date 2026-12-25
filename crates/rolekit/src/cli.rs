@@ -66,6 +66,9 @@ fn tick(home: &std::path::Path, rest: &[String]) -> Res<i32> {
         println!("{line}");
     }
     let at = clock::rfc3339(now);
+    for line in crate::wiring_lifecycle::drain_events(home, runner.as_ref())? {
+        println!("{line}");
+    }
     for line in crate::wiring_lifecycle::tick(home, runner.as_ref(), &at)? {
         println!("{line}");
     }
