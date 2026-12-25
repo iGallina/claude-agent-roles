@@ -4,19 +4,21 @@
 //!
 //! Flow: worker, reviewer. CHANGES: fix, reviewer. APPROVE: final reviewer (if set) on the same
 //! head. Final CHANGES: fix, reviewer, final. The last APPROVE: one report.
+mod admit;
+mod cancel;
 pub mod cli;
+mod moves;
+mod open;
 pub mod probe;
-mod steps;
-use steps::{open_step, side_file};
+mod wake;
+pub use moves::tick;
 
 use crate::error::Res;
-use crate::leases;
-use crate::ledger::verbs::{NewMsg, enqueue};
 use crate::ledger::{Ledger, db, refuse};
 pub use probe::{
     GitHeads, Heads, LedgerProbe, Probe, Raw, Status, Verdict, classify, read_verdict,
 };
-use rusqlite::{OptionalExtension, params};
+use rusqlite::params;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -34,6 +36,17 @@ pub struct StepCfg {
     pub model: String,
     pub options: BTreeMap<String, String>,
     pub preset: String,
+    /// The pool the roster binds the role to.
+    pub pool: Option<String>,
+    /// The check of the role (LIF-8): a DONE child is archived only after it exits 0.
+    pub done_when: Option<DoneCheck>,
+}
+
+/// A `done_when` command and the directory it runs in (the home, as in the lifecycle).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DoneCheck {
+    pub command: String,
+    pub dir: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -184,299 +197,31 @@ fn check(l: &Ledger, s: &Spec) -> Res<()> {
 pub fn start(l: &Ledger, s: &Spec) -> Res<()> {
     check(l, s)?;
     let json = serde_json::to_string(s).expect("a spec serializes");
-    l.conn
-        .execute(
-            "INSERT INTO chains (id, owner, scope, spec_json, state, moved_at, created_at)
-             VALUES (?1, ?2, ?3, ?4, 'open', ?5, ?6)",
-            params![s.id, s.owner, s.scope, json, l.now, l.now_text()],
-        )
-        .map_err(db)?;
-    let opened = open_step(l, s, Kind::Worker, 0, None);
-    if opened.is_err() {
+    let step = moves::write(l, || {
         l.conn
-            .execute("DELETE FROM chains WHERE id = ?1", [&s.id])
-            .map_err(db)?;
-    }
-    opened
-}
-
-/// What the owner reads when the chain wakes them.
-#[derive(Debug, Default)]
-struct Wake<'a> {
-    kind: &'a str,
-    why: &'a str,
-    detail: String,
-    verdict: Option<&'a str>,
-    report_state: Option<&'a str>,
-    child: Raw,
-}
-
-/// The one row that wakes the owner of a chain, once: the chain leaves `open` in the same call, so
-/// a later tick finds nothing to wake (no silent retry, W7).
-fn wake_owner(l: &Ledger, s: &Spec, w: Wake) -> Res<String> {
-    let file = side_file(s, "report");
-    let mut text = format!("chain: {}\nreason: {}\n", s.id, w.why);
-    if let Some(v) = w.verdict {
-        text.push_str(&format!("verdict: {v}\n"));
-    }
-    if let Some(p) = &w.child.payload_path {
-        text.push_str(&format!("child payload: {p}\n"));
-    }
-    if !w.detail.is_empty() {
-        text.push_str(&format!("detail: {}\n", w.detail));
-    }
-    // A file that cannot be written must not keep the owner asleep.
-    let payload = std::fs::write(&file, text)
-        .ok()
-        .map(|()| file.to_string_lossy().into_owned());
-    enqueue(
-        l,
-        NewMsg {
-            kind: w.kind,
-            from_role: &chain_role(&s.id),
-            to_role: Some(&s.owner),
-            reply_to_role: Some(&s.owner),
-            scope: &s.scope,
-            generation: 1,
-            status: "queued",
-            task: Some(&s.id),
-            verdict: w.verdict,
-            report_state: w.report_state,
-            payload_path: payload.as_deref(),
-            parent_id: w.child.row,
-            idempotency_key: Some(&format!("chain:{}:wake", s.id)),
-            ..NewMsg::default()
-        },
-    )?;
-    let state = if w.report_state == Some("DONE") {
-        "done"
-    } else {
-        "woken"
-    };
-    l.conn
-        .execute(
-            "UPDATE chains SET state = ?2 WHERE id = ?1",
-            params![s.id, state],
-        )
-        .map_err(db)?;
-    l.events.record(
-        "alarm_raised",
-        &s.scope,
-        &format!("chain {} {}", s.id, w.why),
-    );
-    Ok(format!("CHAIN {} {}", s.id, w.why))
-}
-
-fn open_step_of(l: &Ledger, chain: &str) -> Res<Option<Step>> {
-    l.conn
-        .query_row(
-            "SELECT chain, seq, kind, role_key, session, deadline_at FROM chain_steps
-             WHERE chain = ?1 AND state = 'open' ORDER BY seq LIMIT 1",
-            [chain],
-            |r| {
-                let kind: String = r.get(2)?;
-                Ok(Step {
-                    chain: r.get(0)?,
-                    seq: r.get(1)?,
-                    kind: Kind::parse(&kind),
-                    role_key: r.get(3)?,
-                    session: r.get(4)?,
-                    deadline_at: r.get(5)?,
-                })
-            },
-        )
-        .optional()
-        .map_err(db)
-}
-
-fn close_step(l: &Ledger, st: &Step, result: &str) -> Res<()> {
-    l.conn
-        .execute(
-            "UPDATE chain_steps SET state = 'closed', result = ?3 WHERE chain = ?1 AND seq = ?2",
-            params![st.chain, st.seq, result],
-        )
-        .map_err(db)?;
-    l.conn
-        .execute(
-            "UPDATE chains SET moved_at = ?2 WHERE id = ?1",
-            params![st.chain, l.now],
-        )
-        .map_err(db)?;
-    Ok(())
-}
-
-/// The chain part of `rolekit tick`, called once. Each open chain moves at most one step. An error
-/// in one chain wakes its owner and leaves the other chains and the rest of the tick running.
-/// Returns one line for each owner wake.
-pub fn tick(l: &Ledger, probe: &dyn Probe, heads: &dyn Heads) -> Res<Vec<String>> {
-    let mut stmt = l
-        .conn
-        .prepare("SELECT id, spec_json FROM chains WHERE state = 'open' ORDER BY id")
-        .map_err(db)?;
-    let chains: Vec<(String, String)> = stmt
-        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
-        .map_err(db)?
-        .collect::<Result<_, _>>()
-        .map_err(db)?;
-    let mut lines = Vec::new();
-    for (id, json) in chains {
-        let Ok(s) = serde_json::from_str::<Spec>(&json) else {
-            lines.push(format!("ALARM chain {id}: its stored spec does not parse"));
-            continue;
-        };
-        match move_chain(l, &s, probe, heads) {
-            Ok(line) => lines.extend(line),
-            Err(e) => {
-                let wake = Wake {
-                    kind: "error",
-                    why: "chain-error",
-                    detail: e.msg,
-                    ..Wake::default()
-                };
-                lines.push(
-                    wake_owner(l, &s, wake)
-                        .unwrap_or_else(|e| format!("ALARM chain {id}: {}", e.msg)),
-                );
-            }
-        }
-    }
-    Ok(lines)
-}
-
-fn move_chain(l: &Ledger, s: &Spec, probe: &dyn Probe, heads: &dyn Heads) -> Res<Option<String>> {
-    let simple = |kind, why| Wake {
-        kind,
-        why,
-        ..Wake::default()
-    };
-    let Some(step) = open_step_of(l, &s.id)? else {
-        // A spawn takes time and another tick may run meanwhile. Only a chain that stayed with no
-        // open step for a whole step deadline is dead (a crash between two writes).
-        let moved: i64 = l
-            .conn
-            .query_row("SELECT moved_at FROM chains WHERE id = ?1", [&s.id], |r| {
-                r.get(0)
-            })
-            .map_err(db)?;
-        if moved + s.step_secs >= l.now {
-            return Ok(None);
-        }
-        return wake_owner(l, s, simple("error", "no-open-step")).map(Some);
-    };
-    let Some(raw) = probe.observe(l, &step)? else {
-        if step.deadline_at < l.now {
-            close_step(l, &step, "deadline")?;
-            return wake_owner(l, s, simple("alarm", "deadline")).map(Some);
-        }
-        return Ok(None);
-    };
-    let status = classify(&raw);
-    close_step(l, &step, &format!("{status:?}"))?;
-    if status == Status::Done {
-        // The child is finished: free its key and its session.
-        leases::retire(l.conn, &step.role_key, &l.now_text())?;
-        let _ = l.runner.archive(&step.session);
-    }
-    let rounds: i64 = l
-        .conn
-        .query_row(
-            "SELECT fix_rounds FROM chains WHERE id = ?1",
-            [&s.id],
-            |r| r.get(0),
-        )
-        .map_err(db)?;
-    match next(step.kind, status) {
-        Next::Open(kind) => open_step(l, s, kind, rounds, None).map(|()| None),
-        Next::Verdict => judge(l, s, step.kind, rounds, heads),
-        Next::Wake(kind, why) => {
-            let wake = Wake {
-                report_state: (kind == "report").then_some("PARTIAL"),
-                child: raw,
-                ..simple(kind, why)
-            };
-            wake_owner(l, s, wake).map(Some)
-        }
-    }
-}
-
-/// A reviewer is done: compare its verdict file with the head of the branch. Anything but one
-/// verdict on the current head wakes the owner. The final reviewer opens only here, after a
-/// reviewer APPROVE on the current head.
-fn judge(l: &Ledger, s: &Spec, who: Kind, rounds: i64, heads: &dyn Heads) -> Res<Option<String>> {
-    let woke = |why: &str| {
-        let wake = Wake {
-            kind: "error",
-            why,
-            ..Wake::default()
-        };
-        wake_owner(l, s, wake).map(Some)
-    };
-    let file = if who == Kind::Final {
-        final_verdict_path(s)
-    } else {
-        s.verdict_path.clone()
-    };
-    let (verdict, head) = match read_verdict(&file) {
-        Ok(v) => v,
-        Err(why) => return woke(why),
-    };
-    if head != heads.head(&s.repo, &s.branch)? {
-        return woke("stale-head");
-    }
-    if who == Kind::Final {
-        let approved: Option<String> = l
-            .conn
-            .query_row(
-                "SELECT approved_head FROM chains WHERE id = ?1",
-                [&s.id],
-                |r| r.get(0),
+            .execute(
+                "INSERT INTO chains (id, owner, scope, spec_json, state, moved_at, created_at)
+                 VALUES (?1, ?2, ?3, ?4, 'open', ?5, ?6)",
+                params![s.id, s.owner, s.scope, json, l.now, l.now_text()],
             )
             .map_err(db)?;
-        if approved.as_deref() != Some(head.as_str()) {
-            return woke("stale-head");
+        open::insert_pending(l, s, Kind::Worker, 0)
+    })?
+    .ok_or_else(moves::busy)?;
+    let opened = match open::open(l, s, &step) {
+        // The first child starts now or never: a full or closed pool refuses the start.
+        Ok(Some(refusal)) => Err(refusal),
+        other => other.map(|_| ()),
+    };
+    if opened.is_err() {
+        for sql in [
+            "DELETE FROM chain_steps WHERE chain = ?1",
+            "DELETE FROM chains WHERE id = ?1",
+        ] {
+            l.conn.execute(sql, [&s.id]).map_err(db)?;
         }
     }
-    match verdict {
-        Verdict::Approve if who == Kind::Reviewer && s.final_reviewer.is_some() => {
-            l.conn
-                .execute(
-                    "UPDATE chains SET approved_head = ?2 WHERE id = ?1",
-                    params![s.id, head],
-                )
-                .map_err(db)?;
-            open_step(l, s, Kind::Final, rounds, None).map(|()| None)
-        }
-        Verdict::Approve => {
-            let wake = Wake {
-                kind: "report",
-                why: "approved",
-                detail: format!("review findings: {file}"),
-                verdict: Some("APPROVE"),
-                report_state: Some("DONE"),
-                ..Wake::default()
-            };
-            wake_owner(l, s, wake).map(Some)
-        }
-        Verdict::Changes if rounds >= MAX_FIX_ROUNDS => {
-            let wake = Wake {
-                kind: "blocked",
-                why: "cap-reached",
-                detail: format!("review findings: {file}"),
-                verdict: Some("CHANGES"),
-                ..Wake::default()
-            };
-            wake_owner(l, s, wake).map(Some)
-        }
-        Verdict::Changes => {
-            l.conn
-                .execute(
-                    "UPDATE chains SET fix_rounds = ?2 WHERE id = ?1",
-                    params![s.id, rounds + 1],
-                )
-                .map_err(db)?;
-            open_step(l, s, Kind::Fix, rounds + 1, Some(&file)).map(|()| None)
-        }
-    }
+    opened
 }
 
 /// The one call from `rolekit tick` (`cli.rs`): the chain part, with the real probe and git.
@@ -488,5 +233,7 @@ pub fn tick_home(
     cli::with_ledger(home, runner, now, |l| tick(l, &LedgerProbe, &GitHeads))
 }
 
+#[cfg(test)]
+mod faults;
 #[cfg(test)]
 mod spec;

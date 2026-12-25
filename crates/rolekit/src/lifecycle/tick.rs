@@ -53,6 +53,15 @@ pub fn tick(d: &Deps, policy: &Policy) -> Res<TickReport> {
                 continue;
             }
         }
+        // A chain child is the chain's to stop: a rotation would give it no brief and the roster
+        // model. The chain tick wakes the owner when its turn fails.
+        let of_chain = lease
+            .reply_to_role
+            .as_deref()
+            .is_some_and(|r| r.starts_with("chain+"));
+        if of_chain {
+            continue;
+        }
         let reason = if !obs.can_take_turn {
             Some(("cannot-take-turn", false))
         } else if obs.context_used > policy.budget_for(key) {
