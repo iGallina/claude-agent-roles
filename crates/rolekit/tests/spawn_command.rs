@@ -274,3 +274,20 @@ fn exit_0_with_noise_on_stdout_is_a_refusal() {
     assert!(msg.contains("the wrapper did not forward --label"), "{msg}");
     assert_eq!(archived(dir.path()), Vec::<String>::new());
 }
+
+#[test]
+fn the_refusal_keeps_only_the_last_lines_of_stderr() {
+    let dir = tempfile::tempdir().unwrap();
+    let w = script(
+        dir.path(),
+        "loud",
+        "i=0; while [ $i -lt 500 ]; do echo \"setup line $i\" >&2; i=$((i+1)); done\n\
+         echo 'quota reached' >&2\nexit 2\n",
+    );
+    let d = ShellDaemon::new("true").with_spawn_command(vec![w]);
+    let msg = d.run(&spec(dir.path())).unwrap_err().msg;
+    assert!(msg.contains("quota reached"), "{msg}");
+    assert!(msg.contains("setup line 499"), "{msg}");
+    assert!(!msg.contains("setup line 100"), "{msg}");
+    assert!(msg.len() < 2500, "{}", msg.len());
+}

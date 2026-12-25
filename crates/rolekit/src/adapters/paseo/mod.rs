@@ -425,6 +425,8 @@ pub struct ShellDaemon {
     /// Setting `spawn command`: an argv that starts a session in place of `paseo run`. Empty: unset.
     spawn_command: Vec<String>,
     spawn_timeout: std::time::Duration,
+    /// Why the spawn settings could not be read: `run` refuses with it.
+    spawn_setting_error: Option<String>,
 }
 
 /// Reads the setting `spawn command` from `ROLEKIT_SPAWN_COMMAND`: a JSON array of strings (an
@@ -496,6 +498,7 @@ impl ShellDaemon {
             state: None,
             spawn_command: Vec::new(),
             spawn_timeout: spawn_command::DEFAULT_LIMIT,
+            spawn_setting_error: None,
         }
     }
 
@@ -513,6 +516,12 @@ impl ShellDaemon {
         self
     }
 
+    /// A bad spawn setting: every `run` refuses with `why`; the other calls work.
+    pub fn with_spawn_setting_error(mut self, why: String) -> ShellDaemon {
+        self.spawn_setting_error = Some(why);
+        self
+    }
+
     /// Like `new`, with a state directory for the event source (`events`).
     pub fn with_state(bin: &str, dir: &Path) -> ShellDaemon {
         ShellDaemon {
@@ -520,6 +529,7 @@ impl ShellDaemon {
             state: Some(dir.to_path_buf()),
             spawn_command: Vec::new(),
             spawn_timeout: spawn_command::DEFAULT_LIMIT,
+            spawn_setting_error: None,
         }
     }
 
@@ -821,6 +831,9 @@ impl Daemon for ShellDaemon {
     }
 
     fn run(&self, spec: &SpawnSpec) -> Res<String> {
+        if let Some(why) = &self.spawn_setting_error {
+            return fail(USAGE, why.clone());
+        }
         let mut owned: Vec<String> = vec!["run".into(), "--no-wait".into(), "-q".into()];
         if !spec.provider.is_empty() {
             owned.push("--provider".into());

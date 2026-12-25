@@ -543,6 +543,15 @@ fn cli_cmd_from_env() -> Vec<String> {
     }
 }
 
+/// The settings `spawn command` and `spawn timeout` of the `paseo` adapter, from the environment.
+pub fn spawn_settings() -> Res<(Vec<String>, std::time::Duration)> {
+    let var = |name: &str| std::env::var(name).ok();
+    Ok((
+        crate::adapters::paseo::parse_spawn_command(var("ROLEKIT_SPAWN_COMMAND").as_deref())?,
+        crate::adapters::paseo::parse_spawn_timeout(var("ROLEKIT_SPAWN_TIMEOUT_SECS").as_deref())?,
+    ))
+}
+
 /// The adapter named by `ROLEKIT_RUNNER`: `fake` (default), `cli`, or `paseo` (`F-66`).
 pub fn from_env(home: &std::path::Path) -> Res<Box<dyn Runner>> {
     match std::env::var(RUNNER_VAR).as_deref() {
@@ -559,16 +568,15 @@ pub fn from_env(home: &std::path::Path) -> Res<Box<dyn Runner>> {
                 .ok()
                 .filter(|s| !s.trim().is_empty())
                 .unwrap_or_else(|| "paseo".into());
-            let spawn_command = crate::adapters::paseo::parse_spawn_command(
-                std::env::var("ROLEKIT_SPAWN_COMMAND").ok().as_deref(),
-            )?;
-            let spawn_timeout = crate::adapters::paseo::parse_spawn_timeout(
-                std::env::var("ROLEKIT_SPAWN_TIMEOUT_SECS").ok().as_deref(),
-            )?;
             let daemon =
-                crate::adapters::paseo::ShellDaemon::with_state(&bin, &home.join("paseo-events"))
-                    .with_spawn_command(spawn_command)
-                    .with_spawn_timeout(spawn_timeout);
+                crate::adapters::paseo::ShellDaemon::with_state(&bin, &home.join("paseo-events"));
+            // A bad setting stops a spawn only: `run` returns it, and `doctor` names it.
+            let daemon = match spawn_settings() {
+                Ok((command, limit)) => {
+                    daemon.with_spawn_command(command).with_spawn_timeout(limit)
+                }
+                Err(e) => daemon.with_spawn_setting_error(e.msg),
+            };
             let adapter = crate::adapters::paseo::PaseoAdapter::with_home(
                 daemon,
                 BTreeMap::new(),

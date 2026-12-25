@@ -20,6 +20,16 @@ fn drain(mut pipe: impl Read + Send + 'static) -> Receiver<Vec<u8>> {
     rx
 }
 
+/// The last lines of `text`, at most `TAIL_CHARS` characters: the reason of a refusal is at the end.
+fn tail(text: &str) -> String {
+    const TAIL_LINES: usize = 10;
+    const TAIL_CHARS: usize = 2000;
+    let lines: Vec<&str> = text.trim().lines().collect();
+    let last = lines[lines.len().saturating_sub(TAIL_LINES)..].join("\n");
+    let skip = last.chars().count().saturating_sub(TAIL_CHARS);
+    last.chars().skip(skip).collect()
+}
+
 /// Runs `prog`. Its stdout is the agent id; a non-zero exit refuses the spawn. The limit covers
 /// the exit and the end of both pipes, which a background child can hold open.
 pub(super) fn run(prog: &str, lead: &[String], flags: &[String], limit: Duration) -> Res<String> {
@@ -70,7 +80,7 @@ pub(super) fn run(prog: &str, lead: &[String], flags: &[String], limit: Duration
             ERR,
             format!(
                 "spawn command {prog} refused the spawn ({status}): {}",
-                String::from_utf8_lossy(&stderr).trim()
+                tail(&String::from_utf8_lossy(&stderr))
             ),
         );
     }
