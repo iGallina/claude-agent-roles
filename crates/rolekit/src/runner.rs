@@ -222,6 +222,13 @@ impl Fake {
             .unwrap_or_default()
     }
 
+    /// Test hook: the last turn of a session failed, or it can take a turn again.
+    pub fn set_turn_healthy(&self, id: &str, healthy: bool) -> Res<()> {
+        let mut w = self.world.lock().unwrap();
+        Fake::live(&mut w, id)?.turn_healthy = healthy;
+        self.save(&w)
+    }
+
     /// Record an event that `observe` will serve: `turn_failure`, `manual_archive`,
     /// `exit_no_report`, `permission_prompt` or `unsupported_model` (F-78).
     pub fn push_event(&self, kind: &str, session: &str) -> Res<()> {

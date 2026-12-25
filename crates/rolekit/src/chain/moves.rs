@@ -266,8 +266,8 @@ fn act(l: &Ledger, s: &Spec, step: &Step, raw: Raw, heads: &dyn Heads) -> Res<Op
                 .execute("UPDATE messages SET status = 'closed' WHERE id = ?1", [id])
                 .map_err(db)?;
         }
-        if status == Status::Done {
-            // The child is finished: free its key; its session is archived after the commit.
+        if matches!(status, Status::Done | Status::Error) {
+            // The child is finished or broken: free its key; archive its session after the commit.
             leases::retire(l.conn, &step.role_key, &l.now_text())?;
             archive = true;
         }

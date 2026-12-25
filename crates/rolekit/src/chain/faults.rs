@@ -2,6 +2,7 @@
 use super::spec::*;
 use super::*;
 use crate::ledger::verbs::{NewMsg, enqueue};
+use crate::runner::Runner;
 use std::time::Duration;
 
 /// The child of the open step sends its `report` row to the chain.
@@ -114,4 +115,54 @@ fn a_stored_spec_that_does_not_parse_wakes_the_owner_once() {
     tick(&w.at(T0 + 2), &LedgerProbe, &Head::at("h")).unwrap();
     assert_eq!(w.wakes(), 1);
     assert_eq!(w.n("SELECT COUNT(*) FROM chains WHERE state = 'woken'"), 1);
+}
+
+fn holder(w: &World, key: &str) -> Option<String> {
+    crate::leases::active(&w.conn, key)
+        .unwrap()
+        .and_then(|l| l.holder_session_id)
+}
+
+#[test]
+fn a_child_whose_turn_failed_wakes_the_owner_and_is_stopped() {
+    let w = World::new();
+    start(&w.at(T0), &spec()).unwrap();
+    let child = holder(&w, "worker+c1").unwrap();
+    w.fake.set_turn_healthy(&child, false).unwrap();
+    tick(&w.at(T0 + 1), &LedgerProbe, &Head::at("h")).unwrap();
+    assert_eq!(w.wakes(), 1);
+    assert_eq!(
+        w.n("SELECT COUNT(*) FROM messages WHERE to_role = 'pm+x' AND kind = 'error'"),
+        1
+    );
+    assert_eq!(holder(&w, "worker+c1"), None, "the lease is retired");
+    assert_eq!(
+        w.fake.inspect(&child).unwrap(),
+        crate::runner::Agent::Archived
+    );
+}
+
+#[test]
+fn a_queued_report_wins_over_a_failed_turn() {
+    let w = World::new();
+    start(&w.at(T0), &spec()).unwrap();
+    let child = holder(&w, "worker+c1").unwrap();
+    w.fake.set_turn_healthy(&child, false).unwrap();
+    report(&w.at(T0 + 1), "worker+c1", "DONE");
+    tick(&w.at(T0 + 2), &LedgerProbe, &Head::at("h")).unwrap();
+    assert_eq!((w.wakes(), w.n(REVIEWERS)), (0, 1));
+}
+
+/// The lifecycle would open a new session with no brief and the roster model.
+#[test]
+fn the_lifecycle_never_rotates_a_child_of_a_chain() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut w = World::new();
+    w.conn = crate::ledger::open(dir.path()).unwrap();
+    start(&w.at(T0), &spec()).unwrap();
+    let child = holder(&w, "worker+c1").unwrap();
+    w.fake.set_turn_healthy(&child, false).unwrap();
+    let lines = crate::wiring_lifecycle::tick(dir.path(), &w.fake, "2026-01-31T12:00:00Z").unwrap();
+    assert!(!lines.iter().any(|l| l.contains("ROTATED")), "{lines:?}");
+    assert_eq!(holder(&w, "worker+c1"), Some(child));
 }

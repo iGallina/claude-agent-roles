@@ -3,6 +3,7 @@
 use super::{Step, chain_role};
 use crate::error::{ERR, Fail, Res};
 use crate::ledger::{Ledger, db};
+use crate::runner::Agent;
 use rusqlite::OptionalExtension;
 
 /// The structured status of a step (W2).
@@ -79,7 +80,7 @@ impl Probe for LedgerProbe {
             .optional()
             .map_err(db)?;
         let Some((id, kind, state, payload_path)) = row else {
-            return Ok(None);
+            return failed_turn(l, step);
         };
         let mut raw = Raw {
             row: Some(id),
@@ -95,6 +96,20 @@ impl Probe for LedgerProbe {
         }
         Ok(Some(raw))
     }
+}
+
+/// A child with no row whose turn failed, or whose session is gone, is an error. A runner that
+/// cannot say is asked again on the next tick.
+fn failed_turn(l: &Ledger, step: &Step) -> Res<Option<Raw>> {
+    let holder = crate::leases::active(l.conn, &step.role_key)?.and_then(|x| x.holder_session_id);
+    let down = l
+        .runner
+        .inspect_detail(holder.as_deref().unwrap_or(&step.session))
+        .is_ok_and(|d| d.state != Agent::Live || !d.turn_healthy);
+    Ok(down.then(|| Raw {
+        exit: Some(1),
+        ..Raw::default()
+    }))
 }
 
 /// A reviewer verdict.
