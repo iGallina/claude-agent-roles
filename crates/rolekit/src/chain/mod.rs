@@ -47,6 +47,9 @@ pub struct Spec {
     pub verdict_path: String,
     pub brief_path: String,
     pub step_secs: i64,
+    /// Roster role types of the children: the workers (and fixers), and the reviewers.
+    pub worker_role: String,
+    pub reviewer_role: String,
     pub worker: StepCfg,
     pub reviewer: StepCfg,
     pub fix: StepCfg,
@@ -91,14 +94,15 @@ impl Kind {
     }
 }
 
-/// Role key of the child of a step: `worker+c1`, `reviewer+c1-r1`, `reviewer+c1-final1`,
-/// `worker+c1-fix1`. `round` is the number of fix rounds so far.
-fn child_key(id: &str, kind: Kind, round: i64) -> String {
+/// Role key of the child of a step: `<worker role>+c1`, `<reviewer role>+c1-r1`,
+/// `<reviewer role>+c1-final1`, `<worker role>+c1-fix1`. `round` is the number of fix rounds so far.
+fn child_key(s: &Spec, kind: Kind, round: i64) -> String {
+    let (w, r, id) = (&s.worker_role, &s.reviewer_role, &s.id);
     match kind {
-        Kind::Worker => format!("worker+{id}"),
-        Kind::Reviewer => format!("reviewer+{id}-r{round}"),
-        Kind::Final => format!("reviewer+{id}-final{round}"),
-        Kind::Fix => format!("worker+{id}-fix{round}"),
+        Kind::Worker => format!("{w}+{id}"),
+        Kind::Reviewer => format!("{r}+{id}-r{round}"),
+        Kind::Final => format!("{r}+{id}-final{round}"),
+        Kind::Fix => format!("{w}+{id}-fix{round}"),
     }
 }
 
@@ -138,7 +142,15 @@ pub struct Step {
 }
 
 /// Refusals that must happen before anything opens.
-fn check(s: &Spec) -> Res<()> {
+fn check(l: &Ledger, s: &Spec) -> Res<()> {
+    for role in [&s.worker_role, &s.reviewer_role] {
+        if !l.roster.has_type(role) {
+            return Err(refuse(
+                "KEY-4",
+                format!("role type {role:?} is not in the roster"),
+            ));
+        }
+    }
     let steps = [
         ("worker", Some(&s.worker)),
         ("reviewer", Some(&s.reviewer)),
@@ -156,7 +168,8 @@ fn check(s: &Spec) -> Res<()> {
     // The longest child key and the chain key must both be role keys.
     for key in [
         chain_role(&s.id),
-        child_key(&s.id, Kind::Final, MAX_FIX_ROUNDS),
+        child_key(s, Kind::Final, MAX_FIX_ROUNDS),
+        child_key(s, Kind::Fix, MAX_FIX_ROUNDS),
     ] {
         crate::ledger::addr::parse(&key)?;
     }
@@ -169,13 +182,13 @@ fn check(s: &Spec) -> Res<()> {
 /// Starts a chain: the row of the chain and its first step, the worker. A refused start leaves
 /// nothing behind.
 pub fn start(l: &Ledger, s: &Spec) -> Res<()> {
-    check(s)?;
+    check(l, s)?;
     let json = serde_json::to_string(s).expect("a spec serializes");
     l.conn
         .execute(
-            "INSERT INTO chains (id, owner, scope, spec_json, state, created_at)
-             VALUES (?1, ?2, ?3, ?4, 'open', ?5)",
-            params![s.id, s.owner, s.scope, json, l.now_text()],
+            "INSERT INTO chains (id, owner, scope, spec_json, state, moved_at, created_at)
+             VALUES (?1, ?2, ?3, ?4, 'open', ?5, ?6)",
+            params![s.id, s.owner, s.scope, json, l.now, l.now_text()],
         )
         .map_err(db)?;
     let opened = open_step(l, s, Kind::Worker, 0, None);
@@ -283,6 +296,12 @@ fn close_step(l: &Ledger, st: &Step, result: &str) -> Res<()> {
             params![st.chain, st.seq, result],
         )
         .map_err(db)?;
+    l.conn
+        .execute(
+            "UPDATE chains SET moved_at = ?2 WHERE id = ?1",
+            params![st.chain, l.now],
+        )
+        .map_err(db)?;
     Ok(())
 }
 
@@ -331,6 +350,17 @@ fn move_chain(l: &Ledger, s: &Spec, probe: &dyn Probe, heads: &dyn Heads) -> Res
         ..Wake::default()
     };
     let Some(step) = open_step_of(l, &s.id)? else {
+        // A spawn takes time and another tick may run meanwhile. Only a chain that stayed with no
+        // open step for a whole step deadline is dead (a crash between two writes).
+        let moved: i64 = l
+            .conn
+            .query_row("SELECT moved_at FROM chains WHERE id = ?1", [&s.id], |r| {
+                r.get(0)
+            })
+            .map_err(db)?;
+        if moved + s.step_secs >= l.now {
+            return Ok(None);
+        }
         return wake_owner(l, s, simple("error", "no-open-step")).map(Some);
     };
     let Some(raw) = probe.observe(l, &step)? else {

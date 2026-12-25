@@ -80,9 +80,17 @@ impl Probe for LedgerProbe {
         let Some((id, kind, state, payload_path)) = row else {
             return Ok(None);
         };
-        l.conn
-            .execute("UPDATE messages SET status = 'closed' WHERE id = ?1", [id])
+        // Two ticks may overlap: only the one that closes the row acts on it.
+        let claimed = l
+            .conn
+            .execute(
+                "UPDATE messages SET status = 'closed' WHERE id = ?1 AND status = 'queued'",
+                [id],
+            )
             .map_err(db)?;
+        if claimed == 0 {
+            return Ok(None);
+        }
         let mut raw = Raw {
             row: Some(id),
             payload_path,

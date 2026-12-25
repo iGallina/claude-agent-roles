@@ -7,6 +7,7 @@ CREATE TABLE IF NOT EXISTS chains (
     spec_json     TEXT NOT NULL,
     fix_rounds    INTEGER NOT NULL DEFAULT 0,
     approved_head TEXT,
+    moved_at      INTEGER NOT NULL,
     state         TEXT NOT NULL CHECK (state IN ('open','done','woken')),
     created_at    TEXT NOT NULL
 );
