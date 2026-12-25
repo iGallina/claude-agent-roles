@@ -117,3 +117,58 @@ fn the_report_of_an_operator_spawned_worker_reaches_the_live_parent() {
         .unwrap();
     assert_eq!(delivered, 1, "{}{}", r.out, r.err);
 }
+
+#[test]
+fn two_live_parents_refuse_until_reply_to_names_one() {
+    let b = six();
+    chain_to_pm(&b, "alpha");
+    spawned(&b, "project-manager+beta");
+    let r = spawn(&b, "task-worker+beta-fix");
+    assert_ne!(r.code, 0, "{}", r.out);
+    for want in [
+        "project-manager+alpha",
+        "project-manager+beta",
+        "--reply-to <ROLE_KEY>",
+    ] {
+        assert!(r.err.contains(want), "{want}: {}", r.err);
+    }
+    assert_eq!(leases_of(&b, "task-worker+beta-fix"), 0);
+
+    let r = b.run(&[
+        "spawn",
+        "--role",
+        "task-worker+beta-fix",
+        "--reply-to",
+        "project-manager+beta",
+    ]);
+    assert_eq!(r.code, 0, "{}{}", r.out, r.err);
+    assert_eq!(
+        lease(&b, "task-worker+beta-fix", "reply_to_role"),
+        "project-manager+beta"
+    );
+}
+
+#[test]
+fn reply_to_takes_a_live_parent_key_only_and_from_the_operator_only() {
+    let b = six();
+    chain_to_pm(&b, "alpha");
+    for bad in ["project-manager+ghost", "account-manager+alpha"] {
+        let r = b.run(&["spawn", "--role", "task-worker+t1", "--reply-to", bad]);
+        assert_ne!(r.code, 0, "{bad}: {}", r.out);
+    }
+    let sid = lease(&b, "project-manager+alpha", "holder_session_id");
+    let r = b.run_at(
+        common::T0,
+        &[
+            "spawn",
+            "--role",
+            "task-worker+t1",
+            "--reply-to",
+            "project-manager+alpha",
+        ],
+        &[("ROLEKIT_SESSION", &sid)],
+    );
+    assert_ne!(r.code, 0, "{}", r.out);
+    assert!(r.err.contains("--reply-to"), "{}", r.err);
+    assert_eq!(leases_of(&b, "task-worker+t1"), 0);
+}

@@ -777,6 +777,24 @@ fn reply_target(
         .into_iter()
         .filter(|k| k.split('+').next() == Some(parent))
         .collect::<Vec<_>>();
+    let choose = format!("rolekit spawn --role {child} --scope {scope} --reply-to <ROLE_KEY>");
+    if let Some(named) = &req.reply_to {
+        return Ok(if live.contains(named) {
+            Ok(named.clone())
+        } else {
+            Err((
+                format!(
+                    "{named:?} is not a live {parent} in scope {scope:?} (live: {})",
+                    if live.is_empty() {
+                        "none".to_string()
+                    } else {
+                        live.join(", ")
+                    }
+                ),
+                choose,
+            ))
+        });
+    }
     Ok(match live.as_slice() {
         [one] => Ok(one.clone()),
         [] => {
@@ -793,6 +811,12 @@ fn reply_target(
                 ))
             }
         }
-        [first, ..] => Ok(first.clone()),
+        many => Err((
+            format!(
+                "several live {parent} in scope {scope:?}: {}",
+                many.join(", ")
+            ),
+            choose,
+        )),
     })
 }
