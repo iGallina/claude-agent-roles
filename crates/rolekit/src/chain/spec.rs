@@ -288,3 +288,63 @@ fn w5_four_bad_outputs_wake_one_good_advances() {
         (0, 1)
     );
 }
+
+fn say(path: &str, verdict: &str, head: &str) {
+    std::fs::write(path, format!("VERDICT: {verdict}\nHEAD: {head}\n")).unwrap();
+}
+
+/// W7: worker plus reviewer green gives exactly one wake, the report; later ticks add none.
+#[test]
+fn w7_worker_and_reviewer_green_give_one_wake() {
+    let dir = tempfile::tempdir().unwrap();
+    let (w, s) = at_review(&dir);
+    say(&s.verdict_path, "APPROVE", "h1");
+    review(&w, "h1");
+    for t in [20, 80, 400] {
+        tick(&w.at(T0 + t), &Script::none(), &Head::at("h1")).unwrap();
+    }
+    assert_eq!(w.wakes(), 1);
+}
+
+/// The fix loop runs at most three rounds; the fourth CHANGES wakes the owner with the cap reached.
+#[test]
+fn the_fix_loop_stops_at_three_rounds_and_wakes_the_owner() {
+    let dir = tempfile::tempdir().unwrap();
+    let (w, s) = at_review(&dir);
+    let mut t = T0 + 10;
+    for round in 1..=3 {
+        say(&s.verdict_path, "CHANGES", &format!("h{round}"));
+        tick(
+            &w.at(t),
+            &Script::of(vec![good("DONE")]),
+            &Head::at(&format!("h{round}")),
+        )
+        .unwrap();
+        assert_eq!(w.wakes(), 0, "round {round} is a fix, not a wake");
+        assert_eq!(
+            w.n("SELECT COUNT(*) FROM chain_steps WHERE kind = 'fix'"),
+            round
+        );
+        t += 10;
+        // the fix is done: back to the reviewer
+        tick(
+            &w.at(t),
+            &Script::of(vec![good("DONE")]),
+            &Head::at(&format!("h{round}")),
+        )
+        .unwrap();
+        t += 10;
+    }
+    say(&s.verdict_path, "CHANGES", "h3");
+    tick(&w.at(t), &Script::of(vec![good("DONE")]), &Head::at("h3")).unwrap();
+    assert_eq!(w.wakes(), 1);
+    assert_eq!(
+        w.n("SELECT COUNT(*) FROM chain_steps WHERE kind = 'fix'"),
+        3,
+        "no fourth fix"
+    );
+    assert_eq!(
+        w.n("SELECT COUNT(*) FROM messages WHERE to_role = 'pm+x' AND task = 'c1:cap-reached' AND verdict = 'CHANGES'"),
+        1
+    );
+}

@@ -402,8 +402,18 @@ fn judge(l: &Ledger, s: &Spec, step: &Step, heads: &dyn Heads) -> Res<Option<Str
             Ok(Some(format!("REPORT chain {} APPROVE", s.id)))
         }
         Verdict::Changes => {
-            let _ = step;
-            open_step(l, s, Kind::Fix, 1)?;
+            let round = step.round + 1;
+            if round > MAX_FIX_ROUNDS {
+                wake_owner(l, s, "blocked", "cap-reached", Some("CHANGES"), None)?;
+                return Ok(Some(format!("ALARM chain-cap-reached {}", s.id)));
+            }
+            l.conn
+                .execute(
+                    "UPDATE chains SET fix_rounds = ?2 WHERE id = ?1",
+                    params![s.id, round],
+                )
+                .map_err(db)?;
+            open_step(l, s, Kind::Fix, round)?;
             Ok(None)
         }
     }
