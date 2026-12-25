@@ -203,3 +203,68 @@ fn a3_an_idle_holder_is_not_woken_by_a_cycle() {
     assert!(lines.is_empty(), "{lines:?}");
     assert_eq!(st(&w, held), "queued");
 }
+
+fn rebind(w: &World, key: &str, parent: Option<&str>) {
+    crate::leases::vacate(&w.conn, key, "2026-01-31T12:00:00Z").unwrap();
+    w.bind(key, parent, parent, SCOPE);
+}
+
+#[test]
+fn a_new_holder_does_not_inherit_a_running_turn() {
+    let w = World::new();
+    pair(&w);
+    wake::set_state(&w.l(), "pm+x", Busy::Running).unwrap();
+    rebind(&w, "pm+x", None);
+    let row = put(&w, "blocked", "worker+a", "pm+x", "queued", None);
+    let d = deliver_with(&w.l(), &TimingTable::neutral()).unwrap();
+    assert_eq!(d.delivered, vec![row]);
+}
+
+#[test]
+fn a_new_holder_does_not_inherit_an_idle_turn() {
+    let w = World::new();
+    pair(&w);
+    wake::set_state(&w.l(), "worker+a", Busy::Idle).unwrap();
+    rebind(&w, "worker+a", Some("pm+x"));
+    assert_eq!(wake::recorded(&w.l(), "worker+a").unwrap(), None);
+    tick_with(&w.l(), &TimingTable::neutral()).unwrap();
+    assert_eq!(
+        w.n("SELECT COUNT(*) FROM messages WHERE kind = 'stopped-no-report'"),
+        0
+    );
+}
+
+#[test]
+fn a_busy_hold_ends_at_the_ceiling_with_one_alarm() {
+    let w = World::new();
+    pair(&w);
+    wake::set_state(&w.at(T0), "pm+x", Busy::Running).unwrap();
+    // A tool call inside the turn does not restart the hold.
+    wake::set_state(&w.at(T0 + 3600), "pm+x", Busy::Tool).unwrap();
+    let first = put(&w, "report", "worker+a", "pm+x", "queued", None);
+    let t = TimingTable::neutral();
+    let d = deliver_with(&w.at(T0 + 7199), &t).unwrap();
+    assert!(d.delivered.is_empty() && d.alarms.is_empty(), "{d:?}");
+    let d = deliver_with(&w.at(T0 + 7200), &t).unwrap();
+    assert_eq!(d.delivered, vec![first]);
+    assert_eq!(d.alarms, vec!["ALARM hold-ceiling pm+x".to_string()]);
+    let second = put(&w, "report", "worker+a", "pm+x", "queued", None);
+    let d = deliver_with(&w.at(T0 + 7300), &t).unwrap();
+    assert_eq!(d.delivered, vec![second]);
+    assert!(d.alarms.is_empty(), "{d:?}");
+}
+
+#[test]
+fn the_hold_ceiling_is_a_table_value() {
+    let w = World::new();
+    pair(&w);
+    wake::set_state(&w.at(T0), "pm+x", Busy::Running).unwrap();
+    let row = put(&w, "report", "worker+a", "pm+x", "queued", None);
+    let t = TimingTable::parse(r#"{"hold_max":"10m"}"#).unwrap();
+    assert_eq!(
+        deliver_with(&w.at(T0 + 600), &t).unwrap().delivered,
+        vec![row]
+    );
+    assert!(TimingTable::parse(r#"{"hold_max":"soon"}"#).is_err());
+    assert!(TimingTable::parse(r#"{"hold_max":7}"#).is_err());
+}

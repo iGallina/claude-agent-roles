@@ -74,7 +74,7 @@ fn stopped_no_report(l: &Ledger, table: &TimingTable) -> Res<()> {
         // One alarm for each episode: the order the child stalls on, else the idle turn.
         let episode = match &order {
             Some((id, _)) => Some(format!("order-{id}")),
-            None => idle_since(l, &lease.role_key)?.map(|t| format!("since-{t}")),
+            None => wake::entry(l, &lease.role_key)?.map(|e| format!("since-{}", e.1)),
         };
         let mut key = format!("stopped-no-report:{}:{}", lease.role_key, lease.generation);
         if let Some(e) = episode {
@@ -208,18 +208,6 @@ fn reported(l: &Ledger, lease: &leases::Lease, order: Option<&(i64, Option<Strin
         .map_err(db)
 }
 
-/// The start of the recorded state of a role.
-fn idle_since(l: &Ledger, role: &str) -> Res<Option<String>> {
-    l.conn
-        .query_row(
-            "SELECT since FROM agent_state WHERE role_key = ?1",
-            [role],
-            |r| r.get(0),
-        )
-        .optional()
-        .map_err(db)
-}
-
 /// An idle child that waits as designed. It waits for: the reply to an `ask` of this generation;
 /// what follows its `blocked`, `decision` or `escalate`, until a newer row reaches it; a row on its
 /// way to it (`queued`, or delivered after its turn ended and not acked); or a child of its own.
@@ -269,7 +257,7 @@ fn break_cycles(l: &Ledger, table: &TimingTable) -> Res<Vec<String>> {
     let mut release = std::collections::BTreeSet::new();
     for m in &held {
         let (from, to) = (m.from_role.as_str(), m.to_role.as_deref().expect("target"));
-        if from != to && wake::state(l, to)?.is_busy() && reaches(&edges, to, from) {
+        if from != to && wake::holds(l, table, to)? && reaches(&edges, to, from) {
             release.insert(m.id);
         }
     }
