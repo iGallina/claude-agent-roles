@@ -123,7 +123,14 @@ pub fn start(l: &Ledger, s: &Spec) -> Res<()> {
 
 /// The one row that wakes the owner of a chain, once: the chain leaves `open` in the same call, so
 /// a later tick finds nothing to wake (no silent retry, W7).
-fn wake_owner(l: &Ledger, s: &Spec, kind: &str, why: &str, verdict: Option<&str>) -> Res<()> {
+fn wake_owner(
+    l: &Ledger,
+    s: &Spec,
+    kind: &str,
+    why: &str,
+    verdict: Option<&str>,
+    report_state: Option<&str>,
+) -> Res<()> {
     enqueue(
         l,
         NewMsg {
@@ -136,6 +143,7 @@ fn wake_owner(l: &Ledger, s: &Spec, kind: &str, why: &str, verdict: Option<&str>
             status: "queued",
             task: Some(&format!("{}:{why}", s.id)),
             verdict,
+            report_state,
             idempotency_key: Some(&format!("chain:{}:wake", s.id)),
             ..NewMsg::default()
         },
@@ -169,27 +177,192 @@ fn load(l: &Ledger, id: &str) -> Res<Spec> {
         .map_err(db)
 }
 
-/// The chain part of `rolekit tick`, called once. Returns one line for each owner wake.
-pub fn tick(l: &Ledger) -> Res<Vec<String>> {
-    let mut lines = Vec::new();
-    let mut st = l
-        .conn
-        .prepare(
-            "SELECT DISTINCT c.id FROM chains c JOIN chain_steps s ON s.chain = c.id
-             WHERE c.state = 'open' AND s.state = 'open' AND s.deadline_at < ?1 ORDER BY c.id",
+/// The structured status of a step (W2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Status {
+    Done,
+    Partial,
+    Blocked,
+    Error,
+    Unknown,
+}
+
+impl Status {
+    pub fn parse(s: &str) -> Status {
+        match s {
+            "DONE" => Status::Done,
+            "PARTIAL" => Status::Partial,
+            "BLOCKED" => Status::Blocked,
+            "ERROR" => Status::Error,
+            _ => Status::Unknown,
+        }
+    }
+}
+
+/// What code does after a step (W2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Next {
+    /// Open this step.
+    Open(Kind),
+    /// A reviewer is done: read its verdict file.
+    Verdict,
+    /// Wake the owner: the kind of the row and the reason.
+    Wake(&'static str, &'static str),
+}
+
+/// W2: the next step from the kind of the step that ended and its status. The owner is entered on
+/// partial, blocked, error and unknown; a done worker or fix goes to the reviewer.
+pub fn next(kind: Kind, status: Status) -> Next {
+    match (kind, status) {
+        (Kind::Reviewer, Status::Done) => Next::Verdict,
+        (_, Status::Done) => Next::Open(Kind::Reviewer),
+        (_, Status::Partial) => Next::Wake("report", "partial"),
+        (_, Status::Blocked) => Next::Wake("blocked", "blocked"),
+        (_, Status::Error) => Next::Wake("error", "error"),
+        (_, Status::Unknown) => Next::Wake("error", "unknown"),
+    }
+}
+
+/// One output of a child, as the chain sees it (W5).
+#[derive(Debug, Clone, Default)]
+pub struct Raw {
+    pub exit: Option<i32>,
+    pub timed_out: bool,
+    pub permission: bool,
+    pub stdout: String,
+}
+
+/// W5: a bad output is never a pass. A timeout and a non-zero exit are `Error`; a permission
+/// prompt is `Blocked`; output that is not JSON with a `status` string is `Unknown`.
+pub fn classify(r: &Raw) -> Status {
+    if r.timed_out || r.exit.is_some_and(|c| c != 0) {
+        return Status::Error;
+    }
+    if r.permission {
+        return Status::Blocked;
+    }
+    serde_json::from_str::<serde_json::Value>(&r.stdout)
+        .ok()
+        .and_then(|v| v.get("status").and_then(|s| s.as_str().map(Status::parse)))
+        .unwrap_or(Status::Unknown)
+}
+
+/// The open step of a chain.
+#[derive(Debug, Clone)]
+pub struct Step {
+    pub chain: String,
+    pub seq: i64,
+    pub kind: Kind,
+    pub round: i64,
+    pub role_key: String,
+    pub session: String,
+    pub deadline_at: i64,
+}
+
+/// Where the result of an open step comes from. `None`: the child has not ended yet.
+pub trait Probe {
+    fn observe(&self, l: &Ledger, step: &Step) -> Res<Option<Raw>>;
+}
+
+/// The head of a branch: what a reviewer verdict must name.
+pub trait Heads {
+    fn head(&self, repo: &str, branch: &str) -> Res<String>;
+}
+
+fn open_step_of(l: &Ledger, chain: &str) -> Res<Option<Step>> {
+    use rusqlite::OptionalExtension;
+    l.conn
+        .query_row(
+            "SELECT chain, seq, kind, round, role_key, session, deadline_at FROM chain_steps
+             WHERE chain = ?1 AND state = 'open' ORDER BY seq LIMIT 1",
+            [chain],
+            |r| {
+                let kind: String = r.get(2)?;
+                Ok(Step {
+                    chain: r.get(0)?,
+                    seq: r.get(1)?,
+                    kind: match kind.as_str() {
+                        "worker" => Kind::Worker,
+                        "reviewer" => Kind::Reviewer,
+                        _ => Kind::Fix,
+                    },
+                    round: r.get(3)?,
+                    role_key: r.get(4)?,
+                    session: r.get(5)?,
+                    deadline_at: r.get(6)?,
+                })
+            },
+        )
+        .optional()
+        .map_err(db)
+}
+
+fn close_step(l: &Ledger, st: &Step, result: &str) -> Res<()> {
+    l.conn
+        .execute(
+            "UPDATE chain_steps SET state = 'closed', result = ?3 WHERE chain = ?1 AND seq = ?2",
+            params![st.chain, st.seq, result],
         )
         .map_err(db)?;
-    let due: Vec<String> = st
-        .query_map([l.now], |r| r.get(0))
+    Ok(())
+}
+
+/// The chain part of `rolekit tick`, called once. Each open chain moves at most one step. Returns
+/// one line for each owner wake.
+pub fn tick(l: &Ledger, probe: &dyn Probe, heads: &dyn Heads) -> Res<Vec<String>> {
+    let mut lines = Vec::new();
+    let mut stmt = l
+        .conn
+        .prepare("SELECT id FROM chains WHERE state = 'open' ORDER BY id")
+        .map_err(db)?;
+    let ids: Vec<String> = stmt
+        .query_map([], |r| r.get(0))
         .map_err(db)?
         .collect::<Result<_, _>>()
         .map_err(db)?;
-    for id in due {
+    for id in ids {
         let s = load(l, &id)?;
-        wake_owner(l, &s, "alarm", "deadline", None)?;
-        lines.push(format!("ALARM chain-deadline {id}"));
+        let Some(step) = open_step_of(l, &id)? else {
+            continue;
+        };
+        let line = match probe.observe(l, &step)? {
+            Some(raw) => advance(l, &s, &step, classify(&raw), heads)?,
+            None if step.deadline_at < l.now => {
+                close_step(l, &step, "deadline")?;
+                wake_owner(l, &s, "alarm", "deadline", None, None)?;
+                Some(format!("ALARM chain-deadline {id}"))
+            }
+            None => None,
+        };
+        lines.extend(line);
     }
     Ok(lines)
+}
+
+/// Moves the chain after a step ended with `status`.
+fn advance(
+    l: &Ledger,
+    s: &Spec,
+    step: &Step,
+    status: Status,
+    _heads: &dyn Heads,
+) -> Res<Option<String>> {
+    close_step(l, step, &format!("{status:?}"))?;
+    match next(step.kind, status) {
+        Next::Open(kind) => {
+            open_step(l, s, kind, step.round)?;
+            Ok(None)
+        }
+        Next::Verdict => {
+            wake_owner(l, s, "error", "no-verdict", None, None)?;
+            Ok(Some(format!("ALARM chain-no-verdict {}", s.id)))
+        }
+        Next::Wake(kind, why) => {
+            let rs = (kind == "report").then_some("PARTIAL");
+            wake_owner(l, s, kind, why, None, rs)?;
+            Ok(Some(format!("ALARM chain-{why} {}", s.id)))
+        }
+    }
 }
 
 #[cfg(test)]
