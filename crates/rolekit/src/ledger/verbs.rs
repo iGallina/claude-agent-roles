@@ -24,9 +24,11 @@ pub struct Msg {
     pub origin: Option<String>,
     pub decided: Option<String>,
     pub report_state: Option<String>,
+    pub task: Option<String>,
+    pub verdict: Option<String>,
 }
 
-pub const MSG_COLS: &str = "id, kind, from_role, to_role, scope, generation, door, status, payload_path, due_at, parent_id, origin, decided, report_state";
+pub const MSG_COLS: &str = "id, kind, from_role, to_role, scope, generation, door, status, payload_path, due_at, parent_id, origin, decided, report_state, task, verdict";
 
 pub fn msg_row(r: &rusqlite::Row) -> rusqlite::Result<Msg> {
     Ok(Msg {
@@ -44,6 +46,8 @@ pub fn msg_row(r: &rusqlite::Row) -> rusqlite::Result<Msg> {
         origin: r.get(11)?,
         decided: r.get(12)?,
         report_state: r.get(13)?,
+        task: r.get(14)?,
+        verdict: r.get(15)?,
     })
 }
 
@@ -76,6 +80,8 @@ pub struct NewMsg<'a> {
     pub parent_id: Option<i64>,
     pub origin: Option<String>,
     pub report_state: Option<&'a str>,
+    pub task: Option<&'a str>,
+    pub verdict: Option<&'a str>,
     pub idempotency_key: Option<&'a str>,
 }
 
@@ -128,8 +134,8 @@ pub fn enqueue_with_status(l: &Ledger, m: NewMsg) -> Res<(Msg, bool)> {
     let inserted = l.conn
         .execute(
             "INSERT INTO messages (idempotency_key, kind, from_role, to_role, reply_to_role, spawned_by_role, scope, generation,
-                                   origin, door, decided, status, payload_path, due_at, created_at, parent_id, report_state)
-             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17)",
+                                   origin, door, decided, status, payload_path, due_at, created_at, parent_id, report_state, task, verdict)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19)",
             params![
                 m.idempotency_key,
                 m.kind,
@@ -147,7 +153,9 @@ pub fn enqueue_with_status(l: &Ledger, m: NewMsg) -> Res<(Msg, bool)> {
                 m.due_at,
                 l.now_text(),
                 m.parent_id,
-                m.report_state
+                m.report_state,
+                m.task,
+                m.verdict
             ],
         );
     if let Err(e) = inserted {
@@ -249,6 +257,20 @@ pub fn report(
     payload_path: Option<&str>,
     key: Option<&str>,
 ) -> Res<Msg> {
+    report_with(l, who, state, payload_path, key, None, None)
+}
+
+/// `report` with the envelope fields: the `task` the report closes and a `verdict` (a reviewer's
+/// word; code reads it, never the payload).
+pub fn report_with(
+    l: &Ledger,
+    who: &Caller,
+    state: &str,
+    payload_path: Option<&str>,
+    key: Option<&str>,
+    task: Option<&str>,
+    verdict: Option<&str>,
+) -> Res<Msg> {
     let lease = who.lease("report")?;
     let skey = session_key(&lease.role_key, key);
     if !["DONE", "BLOCKED", "PARTIAL"].contains(&state) {
@@ -274,6 +296,8 @@ pub fn report(
             to_role: Some(to),
             payload_path: path,
             report_state: Some(state),
+            task,
+            verdict,
             parent_id: parent.as_ref().map(|p| p.0),
             origin: parent.and_then(|p| p.1),
             idempotency_key: skey.as_deref(),
