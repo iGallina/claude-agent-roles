@@ -9,6 +9,7 @@ mod nointerrupt;
 mod status;
 mod store;
 mod verbs;
+mod w3;
 mod wake;
 
 use crate::leases::{self, Bind, Lease};

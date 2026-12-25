@@ -17,7 +17,7 @@ pub fn tick(l: &Ledger) -> Res<Vec<String>> {
 /// `tick` under a timing table: the same lines, plus A3 (a wait-for cycle is broken).
 pub fn tick_with(l: &Ledger, table: &TimingTable) -> Res<Vec<String>> {
     let mut lines = Vec::new();
-    stopped_no_report(l)?;
+    stopped_no_report(l, table)?;
     let mut st = l
         .conn
         .prepare(
@@ -47,15 +47,23 @@ pub fn tick_with(l: &Ledger, table: &TimingTable) -> Res<Vec<String>> {
     Ok(lines)
 }
 
-/// A child whose session ended with no `report` of its generation gets one `stopped-no-report`
-/// row to its `reply_to_role`. The idempotency key makes a repeat tick insert nothing.
-fn stopped_no_report(l: &Ledger) -> Res<()> {
+/// W3: a child whose session ended, or whose turn the ledger records as idle or closed, with no
+/// `report` of its generation and no open ask, gets one `stopped-no-report` row to its
+/// `reply_to_role`. The idempotency key makes a repeat tick insert nothing. More new rows for one
+/// owner in one tick than `burst_max` fold into one alarm: the extra rows are recorded `closed`.
+fn stopped_no_report(l: &Ledger, table: &TimingTable) -> Res<()> {
+    let mut fresh: Vec<(leases::Lease, String)> = Vec::new();
     for lease in leases::active_children(l.conn)? {
         let session = lease
             .holder_session_id
             .as_deref()
             .expect("an active lease has a holder");
-        if matches!(l.runner.inspect(session)?, Agent::Live) {
+        let ended = !matches!(l.runner.inspect(session)?, Agent::Live)
+            || (matches!(
+                wake::recorded(l, &lease.role_key)?,
+                Some(wake::Busy::Idle | wake::Busy::Closed)
+            ) && !has_open_ask(l, &lease.role_key)?);
+        if !ended {
             continue;
         }
         let reported: i64 = l
@@ -70,6 +78,17 @@ fn stopped_no_report(l: &Ledger) -> Res<()> {
             continue;
         }
         let key = format!("stopped-no-report:{}:{}", lease.role_key, lease.generation);
+        if super::verbs::find_by_idempotency_key(l, &key)?.is_some() {
+            continue;
+        }
+        fresh.push((lease, key));
+    }
+    let mut sent: std::collections::BTreeMap<String, usize> = Default::default();
+    for (lease, key) in &fresh {
+        let owner = lease.reply_to_role.clone().unwrap_or_default();
+        let n = sent.entry(owner.clone()).or_default();
+        *n += 1;
+        let over = *n > table.burst_max;
         enqueue(
             l,
             NewMsg {
@@ -80,13 +99,41 @@ fn stopped_no_report(l: &Ledger) -> Res<()> {
                 spawned_by_role: lease.spawned_by_role.as_deref(),
                 scope: &lease.scope,
                 generation: lease.generation,
-                status: "queued",
-                idempotency_key: Some(&key),
+                status: if over { "closed" } else { "queued" },
+                idempotency_key: Some(key),
                 ..NewMsg::default()
             },
         )?;
+        if *n == table.burst_max + 1
+            && let Some(owner) = lease.reply_to_role.as_deref()
+        {
+            let akey = format!("burst:{key}");
+            enqueue(
+                l,
+                NewMsg {
+                    kind: "alarm",
+                    from_role: owner,
+                    to_role: Some(owner),
+                    scope: &lease.scope,
+                    generation: lease.generation,
+                    status: "queued",
+                    idempotency_key: Some(&akey),
+                    ..NewMsg::default()
+                },
+            )?;
+        }
     }
     Ok(())
+}
+
+fn has_open_ask(l: &Ledger, role: &str) -> Res<bool> {
+    l.conn
+        .query_row(
+            "SELECT EXISTS (SELECT 1 FROM messages WHERE kind = 'ask' AND from_role = ?1 AND status IN ('queued','delivered','acked'))",
+            [role],
+            |r| r.get(0),
+        )
+        .map_err(db)
 }
 
 /// A3: the wait-for graph. An edge runs from an asker to the role it waits on (an open one-way

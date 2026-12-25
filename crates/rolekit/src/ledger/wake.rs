@@ -152,6 +152,11 @@ pub fn set_state(l: &Ledger, role: &str, state: Busy) -> Res<()> {
 
 /// The recorded state of a role; a role never seen reads `Idle`.
 pub fn state(l: &Ledger, role: &str) -> Res<Busy> {
+    Ok(recorded(l, role)?.unwrap_or(Busy::Idle))
+}
+
+/// The recorded state of a role, or `None` for a role the ledger never heard of.
+pub fn recorded(l: &Ledger, role: &str) -> Res<Option<Busy>> {
     Ok(l.conn
         .query_row(
             "SELECT state FROM agent_state WHERE role_key = ?1",
@@ -160,8 +165,7 @@ pub fn state(l: &Ledger, role: &str) -> Res<Busy> {
         )
         .optional()
         .map_err(db)?
-        .and_then(|s| Busy::parse(&s))
-        .unwrap_or(Busy::Idle))
+        .and_then(|s| Busy::parse(&s)))
 }
 
 /// A1: the row answers an ask (or a blocked) that its target sent: the target awaits it. The link
