@@ -15,6 +15,7 @@ struct Spy {
     inner: Fake,
     log: Mutex<Vec<String>>,
     fail_spawn: bool,
+    fail_archive: bool,
 }
 
 impl Spy {
@@ -23,6 +24,7 @@ impl Spy {
             inner: Fake::in_memory(),
             log: Mutex::new(vec![]),
             fail_spawn: false,
+            fail_archive: false,
         }
     }
     fn calls_to(&self, id: &str) -> Vec<String> {
@@ -55,6 +57,9 @@ impl Runner for Spy {
     }
     fn archive(&self, id: &str) -> Res<()> {
         self.note("archive", id);
+        if self.fail_archive {
+            return fail(1, "daemon gone");
+        }
         self.inner.archive(id)
     }
     fn inspect(&self, id: &str) -> Res<Agent> {
@@ -404,4 +409,13 @@ fn thresholds_and_done_when() {
         LeaseState::Active
     );
     w.runner.fail_spawn = false;
+}
+
+#[test]
+fn a_refused_archive_of_the_old_holder_is_reported() {
+    let mut s = Spy::new();
+    s.fail_archive = true;
+    let line = crate::lifecycle::rotate::archive_old(&s, "s-old").unwrap();
+    assert!(line.contains("s-old is still live"), "{line}");
+    assert!(line.contains("daemon gone"), "{line}");
 }

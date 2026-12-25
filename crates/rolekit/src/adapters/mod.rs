@@ -172,6 +172,10 @@ pub trait Adapter {
     fn inspect(&self, id: &str) -> Res<Inspected>;
     /// Archiving an archived session is not an error.
     fn archive(&self, id: &str) -> Res<()>;
+    /// Archive a session that a failed spawn or rotation just started: it may be running.
+    fn discard(&self, id: &str) -> Res<()> {
+        self.archive(id)
+    }
     /// Events after `cursor`, and the next cursor. Observing from the next cursor repeats nothing.
     fn observe(&self, cursor: u64) -> Res<(Vec<Obs>, u64)>;
     /// Add or replace labels on a live session. Adapters without mutable labels may ignore.

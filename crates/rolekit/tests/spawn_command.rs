@@ -40,14 +40,16 @@ fn plain_paseo(dir: &Path) -> String {
     bin.to_str().unwrap().to_string()
 }
 
-/// A stand-in `paseo` for a wrapped spawn: `ls` lists `agents.json`, `archive` logs the id.
+/// A stand-in `paseo` for a wrapped spawn: `ls` lists `agents.json`. Every listed agent runs, so
+/// `archive` is refused without `--force`; a forced one logs the id.
 fn listing_paseo(dir: &Path) -> String {
     script(
         dir,
         "paseo",
         &format!(
             "case \"$1\" in\nls) cat '{d}/agents.json' 2>/dev/null || echo '[]';;\n\
-             archive) echo \"$2\" >> '{d}/archived.log';;\nesac\n",
+             archive) if [ \"$2\" != --force ]; then echo 'AGENT_RUNNING: use --force' >&2; exit 1; fi\n\
+             echo \"$3\" >> '{d}/archived.log';;\nesac\n",
             d = dir.display()
         ),
     )
@@ -259,12 +261,88 @@ fn a_wrapper_that_starts_an_agent_and_hangs_leaves_none_live() {
     assert_eq!(archived(dir.path()), ["agent-7"]);
 }
 
+/// Shell that records `agent-9`, with `labels`, as the wrapper's agent.
+fn start_unlabelled(dir: &Path, labels: &str) -> String {
+    format!(
+        "printf '[{{\"id\":\"agent-9\",\"labels\":[{labels}]}}]' > '{d}/agents.json'\n",
+        d = dir.display()
+    )
+}
+
 #[test]
 fn exit_0_without_the_label_archives_the_printed_id_and_refuses() {
     let dir = tempfile::tempdir().unwrap();
-    let msg = refused_wrapper(dir.path(), "echo agent-9\n", 60);
+    let body = format!("{}echo agent-9\n", start_unlabelled(dir.path(), ""));
+    let msg = refused_wrapper(dir.path(), &body, 60);
     assert!(msg.contains("the wrapper did not forward --label"), "{msg}");
     assert_eq!(archived(dir.path()), ["agent-9"]);
+}
+
+/// The wrapper prints `printed` and the refusal must name it and archive nothing.
+fn kept(dir: &Path, body: &str, printed: &str) {
+    let msg = refused_wrapper(dir, &format!("{body}echo {printed}\n"), 60);
+    assert!(msg.contains("the wrapper did not forward --label"), "{msg}");
+    assert!(
+        msg.contains(&format!("\"{printed}\" was not archived")),
+        "{msg}"
+    );
+    assert_eq!(archived(dir), Vec::<String>::new());
+}
+
+#[test]
+fn a_printed_id_of_an_agent_listed_before_the_spawn_is_not_archived() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("agents.json"), r#"[{"id":"agent-9"}]"#).unwrap();
+    kept(dir.path(), "", "agent-9");
+}
+
+#[test]
+fn a_printed_prefix_of_an_id_is_not_archived() {
+    let dir = tempfile::tempdir().unwrap();
+    let body = start_unlabelled(dir.path(), "");
+    kept(dir.path(), &body, "agent");
+}
+
+#[test]
+fn a_printed_id_of_the_agent_of_another_spawn_is_not_archived() {
+    let dir = tempfile::tempdir().unwrap();
+    let body = start_unlabelled(dir.path(), r#""rolekit_session=other""#);
+    kept(dir.path(), &body, "agent-9");
+}
+
+#[test]
+fn a_printed_id_that_holds_a_lease_is_not_archived() {
+    let dir = tempfile::tempdir().unwrap();
+    let body = format!("{}echo agent-9\n", start_unlabelled(dir.path(), ""));
+    let d = ShellDaemon::new(&listing_paseo(dir.path()))
+        .with_spawn_command(vec![script(dir.path(), "wrap", &body)])
+        .with_lease_lookup(Box::new(|id| id == "agent-9"));
+    let msg = d.run(&spec(dir.path())).unwrap_err().msg;
+    assert!(msg.contains("\"agent-9\" was not archived"), "{msg}");
+    assert_eq!(archived(dir.path()), Vec::<String>::new());
+}
+
+#[test]
+fn a_cleanup_that_fails_names_the_agent_and_keeps_the_reason() {
+    let dir = tempfile::tempdir().unwrap();
+    let body = format!(
+        "{}echo 'label step failed' >&2\nexit 1\n",
+        start_agent(dir.path())
+    );
+    let p = script(
+        dir.path(),
+        "paseo",
+        &format!(
+            "case \"$1\" in\nls) cat '{d}/agents.json' 2>/dev/null || echo '[]';;\n\
+             archive) echo 'daemon gone' >&2; exit 1;;\nesac\n",
+            d = dir.path().display()
+        ),
+    );
+    let d = ShellDaemon::new(&p).with_spawn_command(vec![script(dir.path(), "wrap", &body)]);
+    let msg = d.run(&spec(dir.path())).unwrap_err().msg;
+    assert!(msg.contains("label step failed"), "{msg}");
+    assert!(msg.contains("agent-7 is still live"), "{msg}");
+    assert!(msg.contains("daemon gone"), "{msg}");
 }
 
 #[test]

@@ -4,6 +4,7 @@ use super::model::*;
 use super::observe::{DoneWhen, NoteSource, Observer, RoleState};
 use crate::error::Res;
 use crate::runner::Runner;
+use crate::runner::still_live;
 
 /// Longest note a cold start takes, in bytes.
 pub const NOTE_MAX: usize = 2048;
@@ -119,6 +120,17 @@ pub fn rotate_cold(d: &Deps, role_key: &str, generation: u64, healthy: bool) -> 
     complete(d, &old, &session, note.as_deref())
 }
 
+/// The line for an old holder that could not be archived. No force: its turn is not ours to cut.
+pub(crate) fn archive_old(runner: &dyn Runner, session: &str) -> Option<String> {
+    still_live(session, runner.archive(session))
+}
+
+fn report(line: Option<String>) {
+    if let Some(line) = line {
+        eprintln!("rolekit: rotate: {line}");
+    }
+}
+
 /// The part of a rotation after the new session exists: bind it, brief it, deliver the open
 /// rows of the same scope, archive the old holder. A failure after `finish_rotation` does not
 /// undo the new lease: the old holder is still archived, a failed send leaves the row open for
@@ -128,7 +140,7 @@ fn complete(d: &Deps, old: &Lease, session: &str, note: Option<&str>) -> Res<Lea
     let new = match d.leases.finish_rotation(role_key, session) {
         Ok(n) => n,
         Err(e) => {
-            let _ = d.runner.archive(session);
+            report(still_live(session, d.runner.discard(session)));
             d.leases.abort_rotation(role_key);
             return Err(e);
         }
@@ -139,8 +151,8 @@ fn complete(d: &Deps, old: &Lease, session: &str, note: Option<&str>) -> Res<Lea
         &brief(&new, d.state.read(role_key).as_deref(), &open, note),
     );
     if let Err(e) = sent {
-        let _ = d.runner.archive(session);
-        let _ = d.runner.archive(&old.holder_session_id);
+        report(still_live(session, d.runner.discard(session)));
+        report(archive_old(d.runner, &old.holder_session_id));
         return Err(e);
     }
     for m in &open {
@@ -155,7 +167,7 @@ fn complete(d: &Deps, old: &Lease, session: &str, note: Option<&str>) -> Res<Lea
         }
     }
     // The old session is archived, never sent to. A failed archive does not undo the rotation.
-    let _ = d.runner.archive(&old.holder_session_id);
+    report(archive_old(d.runner, &old.holder_session_id));
     Ok(new)
 }
 

@@ -168,6 +168,10 @@ pub trait Daemon {
     }
     fn inspect(&self, id: &str) -> Res<Inspected>;
     fn archive(&self, id: &str) -> Res<()>;
+    /// Archive a session that a failed spawn or rotation just started: it may be running.
+    fn discard(&self, id: &str) -> Res<()> {
+        self.archive(id)
+    }
     fn events(&self, cursor: u64) -> Res<(Vec<Obs>, u64)>;
     /// Add or replace labels on a live session (G-10).
     fn set_labels(&self, id: &str, labels: &[String]) -> Res<()> {
@@ -432,7 +436,12 @@ pub struct ShellDaemon {
     spawn_timeout: std::time::Duration,
     /// Why the spawn settings could not be read: `run` refuses with it.
     spawn_setting_error: Option<String>,
+    /// Does the session or agent id hold a lease? None: there is no store to ask.
+    held: Option<LeaseLookup>,
 }
+
+/// Answers whether an id is the holder of a lease.
+pub type LeaseLookup = Box<dyn Fn(&str) -> bool + Send + Sync>;
 
 /// Reads the setting `spawn command` from `ROLEKIT_SPAWN_COMMAND`: a JSON array of strings (an
 /// argv, so no shell quoting applies). Unset or blank: no setting. Anything else is refused.
@@ -504,6 +513,7 @@ impl ShellDaemon {
             spawn_command: Vec::new(),
             spawn_timeout: spawn_command::DEFAULT_LIMIT,
             spawn_setting_error: None,
+            held: None,
         }
     }
 
@@ -527,6 +537,12 @@ impl ShellDaemon {
         self
     }
 
+    /// The lease lookup: the cleanup of a failed spawn never archives a lease holder.
+    pub fn with_lease_lookup(mut self, held: LeaseLookup) -> ShellDaemon {
+        self.held = Some(held);
+        self
+    }
+
     /// Like `new`, with a state directory for the event source (`events`).
     pub fn with_state(bin: &str, dir: &Path) -> ShellDaemon {
         ShellDaemon {
@@ -535,6 +551,7 @@ impl ShellDaemon {
             spawn_command: Vec::new(),
             spawn_timeout: spawn_command::DEFAULT_LIMIT,
             spawn_setting_error: None,
+            held: None,
         }
     }
 
@@ -746,15 +763,57 @@ impl ShellDaemon {
         }
     }
 
+    /// `archive --force`: paseo refuses to archive a running agent without it.
+    fn discard_agent(&self, agent: &str) -> Res<()> {
+        self.mark_ours(agent)?;
+        match self.sh(&["archive", "--force", agent]) {
+            Ok(_) => Ok(()),
+            Err(e) if e.msg.to_lowercase().contains("already archived") => Ok(()),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// The `ls -g -a` rows: every agent, also the archived and the background ones.
+    fn all_agents(&self) -> Res<Vec<serde_json::Value>> {
+        let text = self.sh(&["ls", "-g", "-a", "--json"])?;
+        let v: serde_json::Value =
+            serde_json::from_str(&text).or_else(|e| fail(DRIFT, format!("paseo ls: {e}")))?;
+        Ok(v.as_array().cloned().unwrap_or_default())
+    }
+
+    /// May the cleanup archive the id that the wrapper printed? Only the full id of an agent that
+    /// was not there before the wrapper ran, carries no session label of another spawn and holds
+    /// no lease. `before` is None when the first list failed: then nothing is known to be new.
+    fn is_new_agent(&self, before: Option<&BTreeSet<String>>, printed: &str) -> bool {
+        let Some(before) = before else {
+            return false;
+        };
+        let Ok(rows) = self.all_agents() else {
+            return false;
+        };
+        let listed = rows.iter().any(|r| {
+            r.get("id").and_then(|i| i.as_str()) == Some(printed)
+                && session_of(&parse_labels(r.get("labels"))).is_none()
+        });
+        listed && !before.contains(printed) && !self.held.as_ref().is_some_and(|held| held(printed))
+    }
+
     /// Runs the `spawn command` and confirms its agent by the `rolekit_session` label: later calls
     /// find a session by that label only. A spawn that fails leaves no agent live; the cleanup is
     /// best effort and never replaces the reason of the refusal.
     fn run_wrapped(&self, prog: &str, lead: &[String], flags: &[String], session: &str) -> Res<()> {
+        let before: Option<BTreeSet<String>> = self.all_agents().ok().map(|rows| {
+            rows.iter()
+                .filter_map(|r| r.get("id")?.as_str().map(String::from))
+                .collect()
+        });
         let printed = match spawn_command::run(prog, lead, flags, self.spawn_timeout) {
             Ok(printed) => printed,
-            Err(e) => {
-                if let Ok(Some(agent)) = self.find_agent(session) {
-                    let _ = self.archive_agent(&agent);
+            Err(mut e) => {
+                if let Ok(Some(agent)) = self.find_agent(session)
+                    && let Err(x) = self.discard_agent(&agent)
+                {
+                    e.msg = format!("{}; the agent {agent} is still live: {}", e.msg, x.msg);
                 }
                 return Err(e);
             }
@@ -770,11 +829,22 @@ impl ShellDaemon {
             ),
             Err(e) => Err(e),
         };
-        // Noise on stdout is no id: it must not reach paseo as a flag or as several words.
-        if !printed.starts_with('-') && !printed.contains(char::is_whitespace) {
-            let _ = self.archive_agent(&printed);
-        }
-        failed
+        failed.map_err(|mut e| {
+            let left = if !self.is_new_agent(before.as_ref(), &printed) {
+                Some(format!(
+                    "the printed id {printed:?} was not archived: it is not a new agent of this \
+                     spawn; check it and stop it by hand"
+                ))
+            } else {
+                self.discard_agent(&printed)
+                    .err()
+                    .map(|x| format!("the agent {printed} is still live: {}", x.msg))
+            };
+            if let Some(left) = left {
+                e.msg = format!("{}; {left}", e.msg);
+            }
+            e
+        })
     }
 
     /// Live paseo agents as `(rolekit_session_or_agent_id, paseo_agent_id)`.
@@ -1037,6 +1107,11 @@ impl Daemon for ShellDaemon {
     fn archive(&self, id: &str) -> Res<()> {
         let agent = self.agent_id(id)?;
         self.archive_agent(&agent)
+    }
+
+    fn discard(&self, id: &str) -> Res<()> {
+        let agent = self.agent_id(id)?;
+        self.discard_agent(&agent)
     }
 
     fn set_labels(&self, id: &str, labels: &[String]) -> Res<()> {
@@ -1433,6 +1508,10 @@ impl<D: Daemon> Adapter for PaseoAdapter<D> {
 
     fn archive(&self, id: &str) -> Res<()> {
         self.daemon.archive(id)
+    }
+
+    fn discard(&self, id: &str) -> Res<()> {
+        self.daemon.discard(id)
     }
 
     fn observe(&self, cursor: u64) -> Res<(Vec<Obs>, u64)> {

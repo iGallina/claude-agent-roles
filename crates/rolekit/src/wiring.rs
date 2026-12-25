@@ -37,6 +37,27 @@ pub fn bind_on_set_scoped(home: &Path, role_key: &str, session_id: &str, scope: 
     Ok(())
 }
 
+/// The lease lookup of the `paseo` adapter. It reads only, so it works while another call holds
+/// the write lock. A store that cannot be read counts as held: nothing is then archived.
+pub fn lease_lookup(home: &Path) -> Box<dyn Fn(&str) -> bool + Send + Sync> {
+    let db = home.join(crate::ledger::DB_FILE);
+    Box::new(move |id| {
+        if !db.exists() {
+            return false;
+        }
+        let held = || -> rusqlite::Result<bool> {
+            rusqlite::Connection::open_with_flags(&db, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?
+                .query_row(
+                    "SELECT EXISTS (SELECT 1 FROM leases \
+                     WHERE holder_session_id = ?1 AND state != 'retired')",
+                    [id],
+                    |r| r.get(0),
+                )
+        };
+        held().unwrap_or(true)
+    })
+}
+
 /// Operator `retire`: the `active` lease of `role_key` becomes `retired`.
 pub fn retire_lease(home: &Path, role_key: &str) -> Res<()> {
     if crate::ledger::addr::parse(role_key).is_err() {
@@ -143,9 +164,11 @@ pub fn spawn_child_with_pool(
         Some(p) => crate::pools::bind_pool(conn, child, &p.name, &parent.scope),
         None => Ok(()),
     });
-    if let Err(e) = bound {
+    if let Err(mut e) = bound {
         // The transaction rolls back; the session that started must not outlive it.
-        let _ = runner.archive(&sid);
+        if let Some(left) = crate::runner::still_live(&sid, runner.discard(&sid)) {
+            e.msg = format!("{}; {left}", e.msg);
+        }
         return Err(e);
     }
     Ok(Some(sid))

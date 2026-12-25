@@ -112,3 +112,39 @@ fn a_bad_setting_does_not_stop_a_report() {
     );
     assert_eq!(r.code, 0, "{}{}", r.out, r.err);
 }
+
+/// The brief cannot be sent and the new session cannot be archived: the refusal names it.
+#[test]
+fn a_cleanup_after_a_failed_brief_that_fails_is_reported() {
+    let (b, paseo) = home();
+    std::fs::write(
+        &paseo,
+        "#!/bin/sh\ncase \"$1\" in\n--version) echo 0.22.2;;\nls) echo '[]';;\nrun) echo agent-1;;\n\
+         send) echo 'send refused' >&2; exit 1;;\narchive) echo 'daemon gone' >&2; exit 1;;\n\
+         *) echo '{}';;\nesac\n",
+    )
+    .unwrap();
+    let r = b.run(&[
+        "pool",
+        "upsert",
+        "default",
+        "--provider",
+        "default",
+        "--scope",
+        "default",
+        "--allowed-scopes",
+        "default",
+        "--wip-limit",
+        "2",
+    ]);
+    assert_eq!(r.code, 0, "{}", r.err);
+    let r = b.run_at(
+        T0,
+        &["spawn", "--role", "task-worker+x"],
+        &[("ROLEKIT_RUNNER", "paseo"), ("ROLEKIT_PASEO_BIN", &paseo)],
+    );
+    assert_ne!(r.code, 0, "{}", r.out);
+    assert!(r.err.contains("send refused"), "{}", r.err);
+    assert!(r.err.contains("is still live"), "{}", r.err);
+    assert!(r.err.contains("daemon gone"), "{}", r.err);
+}

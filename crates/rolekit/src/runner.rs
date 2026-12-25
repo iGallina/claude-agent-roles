@@ -40,6 +40,10 @@ pub trait Runner {
     fn list(&self, labels: &[String]) -> Res<Vec<String>>;
     /// Archive a session. Archiving an archived session is not an error.
     fn archive(&self, id: &str) -> Res<()>;
+    /// Archive a session that a failed spawn or rotation just started: it may be running.
+    fn discard(&self, id: &str) -> Res<()> {
+        self.archive(id)
+    }
     /// `(session, turn state)` of each session the runner can see in one read. A runner that
     /// cannot tell returns nothing: the recorded state stays.
     fn turn_states(&self) -> Res<Vec<(String, Busy)>> {
@@ -525,6 +529,10 @@ impl<A: crate::adapters::Adapter> Runner for AdapterRunner<A> {
         self.inner.archive(id)
     }
 
+    fn discard(&self, id: &str) -> Res<()> {
+        self.inner.discard(id)
+    }
+
     fn inspect(&self, id: &str) -> Res<Agent> {
         Ok(self.inner.inspect(id)?.state)
     }
@@ -586,7 +594,8 @@ pub fn from_env(home: &std::path::Path) -> Res<Box<dyn Runner>> {
                 .filter(|s| !s.trim().is_empty())
                 .unwrap_or_else(|| "paseo".into());
             let daemon =
-                crate::adapters::paseo::ShellDaemon::with_state(&bin, &home.join("paseo-events"));
+                crate::adapters::paseo::ShellDaemon::with_state(&bin, &home.join("paseo-events"))
+                    .with_lease_lookup(crate::wiring::lease_lookup(home));
             // A bad setting stops a spawn only: `run` returns it, and `doctor` names it.
             let daemon = match spawn_settings() {
                 Ok((command, limit)) => {
@@ -606,6 +615,12 @@ pub fn from_env(home: &std::path::Path) -> Res<Box<dyn Runner>> {
             format!("{RUNNER_VAR}={other:?}: unknown adapter (valid: fake, cli, paseo)"),
         ),
     }
+}
+
+/// What a refusal says when the cleanup of `session` failed: the operator must stop it.
+pub fn still_live(session: &str, cleanup: Res<()>) -> Option<String> {
+    let e = cleanup.err()?;
+    Some(format!("the session {session} is still live: {}", e.msg))
 }
 
 #[cfg(test)]

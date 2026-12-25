@@ -1,7 +1,8 @@
 //! Spawn admission engine (SPN-1..8, ORG-1/2, LSE-1..3, STO-2..4).
 use crate::clock;
-use crate::error::{ERR, Res, fail};
+use crate::error::{ERR, Fail, Res, fail};
 use crate::pools::{Pool, append_event, bind_pool, get_pool, list_pools};
+use crate::runner::still_live;
 use crate::runner::{Runner, SpawnSpec};
 use crate::spawn::spec::{
     LeaseRow, Origin, SpawnRoster, get_active_lease_by_session, get_live_lease_by_role,
@@ -637,8 +638,7 @@ fn admit_inner(
     // MSG-2: a delivery id makes a retry of this brief a no-op.
     let delivery_id = format!("spawn-{}-gen{generation}", parsed_target.raw);
     if let Err(e) = runner.send_with_id(&session_id, &brief_body, &delivery_id) {
-        let _ = runner.archive(&session_id);
-        return Err(e);
+        return Err(with_cleanup(e, runner, &session_id));
     }
 
     // F-64: a store error after the adapter call leaves a live session with no lease: archive it.
@@ -720,12 +720,17 @@ fn admit_inner(
         }))
     };
     match store_part() {
-        Err(e) => {
-            let _ = runner.archive(&archive_id);
-            Err(e)
-        }
+        Err(e) => Err(with_cleanup(e, runner, &archive_id)),
         ok => ok,
     }
+}
+
+/// Archives the session of a failed spawn; a refused archive is added to the reason.
+fn with_cleanup(mut e: Fail, runner: &dyn Runner, session: &str) -> Fail {
+    if let Some(left) = still_live(session, runner.discard(session)) {
+        e.msg = format!("{}; {left}", e.msg);
+    }
+    e
 }
 
 /// #36: where the reports of a new session go. A session caller is the parent. An operator spawn
