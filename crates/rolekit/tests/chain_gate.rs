@@ -365,3 +365,12 @@ fn the_wake_of_a_child_that_reported_blocked_names_its_row() {
         wake_file(&s)
     );
 }
+
+/// The runner puts the child on the account that the labels name: it must be the bound pool.
+#[test]
+fn a_child_carries_the_label_of_the_pool_it_holds() {
+    let (s, pm) = sandbox(json!({}));
+    pool(&s, "pool-a", "provider-a", "5");
+    assert_eq!(start(&s, &pm, "provider-a/model-r").code, 0);
+    assert_eq!(s.sessions(&["role=worker+c1", "pool=pool-a"]).len(), 1);
+}

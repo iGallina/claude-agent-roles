@@ -9,6 +9,7 @@ use crate::adapters::SpawnSpec;
 use crate::error::{ERR, Fail, NONE, Res};
 use crate::leases::{self, Bind};
 use crate::ledger::{Ledger, db};
+use crate::pools::Pool;
 use rusqlite::{OptionalExtension, params};
 use std::path::PathBuf;
 
@@ -110,21 +111,21 @@ pub(super) fn open(l: &Ledger, s: &Spec, step: &Step) -> Res<Option<Fail>> {
         Err(e) if e.code == NONE => Ok(Claim::Refused(e)),
         Err(e) => Err(e),
         // Another tick may hold the step already.
-        Ok(_) => Ok(if set_state(l, step, "pending", "opening")? {
-            Claim::Mine
+        Ok(pool) => Ok(if set_state(l, step, "pending", "opening")? {
+            Claim::Mine(pool)
         } else {
             Claim::Taken
         }),
     })?;
-    match claimed {
-        Some(Claim::Mine) => {}
+    let pool = match claimed {
+        Some(Claim::Mine(pool)) => pool,
         Some(Claim::Refused(e)) => return Ok(Some(e)),
         Some(Claim::Taken) | None => return Ok(None),
-    }
-    let session = start_child(l, s, step)?;
+    };
+    let session = start_child(l, s, step, pool.as_ref())?;
     let mut bound = Ok(None);
     for _ in 0..BIND_TRIES {
-        bound = write(l, || bind(l, s, step, &session));
+        bound = write(l, || bind(l, s, step, &session, pool.as_ref()));
         if !matches!(bound, Ok(None)) {
             break;
         }
@@ -150,7 +151,8 @@ pub(super) fn open(l: &Ledger, s: &Spec, step: &Step) -> Res<Option<Fail>> {
 }
 
 enum Claim {
-    Mine,
+    /// The step is this tick's to open, on this pool.
+    Mine(Option<Pool>),
     Taken,
     Refused(Fail),
 }
@@ -186,7 +188,7 @@ fn remove_stale(path: &str) -> Res<()> {
 
 /// Writes the brief and starts the session (the `spawn command` setting of the paseo adapter
 /// applies there).
-fn start_child(l: &Ledger, s: &Spec, step: &Step) -> Res<String> {
+fn start_child(l: &Ledger, s: &Spec, step: &Step, pool: Option<&Pool>) -> Res<String> {
     let (cfg, kind, key) = (cfg(s, step.kind), step.kind, &step.role_key);
     // A verdict of an earlier round must not read as the verdict of this one.
     match kind {
@@ -204,23 +206,25 @@ fn start_child(l: &Ledger, s: &Spec, step: &Step) -> Res<String> {
         code: ERR,
         msg: format!("{}: {e}", prompt.display()),
     })?;
+    let mut labels = vec![
+        format!("role={key}"),
+        format!("spawned_by_role={}", s.owner),
+        format!("scope={}", s.scope),
+    ];
+    labels.extend(pool.into_iter().flat_map(Pool::labels));
     l.runner.spawn_spec(&SpawnSpec {
         role: key.clone(),
         provider: cfg.provider.clone(),
         model: cfg.model.clone(),
         options: cfg.options.clone(),
         preset: cfg.preset.clone(),
-        labels: vec![
-            format!("role={key}"),
-            format!("spawned_by_role={}", s.owner),
-            format!("scope={}", s.scope),
-        ],
+        labels,
         prompt_path: prompt.to_string_lossy().into(),
     })
 }
 
 /// Lease, pool slot and `open` row in one transaction.
-fn bind(l: &Ledger, s: &Spec, step: &Step, session: &str) -> Res<Bound> {
+fn bind(l: &Ledger, s: &Spec, step: &Step, session: &str, chosen: Option<&Pool>) -> Res<Bound> {
     let live: bool = l
         .conn
         .query_row(
@@ -233,7 +237,10 @@ fn bind(l: &Ledger, s: &Spec, step: &Step, session: &str) -> Res<Bound> {
     if !live {
         return Ok(Bound::Moved);
     }
-    let pool = match pool_now(l, s, cfg(s, step.kind)) {
+    // The slot goes to the pool that the labels of the child already name.
+    let mut wanted = cfg(s, step.kind).clone();
+    wanted.pool = chosen.map(|p| p.name.clone()).or(wanted.pool);
+    let pool = match pool_now(l, s, &wanted) {
         Err(e) if e.code == NONE => {
             set_state(l, step, "opening", "pending")?;
             return Ok(Bound::Refused(e));
