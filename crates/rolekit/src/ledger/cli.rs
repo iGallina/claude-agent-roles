@@ -16,7 +16,7 @@ pub const COMMANDS: [&str; 16] = [
 ];
 
 pub const USAGE: &str =
-    "  report --status <DONE|BLOCKED|PARTIAL> [--payload P]   to the reply_to_role of the caller
+    "  report --status <DONE|BLOCKED|PARTIAL> [--payload P] [--task T] [--verdict V]   to the reply_to_role of the caller
   ask --options <JSON> [--due 10m] [--raise] [--topic T]  PROCEED, or WAIT ASK-<id>
   answer --id <ID> --payload <P>                          to the sender of row <ID>
   escalate --payload <P>                                  to the parent of reply_to_role
@@ -193,7 +193,12 @@ fn run(cmd: &str, rest: &[String], home: &Path, runner: &dyn Runner) -> Res<i32>
     // Parse the whole line first: a refused line touches no store.
     const KEY: &str = "--idempotency-key";
     let p = match cmd {
-        "report" => parse(cmd, rest, &["--status", "--payload", KEY], &[])?,
+        "report" => parse(
+            cmd,
+            rest,
+            &["--status", "--payload", "--task", "--verdict", KEY],
+            &[],
+        )?,
         "ask" => parse(
             cmd,
             rest,
@@ -262,12 +267,14 @@ fn run(cmd: &str, rest: &[String], home: &Path, runner: &dyn Runner) -> Res<i32>
         "report" => {
             println!(
                 "row {}",
-                verbs::report(
+                verbs::report_with(
                     &l,
                     &who,
                     need(&p, "--status")?,
                     p.flags.get("--payload").map(String::as_str),
-                    key
+                    key,
+                    p.flags.get("--task").map(String::as_str),
+                    p.flags.get("--verdict").map(String::as_str),
                 )?
                 .id
             )

@@ -121,3 +121,48 @@ fn an_old_store_is_widened_and_keeps_its_rows() {
         .is_err()
     );
 }
+
+/// A real v0.1 home has every older fragment, `door-origin` with its triggers on `messages` among
+/// them. The envelope rebuild must survive them.
+#[test]
+fn a_real_v01_store_migrates_with_its_door_triggers() {
+    let conn = rusqlite::Connection::open_in_memory().unwrap();
+    conn.pragma_update(None, "foreign_keys", "ON").unwrap();
+    conn.execute_batch(
+        "CREATE TABLE schema_migrations (area TEXT PRIMARY KEY, applied_at TEXT NOT NULL);",
+    )
+    .unwrap();
+    for (area, sql) in crate::db::MIGRATIONS {
+        if ["ledger-envelope", "ledger-wake", "chain"].contains(area) {
+            continue;
+        }
+        conn.execute_batch(sql).unwrap();
+        conn.execute(
+            "INSERT INTO schema_migrations (area, applied_at) VALUES (?1, 'x')",
+            [area],
+        )
+        .unwrap();
+    }
+    conn.execute_batch(
+        "INSERT INTO messages (kind, from_role, to_role, scope, generation, status, created_at, door)
+           VALUES ('ask','worker+a','pm+x','s',1,'delivered','2026-01-31T12:00:00Z','one-way');
+         INSERT INTO message_records (message_id, record, role_key, generation, scope, at)
+           VALUES (1,'delivery','pm+x',1,'s','x');
+         INSERT INTO door_asks (ask_id, rule, payload_sha256) VALUES (1,'r','h');",
+    )
+    .unwrap();
+    crate::db::migrate(&conn).unwrap();
+    let n = |sql: &str| -> i64 { conn.query_row(sql, [], |r| r.get(0)).unwrap() };
+    assert_eq!(n("SELECT COUNT(*) FROM messages"), 1);
+    assert_eq!(n("SELECT COUNT(*) FROM message_records"), 1);
+    assert_eq!(n("SELECT COUNT(*) FROM pragma_foreign_key_check"), 0);
+    assert_eq!(n("PRAGMA foreign_keys"), 1);
+    assert_eq!(n("PRAGMA legacy_alter_table"), 0);
+    // The triggers still read the rebuilt table.
+    conn.execute(
+        "INSERT INTO door_marks (ask_id, marked_at) VALUES (1,'x')",
+        [],
+    )
+    .unwrap();
+    assert_eq!(n("SELECT scope = 's' FROM door_marks"), 1);
+}

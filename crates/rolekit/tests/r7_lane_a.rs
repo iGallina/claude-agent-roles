@@ -170,3 +170,30 @@ fn state_holds_a_now_row_until_the_turn_ends() {
     assert_eq!(b.run(&["deliver"]).out.trim(), "delivered 1");
     assert_eq!(b.run(&["state", OWNER, "napping"]).code, 1);
 }
+
+#[test]
+fn a_session_report_takes_a_task_and_a_verdict() {
+    let b = Box_::sandbox();
+    let id = set_child(&b);
+    let r = b.run_at(
+        common::T0,
+        &[
+            "report",
+            "--status",
+            "DONE",
+            "--task",
+            "t1",
+            "--verdict",
+            "APPROVE",
+        ],
+        &[("ROLEKIT_SESSION", &id)],
+    );
+    assert_eq!(r.code, 0, "{}", r.err);
+    let (task, verdict): (String, String) = b
+        .db()
+        .query_row("SELECT task, verdict FROM messages", [], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })
+        .unwrap();
+    assert_eq!((task.as_str(), verdict.as_str()), ("t1", "APPROVE"));
+}
