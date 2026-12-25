@@ -18,7 +18,7 @@ CREATE TABLE IF NOT EXISTS chain_steps (
     role_key    TEXT NOT NULL,
     session     TEXT NOT NULL,
     deadline_at INTEGER NOT NULL,
-    state       TEXT NOT NULL CHECK (state IN ('open','closed')),
+    state       TEXT NOT NULL CHECK (state IN ('pending','opening','open','closed')),
     result      TEXT,
     PRIMARY KEY (chain, seq)
 );

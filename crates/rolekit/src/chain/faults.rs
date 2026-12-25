@@ -1,0 +1,104 @@
+//! Failures in the middle of a move: a crash, a busy store, two ticks on one step.
+use super::spec::*;
+use super::*;
+use crate::ledger::verbs::{NewMsg, enqueue};
+use std::time::Duration;
+
+/// The child of the open step sends its `report` row to the chain.
+pub fn report(l: &Ledger, from: &str, state: &str) {
+    enqueue(
+        l,
+        NewMsg {
+            kind: "report",
+            from_role: from,
+            to_role: Some("chain+c1"),
+            scope: "s",
+            generation: 1,
+            status: "queued",
+            report_state: Some(state),
+            ..NewMsg::default()
+        },
+    )
+    .unwrap();
+}
+
+pub const QUEUED: &str =
+    "SELECT COUNT(*) FROM messages WHERE to_role = 'chain+c1' AND status = 'queued'";
+const REVIEWERS: &str = "SELECT COUNT(*) FROM chain_steps WHERE kind = 'reviewer'";
+
+#[test]
+fn a_failure_between_the_claim_and_the_close_loses_no_result() {
+    let w = World::new();
+    start(&w.at(T0), &spec()).unwrap();
+    report(&w.at(T0 + 1), "worker+c1", "DONE");
+    w.conn
+        .execute_batch("CREATE TRIGGER boom BEFORE UPDATE ON chain_steps BEGIN SELECT RAISE(ABORT, 'boom'); END;")
+        .unwrap();
+    let _ = tick(&w.at(T0 + 2), &LedgerProbe, &Head::at("h"));
+    assert_eq!(w.n(QUEUED), 1, "the result is still there to read");
+}
+
+#[test]
+fn a_busy_store_is_retried_on_the_next_tick_and_is_no_chain_error() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut w = World::new();
+    w.conn = crate::ledger::open(dir.path()).unwrap();
+    start(&w.at(T0), &spec()).unwrap();
+    report(&w.at(T0 + 1), "worker+c1", "DONE");
+    w.conn.busy_timeout(Duration::from_millis(200)).unwrap();
+    let other = crate::ledger::open(dir.path()).unwrap();
+    other.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let release = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(300));
+        other.execute_batch("COMMIT").unwrap();
+    });
+    tick(&w.at(T0 + 2), &LedgerProbe, &Head::at("h")).unwrap();
+    release.join().unwrap();
+    assert_eq!(
+        (w.wakes(), w.n(QUEUED)),
+        (0, 1),
+        "nothing moved, nobody woke"
+    );
+    tick(&w.at(T0 + 3), &LedgerProbe, &Head::at("h")).unwrap();
+    assert_eq!((w.wakes(), w.n(REVIEWERS)), (0, 1));
+}
+
+/// A probe whose answer is stale: another tick moves the chain while this one holds the old step.
+struct Overtaken {
+    stale: Option<Raw>,
+}
+impl Probe for Overtaken {
+    fn observe(&self, l: &Ledger, _step: &Step) -> Res<Option<Raw>> {
+        tick(&l_at(l, l.now), &LedgerProbe, &Head::at("h"))?;
+        Ok(self.stale.clone())
+    }
+}
+fn l_at<'a>(l: &Ledger<'a>, now: i64) -> Ledger<'a> {
+    Ledger {
+        conn: l.conn,
+        now,
+        roster: l.roster,
+        door: l.door,
+        admission: l.admission,
+        events: l.events,
+        runner: l.runner,
+    }
+}
+
+#[test]
+fn a_tick_that_another_tick_overtook_does_nothing() {
+    // past the deadline with no result, and with a row that the other tick already claimed
+    for stale in [
+        None,
+        Some(Raw {
+            row: Some(1),
+            ..good("DONE")
+        }),
+    ] {
+        let w = World::new();
+        start(&w.at(T0), &spec()).unwrap();
+        report(&w.at(T0 + 1), "worker+c1", "DONE");
+        tick(&w.at(T0 + 61), &Overtaken { stale }, &Head::at("h")).unwrap();
+        assert_eq!((w.wakes(), w.n(REVIEWERS)), (0, 1));
+    }
+}

@@ -61,7 +61,8 @@ pub trait Probe {
 
 /// The probe of production: the rows that the child of the open step sent to the chain role. A
 /// `report` carries the status, `stopped-no-report` is an error, and any other kind (`ask`,
-/// `escalate`, ...) means the child waits for somebody. The probe closes the row it read.
+/// `escalate`, ...) means the child waits for somebody. The probe only reads: the move that acts on the
+/// row closes it, in the same transaction.
 pub struct LedgerProbe;
 
 impl Probe for LedgerProbe {
@@ -80,17 +81,6 @@ impl Probe for LedgerProbe {
         let Some((id, kind, state, payload_path)) = row else {
             return Ok(None);
         };
-        // Two ticks may overlap: only the one that closes the row acts on it.
-        let claimed = l
-            .conn
-            .execute(
-                "UPDATE messages SET status = 'closed' WHERE id = ?1 AND status = 'queued'",
-                [id],
-            )
-            .map_err(db)?;
-        if claimed == 0 {
-            return Ok(None);
-        }
         let mut raw = Raw {
             row: Some(id),
             payload_path,
