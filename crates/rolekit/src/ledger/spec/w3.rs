@@ -209,3 +209,56 @@ fn a_coordinator_that_waits_on_its_child_is_not_stalled() {
     wake::set_state(&w.l(), "worker+a", Busy::Running).unwrap();
     assert_eq!(stalls(&w), 0);
 }
+
+/// Order, delivery, and a child that reports on it.
+fn ordered(w: &World, at: i64) {
+    row(w, "delegate", "pm+x", "worker+a");
+    crate::ledger::deliver::deliver(&w.at(at)).unwrap();
+}
+
+fn turn(w: &World, at: i64) {
+    wake::set_state(&w.at(at - 1), "worker+a", Busy::Running).unwrap();
+    wake::set_state(&w.at(at), "worker+a", Busy::Idle).unwrap();
+}
+
+fn tick_at(w: &World, at: i64) -> i64 {
+    tick_with(&w.at(at), &TimingTable::neutral()).unwrap();
+    count(w, "stopped-no-report")
+}
+
+#[test]
+fn a_second_task_that_stalls_after_a_done_is_reported() {
+    let w = World::new();
+    w.bind("pm+x", None, None, SCOPE);
+    let (_, kid) = w.bind("worker+a", Some("pm+x"), Some("pm+x"), SCOPE);
+    ordered(&w, T0);
+    verbs::report(&w.at(T0 + 10), &Caller::Session(kid), "DONE", None, None).unwrap();
+    turn(&w, T0 + 20);
+    assert_eq!(tick_at(&w, T0 + 30), 0);
+    ordered(&w, T0 + 40);
+    turn(&w, T0 + 50);
+    assert_eq!(tick_at(&w, T0 + 60), 1);
+    assert_eq!(tick_at(&w, T0 + 90), 1, "once for one order");
+}
+
+#[test]
+fn a_report_made_before_the_order_arrived_does_not_cover_it() {
+    let w = World::new();
+    w.bind("pm+x", None, None, SCOPE);
+    let (_, kid) = w.bind("worker+a", Some("pm+x"), Some("pm+x"), SCOPE);
+    row(&w, "delegate", "pm+x", "worker+a");
+    // The order is held while the child works; the child reports its earlier task.
+    verbs::report(&w.at(T0 + 10), &Caller::Session(kid), "DONE", None, None).unwrap();
+    crate::ledger::deliver::deliver(&w.at(T0 + 20)).unwrap();
+    turn(&w, T0 + 30);
+    assert_eq!(tick_at(&w, T0 + 40), 1);
+}
+
+#[test]
+fn a_second_idle_episode_after_a_first_alarm_is_reported() {
+    let w = pair_idle();
+    assert_eq!(tick_at(&w, T0 + 10), 1);
+    turn(&w, T0 + 60);
+    assert_eq!(tick_at(&w, T0 + 70), 2);
+    assert_eq!(tick_at(&w, T0 + 80), 2, "once for one episode");
+}

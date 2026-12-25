@@ -7,7 +7,7 @@ use crate::clock;
 use crate::error::Res;
 use crate::leases;
 use crate::runner::Agent;
-use rusqlite::params;
+use rusqlite::{OptionalExtension, params};
 
 /// Returns the alarm lines this tick raised, under the neutral timing table.
 pub fn tick(l: &Ledger) -> Res<Vec<String>> {
@@ -48,7 +48,7 @@ pub fn tick_with(l: &Ledger, table: &TimingTable) -> Res<Vec<String>> {
 }
 
 /// W3: a child whose session ended, or whose turn the ledger records as idle or closed while it
-/// waits for nothing (`waits`), with no `report` of its generation, gets one `stopped-no-report` row to its
+/// waits for nothing (`waits`), with no `report` that covers its newest order, gets one `stopped-no-report` row to its
 /// `reply_to_role`. The idempotency key makes a repeat tick insert nothing. More new rows for one
 /// owner in one tick than `burst_max` fold into one alarm: the extra rows are recorded `closed`, and
 /// the payload of the alarm names every stalled child.
@@ -67,18 +67,19 @@ fn stopped_no_report(l: &Ledger, table: &TimingTable) -> Res<()> {
         if !ended {
             continue;
         }
-        let reported: i64 = l
-            .conn
-            .query_row(
-                "SELECT COUNT(*) FROM messages WHERE kind = 'report' AND from_role = ?1 AND generation = ?2",
-                params![lease.role_key, lease.generation],
-                |r| r.get(0),
-            )
-            .map_err(db)?;
-        if reported > 0 {
+        let order = newest_order(l, &lease)?;
+        if reported(l, &lease, order.as_ref())? {
             continue;
         }
-        let key = format!("stopped-no-report:{}:{}", lease.role_key, lease.generation);
+        // One alarm for each episode: the order the child stalls on, else the idle turn.
+        let episode = match &order {
+            Some((id, _)) => Some(format!("order-{id}")),
+            None => idle_since(l, &lease.role_key)?.map(|t| format!("since-{t}")),
+        };
+        let mut key = format!("stopped-no-report:{}:{}", lease.role_key, lease.generation);
+        if let Some(e) = episode {
+            key = format!("{key}:{e}");
+        }
         if super::verbs::find_by_idempotency_key(l, &key)?.is_some() {
             continue;
         }
@@ -174,6 +175,49 @@ fn burst_payload(l: &Ledger, key: &str, stalls: &[&(leases::Lease, String)]) -> 
             msg: format!("{}: {e}", path.display()),
         })?;
     Ok(path.to_string_lossy().into_owned())
+}
+
+/// The newest order to the child in this generation (a `delegate` or an `answer`): its id and,
+/// once delivered, the time of the delivery.
+fn newest_order(l: &Ledger, lease: &leases::Lease) -> Res<Option<(i64, Option<String>)>> {
+    l.conn
+        .query_row(
+            "SELECT m.id, d.at FROM messages m
+             LEFT JOIN message_records d ON d.message_id = m.id AND d.record = 'delivery' AND d.generation = ?2
+             WHERE m.to_role = ?1 AND m.scope = ?3 AND m.kind IN ('delegate','answer')
+               AND (m.status = 'queued' OR d.id IS NOT NULL)
+             ORDER BY m.id DESC LIMIT 1",
+            params![lease.role_key, lease.generation, lease.scope],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()
+        .map_err(db)
+}
+
+/// A `report` of this generation that covers the order: newer than the order, and not made before
+/// the order reached the child (a held order arrives after the report of the earlier task).
+fn reported(l: &Ledger, lease: &leases::Lease, order: Option<&(i64, Option<String>)>) -> Res<bool> {
+    let (id, arrived) = order.map_or((0, None), |o| (o.0, o.1.as_deref()));
+    l.conn
+        .query_row(
+            "SELECT EXISTS (SELECT 1 FROM messages WHERE kind = 'report' AND from_role = ?1
+                    AND generation = ?2 AND id > ?3 AND (?4 IS NULL OR created_at >= ?4))",
+            params![lease.role_key, lease.generation, id, arrived],
+            |r| r.get(0),
+        )
+        .map_err(db)
+}
+
+/// The start of the recorded state of a role.
+fn idle_since(l: &Ledger, role: &str) -> Res<Option<String>> {
+    l.conn
+        .query_row(
+            "SELECT since FROM agent_state WHERE role_key = ?1",
+            [role],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(db)
 }
 
 /// An idle child that waits as designed. It waits for: the reply to an `ask` of this generation;
