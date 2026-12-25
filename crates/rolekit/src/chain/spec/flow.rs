@@ -169,6 +169,11 @@ fn an_error_wakes_the_owner_and_does_not_stop_other_chains() {
     );
     assert!(out.is_ok());
     assert_eq!(w.wakes(), 1);
+    let text = reason(&w);
+    assert!(
+        text.contains("step: reviewer") && text.contains("child: reviewer+c1-r0"),
+        "{text}"
+    );
     assert_eq!(
         w.n("SELECT COUNT(*) FROM chain_steps WHERE chain = 'c2' AND kind = 'reviewer'"),
         1

@@ -476,34 +476,4 @@ fn the_ledger_probe_reads_the_report_of_a_child() {
     assert_eq!(w.wakes(), 1);
 }
 
-#[test]
-fn git_heads_reads_the_branch_head() {
-    let dir = tempfile::tempdir().unwrap();
-    let p = dir.path().to_str().unwrap();
-    let git = |args: &[&str]| {
-        let o = std::process::Command::new("git")
-            .args(["-C", p])
-            .args(args)
-            .output()
-            .unwrap();
-        assert!(o.status.success(), "{args:?}");
-        String::from_utf8_lossy(&o.stdout).trim().to_string()
-    };
-    git(&["init", "-q", "-b", "feat"]);
-    git(&[
-        "-c",
-        "user.name=t",
-        "-c",
-        "user.email=t",
-        "commit",
-        "-q",
-        "--allow-empty",
-        "-m",
-        "x",
-    ]);
-    let want = git(&["rev-parse", "feat"]);
-    assert_eq!(GitHeads.head(p, "feat").unwrap(), want);
-    assert!(GitHeads.head(p, "nope").is_err());
-}
-
 mod flow;

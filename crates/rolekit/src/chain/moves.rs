@@ -118,11 +118,15 @@ fn close(l: &Ledger, st: &Step, state: &str, result: &str) -> Res<bool> {
 /// Ends the chain with one wake, unless it already left `open` or its step moved. `at` is the step
 /// and the state the caller saw; `None` closes whatever step is not closed.
 fn end(l: &Ledger, t: &Target, at: Option<(&Step, &str)>, mut wake: Wake) -> Res<Option<String>> {
-    wake.step = at.map(|(s, _)| (s.kind, s.role_key.clone()));
     let done = write(l, || {
         if !is_open(l, t.id)? {
             return Ok(None);
         }
+        // The wake names the step it is about, also when the caller holds none (an error).
+        wake.step = match at {
+            Some((step, _)) => Some((step.kind, step.role_key.clone())),
+            None => current(l, t.id)?.map(|(step, _)| (step.kind, step.role_key)),
+        };
         if let Some((step, state)) = at {
             if !close(l, step, state, wake.why)? {
                 return Ok(None);
@@ -243,7 +247,7 @@ fn act(l: &Ledger, s: &Spec, step: &Step, raw: Raw, heads: &dyn Heads) -> Res<Op
             |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .map_err(db)?;
-    let row = raw.row;
+    let (row, broken) = (raw.row, raw.broken);
     // The check of the role runs first, with no lock held: a failed one keeps the child.
     let unaccepted = match status {
         Status::Done => unaccepted(cfg(s, step.kind))?,
@@ -280,7 +284,7 @@ fn act(l: &Ledger, s: &Spec, step: &Step, raw: Raw, heads: &dyn Heads) -> Res<Op
                 .execute("UPDATE messages SET status = 'closed' WHERE id = ?1", [id])
                 .map_err(db)?;
         }
-        if accepted && matches!(status, Status::Done | Status::Error) {
+        if (accepted && status == Status::Done) || broken {
             // The child is finished or broken: free its key; archive its session after the commit.
             leases::retire(l.conn, &step.role_key, &l.now_text())?;
             archive = true;

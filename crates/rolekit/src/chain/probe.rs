@@ -35,6 +35,8 @@ pub struct Raw {
     pub timed_out: bool,
     pub permission: bool,
     pub stdout: String,
+    /// The session of the child cannot take a turn: stop it. Idle with no report is not broken.
+    pub broken: bool,
     /// The ledger row and its payload, when the output is a row.
     pub row: Option<i64>,
     pub payload_path: Option<String>,
@@ -80,7 +82,7 @@ impl Probe for LedgerProbe {
             .optional()
             .map_err(db)?;
         let Some((id, kind, state, payload_path)) = row else {
-            return failed_turn(l, step);
+            return Ok(failed_turn(l, step));
         };
         let mut raw = Raw {
             row: Some(id),
@@ -91,25 +93,35 @@ impl Probe for LedgerProbe {
             "report" => {
                 raw.stdout = serde_json::json!({ "status": state.unwrap_or_default() }).to_string();
             }
-            "stopped-no-report" => raw.exit = Some(1),
+            "stopped-no-report" => {
+                raw.exit = Some(1);
+                raw.broken = down(l, step);
+            }
             _ => raw.permission = true,
         }
         Ok(Some(raw))
     }
 }
 
-/// A child with no row whose turn failed, or whose session is gone, is an error. A runner that
-/// cannot say is asked again on the next tick.
-fn failed_turn(l: &Ledger, step: &Step) -> Res<Option<Raw>> {
-    let holder = crate::leases::active(l.conn, &step.role_key)?.and_then(|x| x.holder_session_id);
-    let down = l
-        .runner
+/// The turn of the child failed, or its session is gone. A runner that cannot say is asked again
+/// on the next tick.
+fn down(l: &Ledger, step: &Step) -> bool {
+    let holder = crate::leases::active(l.conn, &step.role_key)
+        .ok()
+        .flatten()
+        .and_then(|x| x.holder_session_id);
+    l.runner
         .inspect_detail(holder.as_deref().unwrap_or(&step.session))
-        .is_ok_and(|d| d.state != Agent::Live || !d.turn_healthy);
-    Ok(down.then(|| Raw {
+        .is_ok_and(|d| d.state != Agent::Live || !d.turn_healthy)
+}
+
+/// A child with no row is read only when it is down.
+fn failed_turn(l: &Ledger, step: &Step) -> Option<Raw> {
+    down(l, step).then(|| Raw {
         exit: Some(1),
+        broken: true,
         ..Raw::default()
-    }))
+    })
 }
 
 /// A reviewer verdict.

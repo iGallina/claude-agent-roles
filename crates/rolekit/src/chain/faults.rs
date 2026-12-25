@@ -223,3 +223,80 @@ fn a_stale_verdict_file_that_cannot_be_deleted_refuses_the_review_step() {
     assert_eq!(w.wakes(), 1);
     assert_eq!(holder(&w, "reviewer+c1-r0"), None, "no reviewer started");
 }
+
+#[test]
+fn git_heads_reads_the_branch_head() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = dir.path().to_str().unwrap();
+    let git = |args: &[&str]| {
+        let o = std::process::Command::new("git")
+            .args(["-C", p])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(o.status.success(), "{args:?}");
+        String::from_utf8_lossy(&o.stdout).trim().to_string()
+    };
+    git(&["init", "-q", "-b", "feat"]);
+    git(&[
+        "-c",
+        "user.name=t",
+        "-c",
+        "user.email=t",
+        "commit",
+        "-q",
+        "--allow-empty",
+        "-m",
+        "x",
+    ]);
+    let want = git(&["rev-parse", "feat"]);
+    assert_eq!(GitHeads.head(p, "feat").unwrap(), want);
+    assert!(GitHeads.head(p, "nope").is_err());
+}
+
+/// A row "stopped with no report" for a child that the chain reads.
+fn stalled(l: &Ledger) {
+    enqueue(
+        l,
+        NewMsg {
+            kind: "stopped-no-report",
+            from_role: "worker+c1",
+            to_role: Some("chain+c1"),
+            scope: "s",
+            generation: 1,
+            status: "queued",
+            ..NewMsg::default()
+        },
+    )
+    .unwrap();
+}
+
+/// Idle is not broken: the owner wakes and decides; the child stays for `chain cancel`.
+#[test]
+fn an_idle_child_with_no_report_wakes_the_owner_and_is_not_stopped() {
+    let w = World::new();
+    start(&w.at(T0), &spec()).unwrap();
+    let child = holder(&w, "worker+c1").unwrap();
+    stalled(&w.at(T0 + 1));
+    tick(&w.at(T0 + 2), &LedgerProbe, &Head::at("h")).unwrap();
+    assert_eq!(w.wakes(), 1);
+    assert_eq!(holder(&w, "worker+c1"), Some(child.clone()));
+    assert_eq!(w.fake.inspect(&child).unwrap(), crate::runner::Agent::Live);
+}
+
+/// The ledger tick runs first and writes the row: the failed turn must still stop the child.
+#[test]
+fn a_failed_turn_that_arrives_as_a_stall_row_still_stops_the_child() {
+    let w = World::new();
+    start(&w.at(T0), &spec()).unwrap();
+    let child = holder(&w, "worker+c1").unwrap();
+    w.fake.set_turn_healthy(&child, false).unwrap();
+    stalled(&w.at(T0 + 1));
+    tick(&w.at(T0 + 2), &LedgerProbe, &Head::at("h")).unwrap();
+    assert_eq!(w.wakes(), 1);
+    assert_eq!(holder(&w, "worker+c1"), None);
+    assert_eq!(
+        w.fake.inspect(&child).unwrap(),
+        crate::runner::Agent::Archived
+    );
+}
