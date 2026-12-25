@@ -147,6 +147,8 @@ mod tests {
                 "role=worker+ok".to_string(),
                 "spawned_by_role=pm+checkout".to_string(),
                 "scope=client-a".to_string(),
+                "pool=pool-a".to_string(),
+                "account=acct-1".to_string(),
             ]
         );
         let brief = std::fs::read_to_string(&accepted.brief_path).unwrap();

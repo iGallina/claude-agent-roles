@@ -172,3 +172,36 @@ fn reply_to_takes_a_live_parent_key_only_and_from_the_operator_only() {
     assert!(r.err.contains("--reply-to"), "{}", r.err);
     assert_eq!(leases_of(&b, "task-worker+t1"), 0);
 }
+
+/// The labels a spawn sends name the pool that admission chose, and its account when it has one.
+#[test]
+fn the_spawn_labels_name_the_pool_and_its_account() {
+    let b = six();
+    spawned(&b, "chief-of-staff");
+    let r = spawn(&b, "account-manager+a");
+    assert!(r.out.contains(" pool=default"), "{}", r.out);
+    assert!(!r.out.contains("account="), "{}", r.out);
+    let r = b.run(&[
+        "pool",
+        "upsert",
+        "default",
+        "--provider",
+        "default",
+        "--account",
+        "acct-1",
+        "--scope",
+        "default",
+        "--allowed-scopes",
+        "default",
+        "--wip-limit",
+        "20",
+    ]);
+    assert_eq!(r.code, 0, "{}{}", r.out, r.err);
+    let r = spawn(&b, "account-manager+b");
+    assert!(
+        r.out.contains(" pool=default account=acct-1"),
+        "{}{}",
+        r.out,
+        r.err
+    );
+}

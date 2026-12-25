@@ -91,11 +91,12 @@ pub fn spawn_child_with_pool(
         .roles
         .get(crate::ledger::addr::role_type(child))
         .cloned();
-    let labels = vec![
+    let mut labels = vec![
         format!("role={child}"),
         format!("spawned_by_role={}", parent.role_key),
         format!("scope={}", parent.scope),
     ];
+    labels.extend(pool.iter().flat_map(crate::pools::Pool::labels));
     let spec = crate::adapters::SpawnSpec {
         role: child.to_string(),
         provider: pool

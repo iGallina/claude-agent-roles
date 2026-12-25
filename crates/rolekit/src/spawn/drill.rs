@@ -419,6 +419,8 @@ pub fn run_drill_spawn_gates(home: &Path) -> Res<Vec<String>> {
         "role=worker+ok".to_string(),
         "spawned_by_role=pm+checkout".to_string(),
         "scope=client-a".to_string(),
+        "pool=pool-open".to_string(),
+        "account=acct-open".to_string(),
     ];
     if accepted.labels != expected_labels
         || fake.list(&expected_labels)? != vec![accepted.session_id.clone()]

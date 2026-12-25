@@ -607,11 +607,12 @@ fn admit_inner(
         )
     })?;
 
-    let labels = vec![
+    let mut labels = vec![
         format!("role={}", parsed_target.raw),
         format!("spawned_by_role={caller_role}"),
         format!("scope={scope}"),
     ];
+    labels.extend(pool.labels());
     let spec = SpawnSpec {
         role: parsed_target.raw.clone(),
         provider: pool.provider.clone(),
@@ -798,8 +799,7 @@ fn reply_target(
     Ok(match live.as_slice() {
         [one] => Ok(one.clone()),
         [] => {
-            let bare_fits =
-                validate_role_key(parent).is_ok_and(|k| roster.check_shape(&k).is_ok());
+            let bare_fits = validate_role_key(parent).is_ok_and(|k| roster.check_shape(&k).is_ok());
             if bare_fits {
                 Ok(parent.to_string())
             } else {
