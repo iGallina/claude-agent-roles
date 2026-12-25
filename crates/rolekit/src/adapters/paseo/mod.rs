@@ -5,7 +5,7 @@
 pub mod drill;
 
 use super::{Adapter, Capabilities, Inspected, Level, Listed, Obs, SpawnSpec, check_labels};
-use crate::error::{DRIFT, ERR, Res, fail, refuse_why};
+use crate::error::{DRIFT, ERR, Res, USAGE, fail, refuse_why};
 use crate::runner::Agent;
 use rusqlite::{OptionalExtension, params};
 use serde::Deserialize;
@@ -421,6 +421,26 @@ pub struct ShellDaemon {
     bin: String,
     /// Where the snapshot and the event log live. None: `events` returns nothing.
     state: Option<PathBuf>,
+    /// Setting `spawn command`: an argv that starts a session in place of `paseo run`. Empty: unset.
+    spawn_command: Vec<String>,
+}
+
+/// Reads the setting `spawn command` from `ROLEKIT_SPAWN_COMMAND`: a JSON array of strings (an
+/// argv, so no shell quoting applies). Unset or blank: no setting. Anything else is refused.
+pub fn parse_spawn_command(raw: Option<&str>) -> Res<Vec<String>> {
+    let Some(raw) = raw.map(str::trim).filter(|r| !r.is_empty()) else {
+        return Ok(Vec::new());
+    };
+    let argv: Vec<String> = serde_json::from_str(raw).or_else(|e| {
+        fail(
+            USAGE,
+            format!("ROLEKIT_SPAWN_COMMAND must be a JSON array of strings: {e}"),
+        )
+    })?;
+    if argv.iter().any(|a| a.is_empty()) {
+        return fail(USAGE, "ROLEKIT_SPAWN_COMMAND must not hold an empty string");
+    }
+    Ok(argv)
 }
 
 /// What the event source remembers of one live agent between two polls.
@@ -456,7 +476,16 @@ impl ShellDaemon {
         ShellDaemon {
             bin: bin.to_string(),
             state: None,
+            spawn_command: Vec::new(),
         }
+    }
+
+    /// Setting `spawn command`: `run` executes this argv in place of `<bin> run`. It receives the
+    /// flags of `paseo run` and the prompt as its last argument, prints the agent id on stdout, and
+    /// refuses the spawn with a non-zero exit. An empty list leaves the setting unset.
+    pub fn with_spawn_command(mut self, argv: Vec<String>) -> ShellDaemon {
+        self.spawn_command = argv;
+        self
     }
 
     /// Like `new`, with a state directory for the event source (`events`).
@@ -464,6 +493,7 @@ impl ShellDaemon {
         ShellDaemon {
             bin: bin.to_string(),
             state: Some(dir.to_path_buf()),
+            spawn_command: Vec::new(),
         }
     }
 
@@ -660,6 +690,30 @@ impl ShellDaemon {
             .collect())
     }
 
+    /// Runs the `spawn command`; stdout passes through, a non-zero exit is a refusal.
+    fn sh_spawn_command(&self, prog: &str, lead: &[String], flags: &[String]) -> Res<String> {
+        let out = std::process::Command::new(prog)
+            .args(lead)
+            .args(flags)
+            .output()
+            .or_else(|e| fail(ERR, format!("spawn command {prog}: {e}")))?;
+        if !out.status.success() {
+            return fail(
+                ERR,
+                format!(
+                    "spawn command {prog} refused the spawn ({}): {}",
+                    out.status,
+                    String::from_utf8_lossy(&out.stderr).trim()
+                ),
+            );
+        }
+        let agent = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        if agent.is_empty() {
+            return fail(DRIFT, format!("spawn command {prog} printed no agent id"));
+        }
+        Ok(agent)
+    }
+
     fn sh(&self, args: &[&str]) -> Res<String> {
         let out = std::process::Command::new(&self.bin)
             .args(args)
@@ -762,8 +816,13 @@ impl Daemon for ShellDaemon {
                 .or_else(|e| fail(ERR, format!("{}: {e}", spec.prompt_path)))?
         };
         owned.push(prompt);
-        let refs: Vec<&str> = owned.iter().map(String::as_str).collect();
-        let agent = self.sh(&refs)?;
+        let agent = if let Some((prog, lead)) = self.spawn_command.split_first() {
+            // Setting `spawn command`: the flags of `paseo run` without the `run` word.
+            self.sh_spawn_command(prog, lead, &owned[1..])?
+        } else {
+            let refs: Vec<&str> = owned.iter().map(String::as_str).collect();
+            self.sh(&refs)?
+        };
         if agent.trim().is_empty() {
             return fail(DRIFT, "paseo run printed no agent id");
         }

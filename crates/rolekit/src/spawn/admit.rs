@@ -731,7 +731,11 @@ fn reply_target(
     if caller_role != "operator" {
         return Ok(caller_role.to_string());
     }
-    let Some(parent) = target_spec.parent.as_deref().filter(|p| !p.trim().is_empty()) else {
+    let Some(parent) = target_spec
+        .parent
+        .as_deref()
+        .filter(|p| !p.trim().is_empty())
+    else {
         return Ok(caller_role.to_string());
     };
     let mut stmt = conn

@@ -559,8 +559,12 @@ pub fn from_env(home: &std::path::Path) -> Res<Box<dyn Runner>> {
                 .ok()
                 .filter(|s| !s.trim().is_empty())
                 .unwrap_or_else(|| "paseo".into());
+            let spawn_command = crate::adapters::paseo::parse_spawn_command(
+                std::env::var("ROLEKIT_SPAWN_COMMAND").ok().as_deref(),
+            )?;
             let daemon =
-                crate::adapters::paseo::ShellDaemon::with_state(&bin, &home.join("paseo-events"));
+                crate::adapters::paseo::ShellDaemon::with_state(&bin, &home.join("paseo-events"))
+                    .with_spawn_command(spawn_command);
             let adapter = crate::adapters::paseo::PaseoAdapter::with_home(
                 daemon,
                 BTreeMap::new(),
