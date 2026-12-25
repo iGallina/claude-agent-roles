@@ -47,7 +47,7 @@ Each limit fails closed or gives no authority inside `rolekit`. The release acce
 
 ### The chain
 
-- **A late report is not read.** A question, a prompt, PARTIAL, BLOCKED, an error, a failed `done_when` or a deadline ends the chain with one wake. `tick` reads nothing more for it, and there is no resume. A report that a child sends after the wake stays unread. The wake file names the step, the child, the row and the command that stops the child: `rolekit chain cancel --id ID` (the owner of the chain only).
+- **A late report is not read.** A question, a prompt, PARTIAL, BLOCKED, an error, a failed `done_when` or a deadline ends the chain with one wake. `tick` reads nothing more for it, and there is no resume. A report that a child sends after the wake stays unread. The wake file names the step, the child, the row and the command that stops the child: the `cancel` verb of `chain`, with the chain id (the owner of the chain only).
 - **A child that waits keeps its lease.** After such a wake the child still runs and holds its pool slot, until the owner cancels the chain. A child whose turn failed is archived at once.
 - **No rotation for a chain child.** The lifecycle never rotates it, for a failed turn or for the context budget: a new session would have no brief and the roster model.
 - **A spawn that was lost.** A step is never started twice. When the process dies during a spawn, the owner is woken at the step deadline, and the session that started can stay live with no lease.
