@@ -173,15 +173,6 @@ fn an_error_wakes_the_owner_and_does_not_stop_other_chains() {
         w.n("SELECT COUNT(*) FROM chain_steps WHERE chain = 'c2' AND kind = 'reviewer'"),
         1
     );
-    // an open chain with no open step (a crash, a refused spawn) wakes too
-    w.conn
-        .execute(
-            "UPDATE chain_steps SET state = 'closed' WHERE chain = 'c2'",
-            [],
-        )
-        .unwrap();
-    tick(&w.at(T0 + 3), &Script::none(), &NoHead).unwrap();
-    assert_eq!(w.wakes(), 2);
 }
 
 #[test]
@@ -292,4 +283,52 @@ fn each_step_gets_its_own_brief() {
     done(&w, 2, "h1");
     let fix = std::fs::read_to_string(dir.join("c1.worker+c1-fix1.md")).unwrap();
     assert!(fix.contains(&s.verdict_path), "{fix}");
+}
+
+/// A spawn takes time: a chain with no open step yet is not a dead chain. It wakes the owner only
+/// when its latest deadline has passed (a crash between the two writes).
+#[test]
+fn a_chain_between_two_steps_is_left_alone_until_its_deadline() {
+    let w = World::new();
+    start(&w.at(T0), &spec()).unwrap();
+    w.conn.execute("DELETE FROM chain_steps", []).unwrap();
+    tick(&w.at(T0 + 3), &Script::none(), &Head::at("h")).unwrap();
+    assert_eq!(w.wakes(), 0);
+    tick(&w.at(T0 + 61), &Script::none(), &Head::at("h")).unwrap();
+    assert_eq!(w.wakes(), 1);
+}
+
+#[test]
+fn a_role_type_outside_the_roster_is_refused_before_anything_opens() {
+    let w = World::new();
+    let mut s = spec();
+    s.reviewer_role = "nobody".into();
+    assert!(start(&w.at(T0), &s).is_err());
+    assert_eq!(
+        w.n("SELECT COUNT(*) FROM chains") + w.n("SELECT COUNT(*) FROM leases"),
+        0
+    );
+}
+
+/// W5 permission, through the real producer: an open prompt on a child wakes the owner.
+#[test]
+fn an_open_permission_prompt_of_a_child_wakes_the_owner() {
+    let w = World::new();
+    let dir = tempfile::tempdir().unwrap();
+    start(&w.at(T0), &spec()).unwrap();
+    let child = leases::active(&w.conn, "worker+c1").unwrap().unwrap();
+    w.fake
+        .push_obs(crate::adapters::Obs::PermissionPrompt {
+            session: child.holder_session_id.unwrap(),
+            age_secs: 900,
+            call: "rm x".into(),
+        })
+        .unwrap();
+    crate::presets::check_runner_prompts(&w.conn, &w.fake, dir.path(), T0 + 5, 10, dir.path())
+        .unwrap();
+    tick(&w.at(T0 + 6), &LedgerProbe, &Head::at("h")).unwrap();
+    assert_eq!(
+        w.n("SELECT COUNT(*) FROM messages WHERE to_role = 'pm+x' AND kind = 'blocked'"),
+        1
+    );
 }

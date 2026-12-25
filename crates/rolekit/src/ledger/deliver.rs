@@ -2,7 +2,7 @@
 //! holder keeps its rows and raises one alarm with no payload (MSG-3). A scope mismatch is refused
 //! (MSG-6). The delivered text names the row and the payload path, never the payload.
 use super::verbs::{MSG_COLS, Msg, msg_row};
-use super::{Ledger, db, refuse};
+use super::{Ledger, addr, db, refuse};
 use crate::error::Res;
 use crate::leases;
 use rusqlite::{OptionalExtension, params};
@@ -36,10 +36,30 @@ fn candidates(l: &Ledger) -> Res<Vec<Msg>> {
 
 /// The rows still `queued`: the ones a timing rule can hold.
 pub(crate) fn queued_rows(l: &Ledger) -> Res<Vec<Msg>> {
-    Ok(candidates(l)?
+    Ok(sendable(l, candidates(l)?)?
         .into_iter()
         .filter(|m| m.status == "queued")
         .collect())
+}
+
+/// The rows a pass would really send: a holder of the same scope that has not got the row yet. Only
+/// these may wake a holder, or take `ride` rows with them.
+fn sendable(l: &Ledger, rows: Vec<Msg>) -> Res<Vec<Msg>> {
+    let mut out = Vec::new();
+    for m in rows {
+        let to = m.to_role.as_deref().expect("query filtered");
+        let Some(lease) = leases::active(l.conn, to)? else {
+            continue;
+        };
+        if lease.scope != m.scope
+            || (m.status == "delivered"
+                && delivered_to_generation(l, m.id)? == Some(lease.generation))
+        {
+            continue;
+        }
+        out.push(m);
+    }
+    Ok(out)
 }
 
 /// The delivery id: stable for one row and one holder generation. A restart after a crash sends
@@ -103,7 +123,7 @@ pub fn deliver_only(l: &Ledger, ids: &std::collections::BTreeSet<i64>) -> Res<De
 
 fn run(l: &Ledger, table: Option<&super::wake::TimingTable>) -> Res<Delivery> {
     let ok = match table {
-        Some(t) => Some(super::wake::allowed(l, t, &candidates(l)?)?),
+        Some(t) => Some(super::wake::allowed(l, t, &sendable(l, candidates(l)?)?)?),
         None => None,
     };
     run_set(l, ok)
@@ -114,6 +134,10 @@ fn run_set(l: &Ledger, ok: Option<std::collections::BTreeSet<i64>>) -> Res<Deliv
     let rows = candidates(l)?;
     for m in rows {
         let to = m.to_role.clone().expect("query filtered");
+        // A `chain` address is no session: the chain's own tick reads its rows.
+        if addr::role_type(&to) == "chain" {
+            continue;
+        }
         let lease = leases::active(l.conn, &to)?;
         let Some(lease) = lease else {
             // MSG-3: one alarm for each vacancy of a role, not one for each held row. The flag of a
@@ -144,9 +168,6 @@ fn run_set(l: &Ledger, ok: Option<std::collections::BTreeSet<i64>>) -> Res<Deliv
         if m.status == "delivered" && delivered_to_generation(l, m.id)? == Some(lease.generation) {
             continue;
         }
-        if ok.as_ref().is_some_and(|ids| !ids.contains(&m.id)) {
-            continue;
-        }
         if lease.scope != m.scope {
             let f = refuse(
                 "MSG-6",
@@ -157,6 +178,9 @@ fn run_set(l: &Ledger, ok: Option<std::collections::BTreeSet<i64>>) -> Res<Deliv
             );
             l.events.record("refused", &m.scope, &f.msg);
             out.refused.push(f.msg);
+            continue;
+        }
+        if ok.as_ref().is_some_and(|ids| !ids.contains(&m.id)) {
             continue;
         }
         // Test-only fault (LSE-4): a retire between the lease read and the claim.

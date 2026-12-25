@@ -137,7 +137,8 @@ impl Busy {
     }
 }
 
-/// Records the state of a holder's turn. The adapter's event stream calls this; so does a test.
+/// Records the state of a holder's turn. Today only the operator verb `state` calls this: no adapter
+/// feeds it yet.
 pub fn set_state(l: &Ledger, role: &str, state: Busy) -> Res<()> {
     l.conn
         .execute(

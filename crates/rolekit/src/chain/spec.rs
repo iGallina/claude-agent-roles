@@ -22,7 +22,11 @@ impl World {
         World {
             conn: open_test_db(),
             fake: Fake::in_memory(),
-            roster: TestRoster::standard(),
+            roster: {
+                let mut r = TestRoster::standard();
+                r.types.push("reviewer".into());
+                r
+            },
             events: MemEvents::default(),
         }
     }
@@ -100,6 +104,8 @@ pub fn spec() -> Spec {
         verdict_path: dir.join("verdict").to_string_lossy().into(),
         brief_path: "/tmp/brief.md".into(),
         step_secs: 60,
+        worker_role: "worker".into(),
+        reviewer_role: "reviewer".into(),
         worker: model("model-w"),
         reviewer: model("model-r"),
         fix: model("model-w"),

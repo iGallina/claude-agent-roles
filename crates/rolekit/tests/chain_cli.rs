@@ -76,7 +76,7 @@ fn chain_start_then_tick_opens_the_reviewer() {
         "a step without a model is refused"
     );
     ok(&line("provider-a/model-w"));
-    let child = leases::active(&conn, "worker+c1")
+    let child = leases::active(&conn, "task-worker+c1")
         .unwrap()
         .unwrap()
         .holder_session_id
@@ -87,5 +87,9 @@ fn chain_start_then_tick_opens_the_reviewer() {
         &["report", "--status", "DONE"],
     ));
     ok(&rolekit(&home, None, &["tick"]));
-    assert!(leases::active(&conn, "reviewer+c1-r0").unwrap().is_some());
+    assert!(
+        leases::active(&conn, "task-worker+c1-r0")
+            .unwrap()
+            .is_some()
+    );
 }

@@ -149,3 +149,31 @@ fn plain_deliver_keeps_the_old_behaviour() {
     let d = crate::ledger::deliver::deliver(&w.l()).unwrap();
     assert_eq!(d.delivered, vec![id]);
 }
+
+#[test]
+fn an_unacked_delivered_row_does_not_release_ride_rows() {
+    let w = World::new();
+    pair(&w);
+    let t = table(r#"{"timing":{"report":"ride"}}"#);
+    let b = put(&w, "blocked", "worker+a", "pm+x");
+    assert_eq!(deliver_with(&w.l(), &t).unwrap().delivered, vec![b]);
+    let r = put(&w, "report", "worker+a", "pm+x");
+    assert!(deliver_with(&w.l(), &t).unwrap().delivered.is_empty());
+    assert_eq!(status(&w, r), "queued");
+}
+
+#[test]
+fn a_row_to_a_chain_raises_no_holder_alarm() {
+    let w = World::new();
+    pair(&w);
+    let id = put(&w, "report", "worker+a", "chain+c1");
+    let d = crate::ledger::deliver::deliver(&w.l()).unwrap();
+    assert!(d.alarms.is_empty(), "{:?}", d.alarms);
+    assert!(
+        deliver_with(&w.l(), &TimingTable::neutral())
+            .unwrap()
+            .alarms
+            .is_empty()
+    );
+    assert_eq!(status(&w, id), "queued");
+}

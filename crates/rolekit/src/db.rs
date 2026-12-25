@@ -72,6 +72,10 @@ pub fn run_fragment(conn: &Connection, fk_off: bool, batch: &str) -> Res<()> {
     }
     conn.pragma_update(None, "foreign_keys", "OFF")
         .map_err(db_fail)?;
+    // Triggers of other areas name the rebuilt table: the legacy rename does not re-read them
+    // while the old table is gone.
+    conn.pragma_update(None, "legacy_alter_table", "ON")
+        .map_err(db_fail)?;
     let ran = conn.execute_batch(batch);
     if ran.is_err() {
         let _ = conn.execute_batch("ROLLBACK");
@@ -80,6 +84,8 @@ pub fn run_fragment(conn: &Connection, fk_off: bool, batch: &str) -> Res<()> {
         .prepare("PRAGMA foreign_key_check")
         .and_then(|mut s| Ok(s.query_map([], |_| Ok(()))?.count()))
         .map_err(db_fail);
+    conn.pragma_update(None, "legacy_alter_table", "OFF")
+        .map_err(db_fail)?;
     conn.pragma_update(None, "foreign_keys", "ON")
         .map_err(db_fail)?;
     ran.map_err(db_fail)?;

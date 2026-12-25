@@ -9,7 +9,7 @@ use std::path::Path;
 
 pub const USAGE_LINE: &str = "usage: rolekit chain start --id ID --repo DIR --branch B --brief FILE \
 --verdict FILE --worker PROVIDER/MODEL --reviewer PROVIDER/MODEL [--final PROVIDER/MODEL] \
-[--fix PROVIDER/MODEL] [--step 2h]";
+[--fix PROVIDER/MODEL] [--step 2h] [--worker-role TYPE] [--reviewer-role TYPE]";
 
 /// Runs `f` with the ledger of `home`, wired as the other verbs wire it.
 pub(super) fn with_ledger<T>(
@@ -66,6 +66,8 @@ fn parse(home: &Path, rest: &[String]) -> Res<Spec> {
             "--final",
             "--fix",
             "--step",
+            "--worker-role",
+            "--reviewer-role",
         ];
         if !known.contains(&flag.as_str()) || got.insert(flag.as_str(), value.clone()).is_some() {
             return Err(usage(&format!("unknown or repeated flag {flag}")));
@@ -81,10 +83,13 @@ fn parse(home: &Path, rest: &[String]) -> Res<Spec> {
         let p = std::path::absolute(need(f)?).map_err(|e| usage(&format!("{f}: {e}")))?;
         Ok(p.to_string_lossy().into())
     };
-    let roster = crate::spawn::spec::SpawnRoster::load(home, None).ok();
+    let roster = crate::spawn::spec::SpawnRoster::load(home, None)?;
+    // Both child roles default to the one ephemeral role of the shipped rosters that writes files.
+    let role = |f: &str| got.get(f).cloned().unwrap_or_else(|| "task-worker".into());
+    let (worker_role, reviewer_role) = (role("--worker-role"), role("--reviewer-role"));
     let step = |role: &str, value: &str| -> StepCfg {
         let (provider, model) = value.split_once('/').unwrap_or((value, ""));
-        let spec = roster.as_ref().and_then(|r| r.roles.get(role));
+        let spec = roster.roles.get(role);
         StepCfg {
             provider: provider.into(),
             model: model.into(),
@@ -117,10 +122,12 @@ fn parse(home: &Path, rest: &[String]) -> Res<Spec> {
             Some(d) => crate::ledger::parse_duration(d)?,
             None => 2 * 3600,
         },
-        worker: step("worker", &worker),
-        reviewer: step("reviewer", &need("--reviewer")?),
-        fix: step("worker", got.get("--fix").unwrap_or(&worker)),
-        final_reviewer: got.get("--final").map(|v| step("reviewer", v)),
+        worker: step(&worker_role, &worker),
+        reviewer: step(&reviewer_role, &need("--reviewer")?),
+        fix: step(&worker_role, got.get("--fix").unwrap_or(&worker)),
+        final_reviewer: got.get("--final").map(|v| step(&reviewer_role, v)),
+        worker_role: worker_role.clone(),
+        reviewer_role: reviewer_role.clone(),
     })
 }
 
