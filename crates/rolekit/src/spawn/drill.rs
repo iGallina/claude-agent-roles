@@ -75,6 +75,7 @@ pub fn run_drill_spawn_gates(home: &Path) -> Res<Vec<String>> {
             scope: Some("client-a".into()),
             max_depth: None,
             pool: None,
+            parent: None,
         },
     );
 
@@ -93,6 +94,7 @@ pub fn run_drill_spawn_gates(home: &Path) -> Res<Vec<String>> {
             scope: Some("client-a".into()),
             max_depth: None,
             pool: None,
+            parent: None,
         },
     );
 

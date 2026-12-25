@@ -155,6 +155,9 @@ pub struct RoleSpec {
     /// The pool the roster binds the role to (used when `--pool` is absent).
     #[serde(default)]
     pub pool: Option<String>,
+    /// The role type that receives the reports of this role (roster `parent`).
+    #[serde(default)]
+    pub parent: Option<String>,
 }
 
 impl RoleSpec {
@@ -239,6 +242,7 @@ impl SpawnRoster {
                 scope: Some("default".into()),
                 max_depth: Some(4),
                 pool: None,
+                parent: None,
             },
         );
         roles.insert(
@@ -255,6 +259,7 @@ impl SpawnRoster {
                 scope: Some("default".into()),
                 max_depth: Some(4),
                 pool: None,
+                parent: None,
             },
         );
         roles.insert(
@@ -280,6 +285,7 @@ impl SpawnRoster {
                 scope: None,
                 max_depth: Some(4),
                 pool: None,
+                parent: None,
             },
         );
         roles.insert(
@@ -296,6 +302,7 @@ impl SpawnRoster {
                 scope: None,
                 max_depth: Some(4),
                 pool: None,
+                parent: None,
             },
         );
 
@@ -337,6 +344,7 @@ impl SpawnRoster {
                     scope: role.scope.clone(),
                     max_depth: role.max_depth,
                     pool: role.pool.clone(),
+                    parent: role.parent.clone(),
                 };
                 (name.clone(), spec)
             })

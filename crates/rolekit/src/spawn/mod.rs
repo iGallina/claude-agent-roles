@@ -177,6 +177,7 @@ mod tests {
                 scope: Some("client-a".into()),
                 max_depth: None,
                 pool: None,
+                parent: None,
             },
         );
         seed_pool(&conn, "pool-b", "provider-b", "client-a", 5);
@@ -272,4 +273,127 @@ fn role_outside_may_spawn_refused() {
         "{refusal:?}"
     );
     assert!(fake.list(&["role=cos+shadow".into()]).unwrap().is_empty());
+}
+
+/// #36: an operator spawn keeps the roster parent as `reply_to_role`; the caller stays `spawned_by_role`.
+#[cfg(test)]
+mod operator_reply_to {
+    use super::admit::{SpawnRequest, admit_spawn};
+    use super::spec::{LeaseRow, SpawnRoster, get_live_lease_by_role, insert_active_lease};
+    use crate::clock;
+    use crate::pools::{Pool, open_test_db, upsert_pool};
+    use crate::runner::{Fake, Runner};
+
+    fn setup() -> (rusqlite::Connection, Fake, SpawnRoster) {
+        let conn = open_test_db().unwrap();
+        let mut roster = SpawnRoster::default_roster();
+        roster.roles.get_mut("worker").unwrap().parent = Some("pm".into());
+        upsert_pool(
+            &conn,
+            &Pool {
+                name: "pool-a".into(),
+                provider: "provider-a".into(),
+                account: "acct-1".into(),
+                scope: "client-a".into(),
+                allowed_scopes: vec!["client-a".into()],
+                closed_until: None,
+                wip_limit: 5,
+                active_wip: 0,
+                updated_at: "2026-01-31T12:00:00Z".into(),
+            },
+        )
+        .unwrap();
+        (conn, Fake::in_memory(), roster)
+    }
+
+    fn operator_spawn(
+        conn: &rusqlite::Connection,
+        fake: &Fake,
+        roster: &SpawnRoster,
+        key: &str,
+    ) -> super::admit::SpawnAccepted {
+        let dir = tempfile::tempdir().unwrap();
+        admit_spawn(
+            conn,
+            fake,
+            roster,
+            &SpawnRequest {
+                role_key: key.into(),
+                caller_session: None,
+                scope: Some("client-a".into()),
+                pool: Some("pool-a".into()),
+                brief_text: "do work".into(),
+                operator_origin: None,
+                re: None,
+                now_secs: clock::parse_rfc3339("2026-01-31T12:00:00Z").unwrap(),
+                briefs_dir: dir.path().to_path_buf(),
+            },
+        )
+        .unwrap()
+        .unwrap()
+    }
+
+    #[test]
+    fn operator_spawn_replies_to_live_parent_of_scope() {
+        let (conn, fake, roster) = setup();
+        let sid = fake.spawn(&["role=pm+checkout".into()]).unwrap();
+        insert_active_lease(
+            &conn,
+            &LeaseRow {
+                role_key: "pm+checkout".into(),
+                generation: 1,
+                state: "active".into(),
+                holder_session_id: Some(sid),
+                spawned_by_role: "operator".into(),
+                reply_to_role: "operator".into(),
+                scope: "client-a".into(),
+            },
+        )
+        .unwrap();
+        let a = operator_spawn(&conn, &fake, &roster, "worker+t1");
+        assert_eq!(a.spawned_by_role, "operator");
+        assert_eq!(a.reply_to_role, "pm+checkout");
+        let lease = get_live_lease_by_role(&conn, "worker+t1").unwrap().unwrap();
+        assert_eq!(lease.spawned_by_role, "operator");
+        assert_eq!(lease.reply_to_role, "pm+checkout");
+    }
+
+    #[test]
+    fn operator_spawn_without_live_parent_replies_to_parent_type() {
+        let (conn, fake, roster) = setup();
+        let a = operator_spawn(&conn, &fake, &roster, "worker+t1");
+        assert_eq!(a.spawned_by_role, "operator");
+        assert_eq!(a.reply_to_role, "pm");
+        let lease = get_live_lease_by_role(&conn, "worker+t1").unwrap().unwrap();
+        assert_eq!(lease.reply_to_role, "pm");
+    }
+
+    #[test]
+    fn operator_spawn_without_parent_replies_to_operator() {
+        let (conn, fake, mut roster) = setup();
+        roster.roles.get_mut("worker").unwrap().parent = None;
+        let a = operator_spawn(&conn, &fake, &roster, "worker+t1");
+        assert_eq!(a.reply_to_role, "operator");
+    }
+
+    #[test]
+    fn parent_in_other_scope_is_not_chosen() {
+        let (conn, fake, roster) = setup();
+        let sid = fake.spawn(&["role=pm+other".into()]).unwrap();
+        insert_active_lease(
+            &conn,
+            &LeaseRow {
+                role_key: "pm+other".into(),
+                generation: 1,
+                state: "active".into(),
+                holder_session_id: Some(sid),
+                spawned_by_role: "operator".into(),
+                reply_to_role: "operator".into(),
+                scope: "client-b".into(),
+            },
+        )
+        .unwrap();
+        let a = operator_spawn(&conn, &fake, &roster, "worker+t1");
+        assert_eq!(a.reply_to_role, "pm");
+    }
 }

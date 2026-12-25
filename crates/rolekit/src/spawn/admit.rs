@@ -602,6 +602,8 @@ fn admit_inner(
         format!("spawned_by_role={caller_role}"),
         format!("scope={scope}"),
     ];
+    // #36: an operator spawn reports to the roster parent, not to the operator.
+    let reply_to_role = reply_target(conn, &caller_role, target_spec, &scope)?;
     let spec = SpawnSpec {
         role: parsed_target.raw.clone(),
         provider: pool.provider.clone(),
@@ -640,7 +642,7 @@ fn admit_inner(
                 state: "active".into(),
                 holder_session_id: Some(session_id.clone()),
                 spawned_by_role: caller_role.clone(),
-                reply_to_role: caller_role.clone(),
+                reply_to_role: reply_to_role.clone(),
                 scope: scope.clone(),
             },
         )?;
@@ -699,7 +701,7 @@ fn admit_inner(
             session_id,
             generation,
             spawned_by_role: caller_role.clone(),
-            reply_to_role: caller_role,
+            reply_to_role,
             scope,
             pool_name: pool.name,
             provider: pool.provider,
@@ -715,4 +717,36 @@ fn admit_inner(
         }
         ok => ok,
     }
+}
+
+/// #36: where the reports of a new session go. A session caller is the parent; an operator spawn
+/// follows the roster `parent`: the live key of that role type in `scope`, else the type name (its
+/// reports wait until a holder exists). No roster parent keeps the operator.
+fn reply_target(
+    conn: &Connection,
+    caller_role: &str,
+    target_spec: &crate::spawn::spec::RoleSpec,
+    scope: &str,
+) -> Res<String> {
+    if caller_role != "operator" {
+        return Ok(caller_role.to_string());
+    }
+    let Some(parent) = target_spec.parent.as_deref().filter(|p| !p.trim().is_empty()) else {
+        return Ok(caller_role.to_string());
+    };
+    let mut stmt = conn
+        .prepare(
+            "SELECT role_key FROM leases WHERE scope = ?1 AND state IN ('active','rotating')
+             ORDER BY role_key",
+        )
+        .or_else(|e| fail(ERR, format!("query parent lease failed: {e}")))?;
+    let keys = stmt
+        .query_map(params![scope], |r| r.get::<_, String>(0))
+        .or_else(|e| fail(ERR, format!("query parent lease failed: {e}")))?
+        .collect::<Result<Vec<String>, _>>()
+        .or_else(|e| fail(ERR, format!("read parent lease failed: {e}")))?;
+    Ok(keys
+        .into_iter()
+        .find(|k| k.split('+').next() == Some(parent))
+        .unwrap_or_else(|| parent.to_string()))
 }
