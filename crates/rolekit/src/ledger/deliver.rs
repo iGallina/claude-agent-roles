@@ -2,7 +2,7 @@
 //! holder keeps its rows and raises one alarm with no payload (MSG-3). A scope mismatch is refused
 //! (MSG-6). The delivered text names the row and the payload path, never the payload.
 use super::verbs::{MSG_COLS, Msg, msg_row};
-use super::{Ledger, db, refuse};
+use super::{Ledger, addr, db, refuse};
 use crate::error::Res;
 use crate::leases;
 use rusqlite::{OptionalExtension, params};
@@ -134,6 +134,10 @@ fn run_set(l: &Ledger, ok: Option<std::collections::BTreeSet<i64>>) -> Res<Deliv
     let rows = candidates(l)?;
     for m in rows {
         let to = m.to_role.clone().expect("query filtered");
+        // A `chain` address is no session: the chain's own tick reads its rows.
+        if addr::role_type(&to) == "chain" {
+            continue;
+        }
         let lease = leases::active(l.conn, &to)?;
         let Some(lease) = lease else {
             // MSG-3: one alarm for each vacancy of a role, not one for each held row. The flag of a

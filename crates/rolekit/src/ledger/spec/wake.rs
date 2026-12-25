@@ -161,3 +161,19 @@ fn an_unacked_delivered_row_does_not_release_ride_rows() {
     assert!(deliver_with(&w.l(), &t).unwrap().delivered.is_empty());
     assert_eq!(status(&w, r), "queued");
 }
+
+#[test]
+fn a_row_to_a_chain_raises_no_holder_alarm() {
+    let w = World::new();
+    pair(&w);
+    let id = put(&w, "report", "worker+a", "chain+c1");
+    let d = crate::ledger::deliver::deliver(&w.l()).unwrap();
+    assert!(d.alarms.is_empty(), "{:?}", d.alarms);
+    assert!(
+        deliver_with(&w.l(), &TimingTable::neutral())
+            .unwrap()
+            .alarms
+            .is_empty()
+    );
+    assert_eq!(status(&w, id), "queued");
+}
