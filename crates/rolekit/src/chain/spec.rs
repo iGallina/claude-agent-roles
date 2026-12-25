@@ -3,6 +3,7 @@ use super::*;
 use crate::ledger::traits::{AllowAll, MemEvents, TestDoor, TestRoster};
 use crate::ledger::{Ledger, open_test_db};
 use crate::runner::Fake;
+use crate::runner::Runner;
 use rusqlite::Connection;
 use std::cell::RefCell;
 use std::collections::VecDeque;
@@ -79,16 +80,30 @@ pub fn good(status: &str) -> Raw {
     }
 }
 
+pub fn model(name: &str) -> StepCfg {
+    StepCfg {
+        provider: "provider-a".into(),
+        model: name.into(),
+        ..StepCfg::default()
+    }
+}
+
+/// A chain with no final reviewer, with its own directory for verdict and report files.
 pub fn spec() -> Spec {
+    let dir = tempfile::tempdir().unwrap().keep();
     Spec {
         id: "c1".into(),
         owner: "pm+x".into(),
         scope: "s".into(),
         repo: "/repo".into(),
         branch: "feat".into(),
-        verdict_path: "/tmp/verdict".into(),
+        verdict_path: dir.join("verdict").to_string_lossy().into(),
         brief_path: "/tmp/brief.md".into(),
         step_secs: 60,
+        worker: model("model-w"),
+        reviewer: model("model-r"),
+        fix: model("model-w"),
+        final_reviewer: None,
     }
 }
 
@@ -140,6 +155,7 @@ fn w2_five_status_table_gives_the_next_step() {
     assert_eq!(next(Kind::Fix, Status::Done), Next::Open(Kind::Reviewer));
     // a reviewer on DONE hands over to the verdict file
     assert_eq!(next(Kind::Reviewer, Status::Done), Next::Verdict);
+    assert_eq!(next(Kind::Final, Status::Done), Next::Verdict);
 }
 
 #[test]
@@ -344,7 +360,135 @@ fn the_fix_loop_stops_at_three_rounds_and_wakes_the_owner() {
         "no fourth fix"
     );
     assert_eq!(
-        w.n("SELECT COUNT(*) FROM messages WHERE to_role = 'pm+x' AND task = 'c1:cap-reached' AND verdict = 'CHANGES'"),
+        w.n("SELECT COUNT(*) FROM messages WHERE to_role = 'pm+x' AND task = 'c1' AND verdict = 'CHANGES'"),
         1
     );
 }
+
+/// Step 5: children are opened through the `spawn command` setting. A stand-in wrapper stands for
+/// the real one; the chain starts the worker and then the reviewer through it.
+#[test]
+fn children_open_through_the_spawn_command_setting() {
+    use crate::adapters::paseo::{PaseoAdapter, ShellDaemon};
+    use crate::runner::AdapterRunner;
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let wrap = dir.path().join("wrap");
+    std::fs::write(
+        &wrap,
+        format!(
+            "#!/bin/sh\nfor a in \"$@\"; do echo \"$a\" >> '{d}/args.log'; done\necho \"agent-$$-$(wc -l < '{d}/args.log' | tr -d ' ')\"\n",
+            d = dir.path().display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&wrap, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let brief = dir.path().join("brief.md");
+    std::fs::write(&brief, "do the task").unwrap();
+    // A stand-in `paseo`: the adapter asks it for its version only; a spawn never reaches it.
+    let paseo = dir.path().join("paseo");
+    std::fs::write(&paseo, "#!/bin/sh\necho 0.22.2\n").unwrap();
+    std::fs::set_permissions(&paseo, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let daemon = ShellDaemon::new(paseo.to_str().unwrap())
+        .with_spawn_command(vec![wrap.to_str().unwrap().into(), "run".into()]);
+    let runner = AdapterRunner::new(
+        PaseoAdapter::with_home(daemon, Default::default(), dir.path().to_path_buf()).unwrap(),
+    );
+    let w = World::new();
+    let l = |t| Ledger {
+        runner: &runner,
+        ..w.at(t)
+    };
+    let mut s = spec();
+    s.brief_path = brief.to_string_lossy().into();
+    s.verdict_path = dir.path().join("verdict").to_string_lossy().into();
+    start(&l(T0), &s).unwrap();
+    tick(&l(T0 + 5), &Script::of(vec![good("DONE")]), &Head::at("h")).unwrap();
+    let log = std::fs::read_to_string(dir.path().join("args.log")).unwrap();
+    assert!(log.contains("role=worker+c1"), "{log}");
+    assert!(log.contains("role=reviewer+c1-r0"), "{log}");
+    assert_eq!(
+        w.n("SELECT COUNT(*) FROM chain_steps WHERE session <> ''"),
+        2
+    );
+}
+
+/// The production probe: a child's `report` row is its status; the row goes to the chain and the
+/// owner stays asleep until the end.
+#[test]
+fn the_ledger_probe_reads_the_report_of_a_child() {
+    use crate::ledger::verbs::{NewMsg, enqueue};
+    let dir = tempfile::tempdir().unwrap();
+    let w = World::new();
+    let mut s = spec();
+    s.verdict_path = dir.path().join("verdict").to_string_lossy().into();
+    start(&w.at(T0), &s).unwrap();
+    enqueue(
+        &w.at(T0 + 3),
+        NewMsg {
+            kind: "report",
+            from_role: "worker+c1",
+            to_role: Some("chain+c1"),
+            scope: "s",
+            generation: 1,
+            status: "queued",
+            report_state: Some("DONE"),
+            ..NewMsg::default()
+        },
+    )
+    .unwrap();
+    tick(&w.at(T0 + 5), &LedgerProbe, &Head::at("h")).unwrap();
+    assert_eq!(
+        w.n("SELECT COUNT(*) FROM chain_steps WHERE kind = 'reviewer'"),
+        1
+    );
+    assert_eq!(w.wakes(), 0);
+    // a child that stopped with no report is an error: the owner wakes
+    enqueue(
+        &w.at(T0 + 8),
+        NewMsg {
+            kind: "stopped-no-report",
+            from_role: "reviewer+c1-r0",
+            to_role: Some("chain+c1"),
+            scope: "s",
+            generation: 1,
+            status: "queued",
+            ..NewMsg::default()
+        },
+    )
+    .unwrap();
+    tick(&w.at(T0 + 9), &LedgerProbe, &Head::at("h")).unwrap();
+    assert_eq!(w.wakes(), 1);
+}
+
+#[test]
+fn git_heads_reads_the_branch_head() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = dir.path().to_str().unwrap();
+    let git = |args: &[&str]| {
+        let o = std::process::Command::new("git")
+            .args(["-C", p])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(o.status.success(), "{args:?}");
+        String::from_utf8_lossy(&o.stdout).trim().to_string()
+    };
+    git(&["init", "-q", "-b", "feat"]);
+    git(&[
+        "-c",
+        "user.name=t",
+        "-c",
+        "user.email=t",
+        "commit",
+        "-q",
+        "--allow-empty",
+        "-m",
+        "x",
+    ]);
+    let want = git(&["rev-parse", "feat"]);
+    assert_eq!(GitHeads.head(p, "feat").unwrap(), want);
+    assert!(GitHeads.head(p, "nope").is_err());
+}
+
+mod flow;

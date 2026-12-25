@@ -2,6 +2,12 @@
 
 All notable changes to `rolekit` are listed here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The CLI is version 0.x: a minor release can change behavior.
 
+## [Unreleased]
+
+### Added
+
+- The chain (`rolekit chain start`): worker, reviewer, an optional final reviewer, a fix loop of at most three rounds, and one report with a verdict to the owner. `tick` moves it; each step has a provider, a model and a deadline.
+
 ## [0.1.0] - 2026-12-05
 
 First release. `rolekit` is the code-controlled CLI of the six-role chain ([SPEC.md](SPEC.md)).
