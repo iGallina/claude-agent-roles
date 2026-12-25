@@ -15,6 +15,7 @@ pub const SANDBOX_MARK: &str = ".sandbox";
 pub const MIGRATIONS: &[(&str, &str)] = &[
     ("monitor", include_str!("../migrations/monitor.sql")),
     ("ledger", crate::ledger::MIGRATION),
+    ("ledger-envelope", crate::ledger::ENVELOPE_MIGRATION),
     ("pools", crate::pools::SCHEMA_SQL),
     // Lifecycle (Phase 3): the `done_when` command of an ephemeral brief (LIF-8).
     ("lifecycle", "ALTER TABLE leases ADD COLUMN done_when TEXT;"),
@@ -46,11 +47,47 @@ pub fn migrate(conn: &Connection) -> Res<()> {
             )
             .map_err(db_fail)?;
         if !seen {
-            conn.execute_batch(&format!("BEGIN IMMEDIATE;\n{sql}\nINSERT INTO schema_migrations (area, applied_at) VALUES ('{area}', datetime('now'));\nCOMMIT;"))
-                .map_err(db_fail)?;
+            run_fragment(
+                conn,
+                sql.starts_with(FK_OFF),
+                &format!(
+                    "BEGIN IMMEDIATE;\n{sql}\nINSERT INTO schema_migrations (area, applied_at) VALUES ('{area}', datetime('now'));\nCOMMIT;"
+                ),
+            )?;
         }
     }
     Ok(())
+}
+
+/// A fragment that starts with this line rebuilds a table: `migrate` turns foreign keys off for it
+/// and checks them after.
+pub const FK_OFF: &str = "-- rolekit:fk-off";
+
+/// Runs one batch. With `fk_off`, foreign keys are off for the batch and checked after it.
+pub fn run_fragment(conn: &Connection, fk_off: bool, batch: &str) -> Res<()> {
+    if !fk_off {
+        return conn.execute_batch(batch).map_err(db_fail);
+    }
+    conn.pragma_update(None, "foreign_keys", "OFF")
+        .map_err(db_fail)?;
+    let ran = conn.execute_batch(batch);
+    if ran.is_err() {
+        let _ = conn.execute_batch("ROLLBACK");
+    }
+    let bad = conn
+        .prepare("PRAGMA foreign_key_check")
+        .and_then(|mut s| Ok(s.query_map([], |_| Ok(()))?.count()))
+        .map_err(db_fail);
+    conn.pragma_update(None, "foreign_keys", "ON")
+        .map_err(db_fail)?;
+    ran.map_err(db_fail)?;
+    match bad? {
+        0 => Ok(()),
+        n => Err(Fail {
+            code: ERR,
+            msg: format!("store: a table rebuild left {n} broken foreign keys"),
+        }),
+    }
 }
 
 /// The store file is private to the user (mode 0600, DSK-32). SQLite gives `-wal` and `-shm`

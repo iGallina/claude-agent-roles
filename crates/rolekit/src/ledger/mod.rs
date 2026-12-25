@@ -23,6 +23,18 @@ use traits::{Admission, DoorCheck, EventSink, RosterView};
 
 /// The migration fragment for this area.
 pub const MIGRATION: &str = include_str!("ledger.sql");
+/// The envelope fragment: `task`, `verdict` and the kinds of the wake rules. Runs after `MIGRATION`.
+pub const ENVELOPE_MIGRATION: &str = include_str!("envelope.sql");
+
+/// Applies the envelope fragment to a store that has the v0.1 `messages` table (tests, drills).
+/// `db::migrate` runs the same text once for each store.
+pub fn widen_envelope(conn: &Connection) -> Res<()> {
+    crate::db::run_fragment(
+        conn,
+        true,
+        &format!("BEGIN IMMEDIATE;\n{ENVELOPE_MIGRATION}\nCOMMIT;"),
+    )
+}
 /// File name of the store under `ROLEKIT_HOME` until `db.rs` of Phase 1 lands.
 pub const DB_FILE: &str = "rolekit.db";
 
