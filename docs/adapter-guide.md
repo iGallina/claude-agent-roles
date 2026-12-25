@@ -26,7 +26,7 @@ Summary: how to add a runner adapter. An adapter turns the six calls of `rolekit
 - Claim only what the level supports. Never write "enforced" for a `detected` or `open` verb (`ADP-5`).
 - A `send` to a `retired` session never leaves the adapter (`ADP-3`). When the lease store cannot be opened or read, `send` fails closed and refuses with `ADP-3`.
 - Label updates (`set` and `retire`) propagate to the harness (`paseo agent update <id> --label ...`), and id resolution for `inspect` and `archive` includes archived sessions (`paseo ls -g -a --json`).
-- Event source of `paseo`: `rolekit tick` polls `paseo ls -g --json`, diffs it against the snapshot in `<home>/paseo-events/`, and prints one `observed ...` line for each archive outside `rolekit`, failed turn, stopped session and permission prompt older than 600 s. The first poll is a baseline. A stop is not a proof of failure: the line only reports it.
+- Event source of `paseo`: `rolekit tick` polls `paseo ls -g --json`, diffs it against the snapshot in `<home>/paseo-events/`, and prints one `observed ...` line for each archive outside `rolekit`, failed turn, stopped session and permission prompt (from `paseo permit ls --json`) older than 600 s. The first poll is a baseline. A stop is not a proof of failure: the line only reports it.
 - `send` uses `--behavior queue`, so a message waits for a running turn and never interrupts it.
 - Turn-end checks (`DSK-26`): wire `hooks/check-turn-end.py` as a harness Stop or turn-end hook to check each assistant turn (DSK-26). The `paseo` adapter also inspects live sessions' latest text turns via `paseo logs --filter text --tail 1 --json` during `rolekit tick`, sending the `DSK-26` refusal and recording one `refused` row in `events`.
 
@@ -42,7 +42,7 @@ Select an adapter with `ROLEKIT_RUNNER=fake` (the default), `ROLEKIT_RUNNER=cli`
 
 ## Turn state
 
-`rolekit tick` and `rolekit deliver` first record the turn of each lease holder, from one `paseo ls`: `running`, `idle` (also a turn that ended in `error`), `closed`, or `tool` while a permission prompt is open. A row waits while its receiver's turn is open, and a child that goes idle with no report wakes its owner. An adapter that cannot tell returns nothing, and only the operator verb `state` sets the state.
+`rolekit tick` and `rolekit deliver` first record the turn of each lease holder, from the `status` of one `paseo ls`: `running`, `idle` (also a turn that ended in `error`), `closed`, or `tool` while `paseo permit ls` shows an open permission prompt for that agent (some prompts stay open after the status is `idle`). The `waitingOn` count of an `ls` row (background work, awaited agents) does not make a holder busy. A row waits while its receiver's turn is open, and a child that goes idle with no report wakes its owner. An adapter that cannot tell returns nothing, and only the operator verb `state` sets the state.
 
 ## Setting `spawn command` (`paseo` adapter)
 

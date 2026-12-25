@@ -33,6 +33,7 @@ fn world() -> World {
         &bin,
         format!(
             "#!/bin/sh\ncase \"$1\" in\n--version) echo 0.22.2;;\nls) cat '{d}/agents.json';;\n\
+             permit) cat '{d}/permits.json' 2>/dev/null || echo '[]';;\n\
              inspect) echo '{{\"Status\":\"idle\"}}';;\n*) echo '{{}}';;\nesac\n",
             d = b.path().display()
         ),
@@ -124,16 +125,88 @@ fn a_live_idle_child_with_no_report_wakes_its_owner() {
     assert_eq!(w.rows(stopped), 1);
 }
 
+impl World {
+    /// Adds `waitingOn: 1` to one `ls` row: background work or an awaited finish notice.
+    fn waits(&self, id: &str) {
+        let path = self.b.path().join("agents.json");
+        let text = std::fs::read_to_string(&path).unwrap();
+        let from = format!(r#""id":"{id}","#);
+        let to = format!(r#""id":"{id}","waitingOn":1,"#);
+        std::fs::write(path, text.replace(&from, &to)).unwrap();
+    }
+
+    fn prompt_open(&self, id: &str) {
+        std::fs::write(
+            self.b.path().join("permits.json"),
+            format!(r#"[{{"id":"p1","agentId":"{id}","name":"plan"}}]"#),
+        )
+        .unwrap();
+    }
+}
+
 #[test]
-fn a_child_that_waits_on_a_prompt_has_an_open_turn() {
+fn an_idle_holder_that_awaits_a_finish_notice_gets_its_row_at_once() {
+    let w = world();
+    let payload = w.b.path().join("report.md");
+    std::fs::write(&payload, "done").unwrap();
+    w.status("idle", "idle");
+    w.waits("a-owner");
+    w.run(
+        &[
+            "report",
+            "--status",
+            "DONE",
+            "--payload",
+            payload.to_str().unwrap(),
+        ],
+        Some(&w.child),
+    );
+    let r = w.run(&["deliver"], None);
+    assert!(r.out.contains("delivered 1"), "{}{}", r.out, r.err);
+}
+
+#[test]
+fn an_idle_child_with_an_open_permission_prompt_has_an_open_turn() {
     let w = world();
     w.status("idle", "idle");
-    let text = std::fs::read_to_string(w.b.path().join("agents.json")).unwrap();
-    std::fs::write(
-        w.b.path().join("agents.json"),
-        text.replace(r#""id":"a-child","#, r#""id":"a-child","waitingOn":1,"#),
-    )
-    .unwrap();
+    w.prompt_open("a-child");
     w.run(&["tick"], None);
     assert_eq!(w.rows("kind = 'stopped-no-report'"), 0);
+}
+
+#[test]
+fn a_failed_permit_list_leaves_the_status_word() {
+    let w = world();
+    w.status("idle", "idle");
+    std::fs::write(w.b.path().join("permits.json"), "{}").unwrap();
+    w.run(&["tick"], None);
+    assert_eq!(w.rows("kind = 'stopped-no-report'"), 1);
+}
+
+#[test]
+fn a_permission_prompt_row_comes_from_the_permit_list_not_from_waiting_on() {
+    use rolekit::adapters::paseo::ShellDaemon;
+    use rolekit::runner::Obs;
+    let w = world();
+    let d = ShellDaemon::with_state(&w.paseo, &w.b.path().join("events"));
+    let prompted = |d: &ShellDaemon| {
+        d.read_events(0)
+            .unwrap()
+            .0
+            .into_iter()
+            .filter(|o| matches!(o, Obs::PermissionPrompt { .. }))
+            .count()
+    };
+    w.status("running", "running");
+    w.waits("a-owner");
+    d.poll(0).unwrap();
+    d.poll(700).unwrap();
+    assert_eq!(prompted(&d), 0);
+    w.prompt_open("a-child");
+    d.poll(800).unwrap();
+    std::fs::write(w.b.path().join("permits.json"), "{}").unwrap();
+    d.poll(1300).unwrap();
+    w.prompt_open("a-child");
+    d.poll(1500).unwrap();
+    assert_eq!(prompted(&d), 1);
 }

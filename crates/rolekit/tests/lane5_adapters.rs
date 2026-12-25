@@ -870,6 +870,7 @@ fn stand_in(dir: &Path) -> String {
              case \"$1\" in\n\
              --version) echo 0.22.2;;\n\
              ls) cat '{d}/ls.json';;\n\
+             permit) cat '{d}/permits.json' 2>/dev/null || echo '[]';;\n\
              inspect) cat '{d}/inspect.json';;\n\
              *) echo ok;;\nesac\n",
             d = dir.display()
@@ -998,7 +999,12 @@ fn i31_event_source_diffs_snapshots_and_never_repeats() {
     );
 
     // A permission prompt: one event once it is older than the limit, then none.
-    set_ls(dir.path(), &[a("running", 1)]);
+    set_ls(dir.path(), &[a("running", 0)]);
+    fs::write(
+        dir.path().join("permits.json"),
+        r#"[{"id":"p1","agentId":"agent-alpha-01","name":"tool"}]"#,
+    )
+    .unwrap();
     d.poll(2000).unwrap();
     d.poll(2000 + paseo::PROMPT_LIMIT_SECS as i64 - 1).unwrap();
     let (obs, c4) = d.read_events(c3).unwrap();

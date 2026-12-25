@@ -12,7 +12,7 @@ use crate::runner::Agent;
 use rusqlite::{OptionalExtension, params};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
@@ -562,6 +562,7 @@ impl ShellDaemon {
         let v: serde_json::Value =
             serde_json::from_str(&text).or_else(|e| fail(DRIFT, format!("paseo ls: {e}")))?;
         let mut snap = Self::load_snapshot(dir)?;
+        let prompts = self.pending_prompts();
         let mut cur: BTreeMap<String, Seen> = BTreeMap::new();
         for r in v.as_array().cloned().unwrap_or_default() {
             let Some(id) = r.get("id").and_then(|i| i.as_str()) else {
@@ -573,8 +574,12 @@ impl ShellDaemon {
                 .and_then(|s| s.as_str())
                 .unwrap_or("")
                 .to_string();
-            let waiting = r.get("waitingOn").and_then(|n| n.as_u64()).unwrap_or(0) > 0;
             let old = snap.agents.get(id);
+            // With no permission list, what the last poll knew stays.
+            let waiting = match &prompts {
+                Some(p) => p.contains(id),
+                None => old.is_some_and(|o| o.wait_since.is_some()),
+            };
             let wait_since = if waiting {
                 Some(old.and_then(|o| o.wait_since).unwrap_or(now))
             } else {
@@ -703,6 +708,17 @@ impl ShellDaemon {
             .unwrap_or_else(|| session.to_string()))
     }
 
+    /// The agents with a permission prompt open. An `ls` row does not say it. None: the list could
+    /// not be read.
+    fn pending_prompts(&self) -> Option<BTreeSet<String>> {
+        let text = self.sh(&["permit", "ls", "--json"]).ok()?;
+        let v: serde_json::Value = serde_json::from_str(&text).ok()?;
+        v.as_array()?
+            .iter()
+            .map(|r| r.get("agentId")?.as_str().map(String::from))
+            .collect()
+    }
+
     /// The agent that carries the `rolekit_session` label of `session`, if any.
     fn find_agent(&self, session: &str) -> Res<Option<String>> {
         let want = format!("{SESSION_LABEL}={session}");
@@ -816,14 +832,15 @@ fn session_of(labels: &[String]) -> Option<String> {
         .map(String::from)
 }
 
-/// The turn state of one `ls` row. A permission prompt (`waitingOn`) keeps the turn open; a turn
-/// that ended in `error` is not running. An unknown status says nothing.
-fn turn_state(row: &serde_json::Value) -> Option<(String, Busy)> {
+/// The turn state of one `ls` row. An open permission prompt keeps the turn open, also when the
+/// status is already `idle` (a plan approval). `waitingOn` counts background work and awaited
+/// agents after the turn ended, so it says nothing here. A turn that ended in `error` is not
+/// running. An unknown status says nothing.
+fn turn_state(row: &serde_json::Value, prompts: &BTreeSet<String>) -> Option<(String, Busy)> {
     let id = row.get("id")?.as_str()?;
-    let waiting = row.get("waitingOn").and_then(|n| n.as_u64()).unwrap_or(0) > 0;
     let state = match row.get("status")?.as_str()? {
         "closed" => Busy::Closed,
-        _ if waiting => Busy::Tool,
+        _ if prompts.contains(id) => Busy::Tool,
         "running" => Busy::Running,
         "idle" | "error" => Busy::Idle,
         _ => return None,
@@ -940,7 +957,11 @@ impl Daemon for ShellDaemon {
         let v: serde_json::Value =
             serde_json::from_str(&text).or_else(|e| fail(DRIFT, format!("paseo ls: {e}")))?;
         let rows = v.as_array().cloned().unwrap_or_default();
-        Ok(rows.iter().filter_map(turn_state).collect())
+        let prompts = self.pending_prompts().unwrap_or_default();
+        Ok(rows
+            .iter()
+            .filter_map(|r| turn_state(r, &prompts))
+            .collect())
     }
 
     fn inspect(&self, id: &str) -> Res<Inspected> {
