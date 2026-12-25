@@ -295,7 +295,9 @@ fn a_cycle_break_that_cannot_send_says_so() {
     crate::runner::Runner::archive(&w.fake, &pm).unwrap();
     let lines = tick_with(&w.l(), &TimingTable::neutral()).unwrap();
     assert!(
-        lines.iter().any(|l| l.contains(&format!("row {held}: adapter send failed"))),
+        lines
+            .iter()
+            .any(|l| l.contains(&format!("row {held}: adapter send failed"))),
         "{lines:?}"
     );
 }

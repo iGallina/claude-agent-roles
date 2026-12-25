@@ -147,7 +147,11 @@ fn run(l: &Ledger, table: Option<&super::wake::TimingTable>) -> Res<Delivery> {
 }
 
 /// One pass over `rows`; `ok`, when given, is the set of ids the timing rules let out.
-fn run_set(l: &Ledger, rows: Vec<Msg>, ok: Option<std::collections::BTreeSet<i64>>) -> Res<Delivery> {
+fn run_set(
+    l: &Ledger,
+    rows: Vec<Msg>,
+    ok: Option<std::collections::BTreeSet<i64>>,
+) -> Res<Delivery> {
     let mut out = Delivery::default();
     for m in rows {
         let to = m.to_role.clone().expect("query filtered");

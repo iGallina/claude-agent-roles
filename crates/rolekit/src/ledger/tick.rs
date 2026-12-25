@@ -114,7 +114,11 @@ fn write_stalls(l: &Ledger, table: &TimingTable, fresh: &[(leases::Lease, String
                     spawned_by_role: lease.spawned_by_role.as_deref(),
                     scope: &lease.scope,
                     generation: lease.generation,
-                    status: if i < table.burst_max { "queued" } else { "closed" },
+                    status: if i < table.burst_max {
+                        "queued"
+                    } else {
+                        "closed"
+                    },
                     idempotency_key: Some(key),
                     ..NewMsg::default()
                 },
