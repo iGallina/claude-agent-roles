@@ -3,9 +3,12 @@
 //! of the sender, never the text of a payload (GEN-7).
 use super::verbs::{Msg, NewMsg, enqueue, find_by_idempotency_key};
 use super::wake::KINDS;
-use super::{Ledger, parent_of, refuse};
+use super::{Ledger, addr, parent_of, refuse};
 use crate::error::Res;
 use crate::leases;
+
+/// The kinds only a verb or `tick` writes.
+const NO_WAY_IN: [&str; 4] = ["ask", "answer", "delegate", "stopped-no-report"];
 
 /// One inbox message. `to_role` defaults to the owner of the sender: the `reply_to_role` of its
 /// lease, else its roster parent.
@@ -34,6 +37,37 @@ pub fn ingest(l: &Ledger, m: Ingest) -> Res<Msg> {
                 KINDS.join(", ")
             ),
         ));
+    }
+    // These rows need a link or a door that an inbox message has no field for: a verb writes them.
+    if NO_WAY_IN.contains(&m.kind) {
+        return Err(refuse(
+            "VRB-1",
+            format!(
+                "ingest takes no {} row. Valid: rolekit ingest --kind report",
+                m.kind
+            ),
+        ));
+    }
+    let report_state = m
+        .result
+        .filter(|r| m.kind == "report" && ["DONE", "BLOCKED", "PARTIAL"].contains(r));
+    if m.kind == "report" && report_state.is_none() {
+        return Err(refuse(
+            "VRB-1",
+            "a report needs --result DONE, BLOCKED or PARTIAL. Valid: rolekit ingest --kind report --result DONE",
+        ));
+    }
+    if m.key == Some("") {
+        return Err(refuse("VRB-1", "an empty --key names no message"));
+    }
+    if let Some(t) = m.to_role {
+        addr::parse(t)?;
+        if !l.roster.has_type(addr::role_type(t)) {
+            return Err(refuse(
+                "KEY-4",
+                format!("role type {:?} is not in the roster", addr::role_type(t)),
+            ));
+        }
     }
     let skey = m.key.map(|k| format!("ingest:{}:{k}", m.from_role));
     // A repeat returns the first row, whatever happened to the lease of the sender since.
@@ -83,10 +117,6 @@ pub fn ingest(l: &Ledger, m: Ingest) -> Res<Msg> {
             format!("payload file {p:?} does not exist"),
         ));
     }
-    let report_state = (m.kind == "report")
-        .then_some(m.result)
-        .flatten()
-        .filter(|r| ["DONE", "BLOCKED", "PARTIAL"].contains(r));
     enqueue(
         l,
         NewMsg {

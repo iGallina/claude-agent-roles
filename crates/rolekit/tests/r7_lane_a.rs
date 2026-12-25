@@ -197,3 +197,22 @@ fn a_session_report_takes_a_task_and_a_verdict() {
         .unwrap();
     assert_eq!((task.as_str(), verdict.as_str()), ("t1", "APPROVE"));
 }
+
+#[test]
+fn a_bad_home_table_is_one_alarm_and_the_neutral_table() {
+    let b = Box_::sandbox();
+    set_child(&b);
+    let owner = agent(&b);
+    let r = b.run(&["set", OWNER, &owner, "--name", "P", "--desc", "d"]);
+    assert_eq!(r.code, 0, "{}", r.err);
+    std::fs::write(b.path().join("wake-table.json"), "{typo").unwrap();
+    let r = b.run(&["ingest", "--from-role", CHILD, "--kind", "notification"]);
+    assert_eq!(r.code, 0, "{}", r.err);
+    let r = b.run(&["deliver"]);
+    assert_eq!(r.code, 0, "{}", r.err);
+    assert_eq!(r.out.matches("ALARM wake-table").count(), 1, "{}", r.out);
+    assert!(r.out.contains("delivered 1"), "{}", r.out);
+    let r = b.run(&["tick"]);
+    assert_eq!(r.code, 0, "{}", r.err);
+    assert_eq!(r.out.matches("ALARM wake-table").count(), 1, "{}", r.out);
+}

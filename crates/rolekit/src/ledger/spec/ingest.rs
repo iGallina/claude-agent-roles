@@ -184,3 +184,66 @@ fn a_message_keeps_the_generation_of_its_sender() {
     assert_eq!(ingest(&w.l(), of(1)).unwrap().generation, 1);
     assert_eq!(ingest(&w.l(), of(9)).unwrap_err().code, 2, "never bound");
 }
+
+fn refused(w: &World, m: Ingest) -> String {
+    let e = ingest(&w.l(), m).unwrap_err();
+    assert_eq!(e.code, 2, "{}", e.msg);
+    e.msg
+}
+
+fn pm_and_worker() -> World {
+    let w = World::new();
+    w.bind("pm+x", None, None, SCOPE);
+    w.bind("worker+a", Some("pm+x"), Some("pm+x"), SCOPE);
+    w
+}
+
+#[test]
+fn a_kind_that_needs_a_link_has_no_way_in() {
+    let w = pm_and_worker();
+    for k in ["ask", "answer", "delegate", "stopped-no-report"] {
+        assert!(refused(&w, msg(k)).contains("VRB-1"), "{k}");
+    }
+    assert_eq!(w.n("SELECT COUNT(*) FROM messages"), 0);
+}
+
+#[test]
+fn a_target_outside_the_roster_is_refused() {
+    let w = pm_and_worker();
+    for t in ["nobdy+x", "Not A Key"] {
+        let m = Ingest {
+            to_role: Some(t),
+            ..msg("notification")
+        };
+        assert!(ingest(&w.l(), m).is_err(), "{t}");
+    }
+    let m = Ingest {
+        to_role: Some("nobdy+x"),
+        ..msg("notification")
+    };
+    assert!(refused(&w, m).contains("KEY-4"));
+    assert_eq!(w.n("SELECT COUNT(*) FROM messages"), 0);
+}
+
+#[test]
+fn a_report_needs_a_report_state() {
+    let w = pm_and_worker();
+    for result in [None, Some("done"), Some("APPROVE")] {
+        let m = Ingest {
+            result,
+            ..msg("report")
+        };
+        assert!(refused(&w, m).contains("DONE"), "{result:?}");
+    }
+    assert_eq!(w.n("SELECT COUNT(*) FROM messages"), 0);
+}
+
+#[test]
+fn an_empty_key_is_refused() {
+    let w = pm_and_worker();
+    let m = Ingest {
+        key: Some(""),
+        ..msg("notification")
+    };
+    assert!(refused(&w, m).contains("key"));
+}

@@ -299,3 +299,10 @@ fn a_cycle_break_that_cannot_send_says_so() {
         "{lines:?}"
     );
 }
+
+#[test]
+fn a_burst_max_that_is_no_number_is_refused() {
+    for bad in [r#"{"burst_max":"5"}"#, r#"{"burst_max":-1}"#] {
+        assert!(TimingTable::parse(bad).is_err(), "{bad}");
+    }
+}

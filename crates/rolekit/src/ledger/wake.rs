@@ -64,6 +64,18 @@ impl TimingTable {
         }
     }
 
+    /// `load`, where a home file that does not load costs one alarm line and not the run: the
+    /// neutral table holds until the file is right.
+    pub fn load_or_neutral(home: &std::path::Path) -> (TimingTable, Option<String>) {
+        match TimingTable::load(home) {
+            Ok(t) => (t, None),
+            Err(e) => (
+                TimingTable::neutral(),
+                Some(format!("ALARM wake-table {}", e.msg)),
+            ),
+        }
+    }
+
     pub fn parse(text: &str) -> Res<TimingTable> {
         let bad = |m: String| refuse("GEN-3", format!("{TABLE_FILE}: {m}"));
         let v: serde_json::Value =
@@ -97,7 +109,13 @@ impl TimingTable {
                 rows.insert(k.clone(), timing);
             }
         }
-        let burst_max = v.get("burst_max").and_then(|x| x.as_u64()).unwrap_or(3) as usize;
+        let burst_max = match v.get("burst_max") {
+            None => 3,
+            Some(x) => x
+                .as_u64()
+                .ok_or_else(|| bad("burst_max is not a number".into()))?
+                as usize,
+        };
         let hold_max = match v.get("hold_max") {
             None => 2 * 3600,
             Some(x) => parse_duration(
