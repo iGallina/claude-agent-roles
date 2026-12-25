@@ -166,3 +166,40 @@ fn a4_busy_is_what_the_ledger_recorded() {
     wake::set_state(&w.at(T0 + 180), "pm+x", Busy::Closed).unwrap();
     assert!(!wake::state(&w.l(), "pm+x").unwrap().is_busy());
 }
+
+#[test]
+fn a3_two_crossing_rows_with_no_ask_stay_held() {
+    let w = World::new();
+    pair(&w);
+    let down = put(&w, "delegate", "pm+x", "worker+a", "queued", None);
+    let up = put(&w, "report", "worker+a", "pm+x", "queued", None);
+    wake::set_state(&w.l(), "pm+x", Busy::Running).unwrap();
+    wake::set_state(&w.l(), "worker+a", Busy::Running).unwrap();
+    let lines = tick_with(&w.l(), &TimingTable::neutral()).unwrap();
+    assert!(lines.is_empty(), "{lines:?}");
+    assert_eq!(st(&w, down), "queued");
+    assert_eq!(st(&w, up), "queued");
+}
+
+#[test]
+fn a3_a_row_from_the_holder_to_itself_is_no_cycle() {
+    let w = World::new();
+    pair(&w);
+    let held = put(&w, "alarm", "pm+x", "pm+x", "queued", None);
+    put(&w, "ask", "pm+x", "worker+a", "acked", None);
+    wake::set_state(&w.l(), "pm+x", Busy::Running).unwrap();
+    let lines = tick_with(&w.l(), &TimingTable::neutral()).unwrap();
+    assert!(lines.is_empty(), "{lines:?}");
+    assert_eq!(st(&w, held), "queued");
+}
+
+#[test]
+fn a3_an_idle_holder_is_not_woken_by_a_cycle() {
+    let w = World::new();
+    pair(&w);
+    put(&w, "ask", "pm+x", "worker+a", "acked", None);
+    let held = put(&w, "report", "worker+a", "pm+x", "queued", None);
+    let lines = tick_with(&w.l(), &ride_answers()).unwrap();
+    assert!(lines.is_empty(), "{lines:?}");
+    assert_eq!(st(&w, held), "queued");
+}

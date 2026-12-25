@@ -136,9 +136,9 @@ fn has_open_ask(l: &Ledger, role: &str) -> Res<bool> {
         .map_err(db)
 }
 
-/// A3: the wait-for graph. An edge runs from an asker to the role it waits on (an open one-way
-/// ask), and from the sender of a held row to its holder. A held row on a cycle is the reply the
-/// holder waits for, held by the holder's own turn: it is delivered now, with one alarm for the
+/// A3: the wait-for graph. An edge is an open one-way ask, from the asker to the role it waits on.
+/// A held row is no wait. A busy holder whose own ask leads, ask by ask, to the sender of a held
+/// row waits for that row and holds it with its turn: it is delivered now, with one alarm for the
 /// episode (a retry after a failed send raises none).
 fn break_cycles(l: &Ledger, table: &TimingTable) -> Res<Vec<String>> {
     let queued = super::deliver::queued_rows(l)?;
@@ -147,7 +147,6 @@ fn break_cycles(l: &Ledger, table: &TimingTable) -> Res<Vec<String>> {
     if held.is_empty() {
         return Ok(vec![]);
     }
-    let mut edges: Vec<(String, String)> = Vec::new();
     let mut st = l
         .conn
         .prepare(
@@ -155,23 +154,16 @@ fn break_cycles(l: &Ledger, table: &TimingTable) -> Res<Vec<String>> {
              AND status IN ('queued','delivered','acked') AND to_role IS NOT NULL",
         )
         .map_err(db)?;
-    let asks = st
-        .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
+    let edges: Vec<(String, String)> = st
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+        .map_err(db)?
+        .collect::<Result<_, _>>()
         .map_err(db)?;
-    for e in asks {
-        edges.push(e.map_err(db)?);
-    }
-    for m in &held {
-        edges.push((
-            m.from_role.clone(),
-            m.to_role.clone().expect("queued row has a target"),
-        ));
-    }
     let mut lines = Vec::new();
     let mut release = std::collections::BTreeSet::new();
     for m in &held {
         let (from, to) = (m.from_role.as_str(), m.to_role.as_deref().expect("target"));
-        if reaches(&edges, to, from) {
+        if from != to && wake::state(l, to)?.is_busy() && reaches(&edges, to, from) {
             release.insert(m.id);
         }
     }
