@@ -3,6 +3,7 @@
 //! share one world.
 pub use crate::adapters::{Capabilities, Inspected, Obs, SpawnSpec};
 use crate::error::{DRIFT, Res, fail};
+use crate::ledger::wake::Busy;
 use crate::store::write_atomic;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -39,6 +40,11 @@ pub trait Runner {
     fn list(&self, labels: &[String]) -> Res<Vec<String>>;
     /// Archive a session. Archiving an archived session is not an error.
     fn archive(&self, id: &str) -> Res<()>;
+    /// `(session, turn state)` of each session the runner can see in one read. A runner that
+    /// cannot tell returns nothing: the recorded state stays.
+    fn turn_states(&self) -> Res<Vec<(String, Busy)>> {
+        Ok(vec![])
+    }
     /// State of one session.
     fn inspect(&self, id: &str) -> Res<Agent>;
     /// Detailed session state: context size, turn health, open prompt age, labels (SPEC Section 13 call 4).
@@ -530,6 +536,10 @@ impl<A: crate::adapters::Adapter> Runner for AdapterRunner<A> {
 
     fn capabilities(&self) -> Capabilities {
         self.inner.capabilities()
+    }
+
+    fn turn_states(&self) -> Res<Vec<(String, Busy)>> {
+        self.inner.turn_states()
     }
 }
 

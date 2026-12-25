@@ -40,6 +40,10 @@ Summary: how to add a runner adapter. An adapter turns the six calls of `rolekit
 
 Select an adapter with `ROLEKIT_RUNNER=fake` (the default), `ROLEKIT_RUNNER=cli`, or `ROLEKIT_RUNNER=paseo`. Tests and drills run only offline on a sandbox home with `fake`, `cli` in the sandbox, or a `paseo` fixture replay (`GEN-2`).
 
+## Turn state
+
+`rolekit tick` and `rolekit deliver` first record the turn of each lease holder, from one `paseo ls`: `running`, `idle` (also a turn that ended in `error`), `closed`, or `tool` while a permission prompt is open. A row waits while its receiver's turn is open, and a child that goes idle with no report wakes its owner. An adapter that cannot tell returns nothing, and only `rolekit state` sets the state.
+
 ## Setting `spawn command` (`paseo` adapter)
 
 A host may need a wrapper around the start of a session: a new workspace for each task, a title, an account label. Set `ROLEKIT_SPAWN_COMMAND` to a JSON array of strings (an argv, so no shell quoting applies). The `paseo` adapter then runs that argv in place of `paseo run`.

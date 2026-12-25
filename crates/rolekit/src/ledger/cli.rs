@@ -452,6 +452,7 @@ fn run(cmd: &str, rest: &[String], home: &Path, runner: &dyn Runner) -> Res<i32>
             if matches!(who, Caller::Session(_)) {
                 return Err(refuse("VRB-4", "deliver is an operator command"));
             }
+            super::wake::feed_states(&l)?;
             let d = deliver::deliver_with(&l, &super::wake::TimingTable::load(home)?)?;
             for a in &d.alarms {
                 println!("{a}");
@@ -497,6 +498,7 @@ pub fn tick(home: &Path, runner: &dyn Runner, now: i64) -> Res<Vec<String>> {
         events: &events,
         runner,
     };
+    super::wake::feed_states(&l)?;
     let mut lines = super::tick::tick_with(&l, &super::wake::TimingTable::load(home)?)?;
     lines.extend(crate::origin::route_stale_waits(&l)?);
     Ok(lines)

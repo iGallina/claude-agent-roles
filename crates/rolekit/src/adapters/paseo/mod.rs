@@ -7,6 +7,7 @@ mod spawn_command;
 
 use super::{Adapter, Capabilities, Inspected, Level, Listed, Obs, SpawnSpec, check_labels};
 use crate::error::{DRIFT, ERR, Res, USAGE, fail, refuse_why};
+use crate::ledger::wake::Busy;
 use crate::runner::Agent;
 use rusqlite::{OptionalExtension, params};
 use serde::Deserialize;
@@ -161,6 +162,10 @@ pub trait Daemon {
     fn run(&self, spec: &SpawnSpec) -> Res<String>;
     fn message(&self, id: &str, text: &str) -> Res<()>;
     fn agents(&self) -> Res<Vec<Listed>>;
+    /// The turn state of each listed session, from one `ls`.
+    fn turn_states(&self) -> Res<Vec<(String, Busy)>> {
+        Ok(vec![])
+    }
     fn inspect(&self, id: &str) -> Res<Inspected>;
     fn archive(&self, id: &str) -> Res<()>;
     fn events(&self, cursor: u64) -> Res<(Vec<Obs>, u64)>;
@@ -811,6 +816,22 @@ fn session_of(labels: &[String]) -> Option<String> {
         .map(String::from)
 }
 
+/// The turn state of one `ls` row. A permission prompt (`waitingOn`) keeps the turn open; a turn
+/// that ended in `error` is not running. An unknown status says nothing.
+fn turn_state(row: &serde_json::Value) -> Option<(String, Busy)> {
+    let id = row.get("id")?.as_str()?;
+    let waiting = row.get("waitingOn").and_then(|n| n.as_u64()).unwrap_or(0) > 0;
+    let state = match row.get("status")?.as_str()? {
+        "closed" => Busy::Closed,
+        _ if waiting => Busy::Tool,
+        "running" => Busy::Running,
+        "idle" | "error" => Busy::Idle,
+        _ => return None,
+    };
+    let session = session_of(&parse_labels(row.get("labels"))).unwrap_or_else(|| id.into());
+    Some((session, state))
+}
+
 fn parse_labels(val: Option<&serde_json::Value>) -> Vec<String> {
     match val {
         Some(serde_json::Value::Object(m)) => m
@@ -912,6 +933,14 @@ impl Daemon for ShellDaemon {
                 Some(Listed { id, labels })
             })
             .collect())
+    }
+
+    fn turn_states(&self) -> Res<Vec<(String, Busy)>> {
+        let text = self.sh(&["ls", "-g", "--json"])?;
+        let v: serde_json::Value =
+            serde_json::from_str(&text).or_else(|e| fail(DRIFT, format!("paseo ls: {e}")))?;
+        let rows = v.as_array().cloned().unwrap_or_default();
+        Ok(rows.iter().filter_map(turn_state).collect())
     }
 
     fn inspect(&self, id: &str) -> Res<Inspected> {
@@ -1371,6 +1400,10 @@ impl<D: Daemon> Adapter for PaseoAdapter<D> {
 
     fn list(&self) -> Res<Vec<Listed>> {
         self.daemon.agents()
+    }
+
+    fn turn_states(&self) -> Res<Vec<(String, Busy)>> {
+        self.daemon.turn_states()
     }
 
     fn inspect(&self, id: &str) -> Res<Inspected> {
