@@ -42,7 +42,7 @@ Select an adapter with `ROLEKIT_RUNNER=fake` (the default), `ROLEKIT_RUNNER=cli`
 
 ## Turn state
 
-`rolekit tick` and `rolekit deliver` first record the turn of each lease holder, from one `paseo ls`: `running`, `idle` (also a turn that ended in `error`), `closed`, or `tool` while a permission prompt is open. A row waits while its receiver's turn is open, and a child that goes idle with no report wakes its owner. An adapter that cannot tell returns nothing, and only `rolekit state` sets the state.
+`rolekit tick` and `rolekit deliver` first record the turn of each lease holder, from one `paseo ls`: `running`, `idle` (also a turn that ended in `error`), `closed`, or `tool` while a permission prompt is open. A row waits while its receiver's turn is open, and a child that goes idle with no report wakes its owner. An adapter that cannot tell returns nothing, and only the operator verb `state` sets the state.
 
 ## Setting `spawn command` (`paseo` adapter)
 
