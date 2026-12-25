@@ -34,6 +34,14 @@ fn candidates(l: &Ledger) -> Res<Vec<Msg>> {
         .map_err(db)
 }
 
+/// The rows still `queued`: the ones a timing rule can hold.
+pub(crate) fn queued_rows(l: &Ledger) -> Res<Vec<Msg>> {
+    Ok(candidates(l)?
+        .into_iter()
+        .filter(|m| m.status == "queued")
+        .collect())
+}
+
 /// The delivery id: stable for one row and one holder generation. A restart after a crash sends
 /// the same text, so an adapter that keeps the id drops the repeat (MSG-2).
 pub(crate) fn delivery_id(id: i64, generation: i64) -> String {
@@ -88,13 +96,22 @@ pub fn deliver_with(l: &Ledger, table: &super::wake::TimingTable) -> Res<Deliver
     run(l, Some(table))
 }
 
+/// Delivery of exactly these rows, whatever the table and the busy hold say (A3 breaks a cycle).
+pub fn deliver_only(l: &Ledger, ids: &std::collections::BTreeSet<i64>) -> Res<Delivery> {
+    run_set(l, Some(ids.clone()))
+}
+
 fn run(l: &Ledger, table: Option<&super::wake::TimingTable>) -> Res<Delivery> {
-    let mut out = Delivery::default();
-    let rows = candidates(l)?;
     let ok = match table {
-        Some(t) => Some(super::wake::allowed(l, t, &rows)?),
+        Some(t) => Some(super::wake::allowed(l, t, &candidates(l)?)?),
         None => None,
     };
+    run_set(l, ok)
+}
+
+fn run_set(l: &Ledger, ok: Option<std::collections::BTreeSet<i64>>) -> Res<Delivery> {
+    let mut out = Delivery::default();
+    let rows = candidates(l)?;
     for m in rows {
         let to = m.to_role.clone().expect("query filtered");
         let lease = leases::active(l.conn, &to)?;

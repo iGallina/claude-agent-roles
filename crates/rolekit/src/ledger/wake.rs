@@ -44,9 +44,6 @@ pub enum Timing {
 #[derive(Debug, Clone)]
 pub struct TimingTable {
     rows: BTreeMap<String, Timing>,
-    /// A3: a held row older than this (seconds) whose target has an open ask on the sender is
-    /// released by `tick`.
-    pub held_older_than: i64,
     /// W3: more new stopped-no-report rows than this for one owner in one tick fold into one alarm.
     pub burst_max: usize,
 }
@@ -98,16 +95,8 @@ impl TimingTable {
                 rows.insert(k.clone(), timing);
             }
         }
-        let held_older_than = match v.get("held_older_than").and_then(|x| x.as_str()) {
-            Some(s) => parse_duration(s)?,
-            None => 300,
-        };
         let burst_max = v.get("burst_max").and_then(|x| x.as_u64()).unwrap_or(3) as usize;
-        Ok(TimingTable {
-            rows,
-            held_older_than,
-            burst_max,
-        })
+        Ok(TimingTable { rows, burst_max })
     }
 
     pub fn timing(&self, kind: &str) -> Timing {

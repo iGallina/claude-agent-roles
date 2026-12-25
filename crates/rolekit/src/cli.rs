@@ -21,7 +21,7 @@ const USAGE_TEXT: &str = "usage: rolekit <command>
   operator init                        create the operator token file (mode 0600, outside the home)
   sweep                                drop archived or gone ephemeral entries
   report ask answer escalate delegate pending ack send deliver status drill decided approval door   ledger verbs
-  drill <name>                         blind-reader lost-reply replace-holder spawn-gates closed-pool adapter desk-flood door-replay
+  drill <name>                         blind-reader lost-reply deadlock-parent-child replace-holder spawn-gates closed-pool adapter desk-flood door-replay
   build [--check] [--root DIR]         generate role prompts and the PROTOCOL.md roster block
 key: <role> | <role>+<area> (ephemeral roles: <role>+<task name>)
   desk <view|audit-sample> --scope S   owner desk view or weekly audit sample
@@ -45,6 +45,7 @@ enum DrillOwner {
 const DRILLS: &[(&str, DrillOwner)] = &[
     ("blind-reader", DrillOwner::Monitor),
     ("lost-reply", DrillOwner::Ledger),
+    ("deadlock-parent-child", DrillOwner::Ledger),
     ("replace-holder", DrillOwner::Lifecycle),
     ("spawn-gates", DrillOwner::Spawn),
     ("closed-pool", DrillOwner::Spawn),
