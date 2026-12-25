@@ -6,6 +6,7 @@ pub mod caller;
 pub mod cli;
 pub mod deliver;
 pub mod drill;
+pub mod ingest;
 pub mod status;
 pub mod tick;
 pub mod traits;

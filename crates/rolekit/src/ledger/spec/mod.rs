@@ -2,6 +2,7 @@
 mod caller;
 mod drill;
 mod envelope;
+mod ingest;
 mod key;
 mod lease;
 mod msg;
@@ -9,6 +10,7 @@ mod nointerrupt;
 mod status;
 mod store;
 mod verbs;
+mod w3;
 mod wake;
 
 use crate::leases::{self, Bind, Lease};
