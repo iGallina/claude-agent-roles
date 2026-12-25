@@ -1,7 +1,7 @@
 //! The rolekit side of the ingest bridge: one message of the inbox (kind, task, result) becomes
 //! one ledger row. The inbox script's side is not here. Code reads the three fields and the lease
 //! of the sender, never the text of a payload (GEN-7).
-use super::verbs::{Msg, NewMsg, enqueue};
+use super::verbs::{Msg, NewMsg, enqueue, find_by_idempotency_key};
 use super::wake::KINDS;
 use super::{Ledger, parent_of, refuse};
 use crate::error::Res;
@@ -19,6 +19,9 @@ pub struct Ingest<'a> {
     pub payload: Option<&'a str>,
     /// The id of the inbox message: a repeat with the same id returns the first row.
     pub key: Option<&'a str>,
+    /// The lease generation of the session that wrote the message. The bridge is asynchronous:
+    /// with none, the row takes the active lease of the role, else its newest one.
+    pub generation: Option<i64>,
 }
 
 pub fn ingest(l: &Ledger, m: Ingest) -> Res<Msg> {
@@ -32,10 +35,28 @@ pub fn ingest(l: &Ledger, m: Ingest) -> Res<Msg> {
             ),
         ));
     }
-    let Some(lease) = leases::active(l.conn, m.from_role)? else {
+    let skey = m.key.map(|k| format!("ingest:{}:{k}", m.from_role));
+    // A repeat returns the first row, whatever happened to the lease of the sender since.
+    if let Some(k) = &skey
+        && let Some(first) = find_by_idempotency_key(l, k)?
+    {
+        return Ok(first);
+    }
+    // The bridge is late: the session may be gone, or the role may have a new holder.
+    let lease = match m.generation {
+        Some(g) => leases::at(l.conn, m.from_role, g)?,
+        None => match leases::active(l.conn, m.from_role)? {
+            Some(x) => Some(x),
+            None => leases::latest(l.conn, m.from_role)?,
+        },
+    };
+    let Some(lease) = lease else {
         return Err(refuse(
             "KEY-5",
-            format!("{} holds no lease: nothing to ingest from it", m.from_role),
+            format!(
+                "{} holds no such lease: nothing to ingest from it",
+                m.from_role
+            ),
         ));
     };
     let to = match m.to_role {
@@ -66,7 +87,6 @@ pub fn ingest(l: &Ledger, m: Ingest) -> Res<Msg> {
         .then_some(m.result)
         .flatten()
         .filter(|r| ["DONE", "BLOCKED", "PARTIAL"].contains(r));
-    let skey = m.key.map(|k| format!("ingest:{}:{k}", m.from_role));
     enqueue(
         l,
         NewMsg {

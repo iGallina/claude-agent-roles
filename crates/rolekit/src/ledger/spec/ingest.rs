@@ -13,6 +13,7 @@ fn msg<'a>(kind: &'a str) -> Ingest<'a> {
         result: None,
         payload: None,
         key: None,
+        generation: None,
     }
 }
 
@@ -132,4 +133,54 @@ fn bad_input_is_a_refusal_and_writes_nothing() {
     assert!(ingest(&w.l(), file).is_err());
     assert_eq!(w.n("SELECT COUNT(*) FROM messages"), 0);
     assert!(verbs::get(&w.l(), 1).unwrap().is_none());
+}
+
+#[test]
+fn a_message_of_a_session_that_ended_is_still_stored() {
+    let w = World::new();
+    w.bind("pm+x", None, None, SCOPE);
+    w.bind("worker+a", Some("pm+x"), Some("pm+x"), SCOPE);
+    crate::leases::vacate(&w.conn, "worker+a", "2026-01-31T12:00:00Z").unwrap();
+    let m = ingest(
+        &w.l(),
+        Ingest {
+            result: Some("DONE"),
+            ..msg("report")
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        (m.to_role.as_deref(), m.scope.as_str(), m.generation),
+        (Some("pm+x"), SCOPE, 1)
+    );
+}
+
+#[test]
+fn a_retry_after_the_lease_ended_returns_the_first_row() {
+    let w = World::new();
+    w.bind("pm+x", None, None, SCOPE);
+    w.bind("worker+a", Some("pm+x"), Some("pm+x"), SCOPE);
+    let keyed = || Ingest {
+        key: Some("m-1"),
+        ..msg("notification")
+    };
+    let a = ingest(&w.l(), keyed()).unwrap();
+    crate::leases::retire(&w.conn, "worker+a", "2026-01-31T12:00:00Z").unwrap();
+    assert_eq!(ingest(&w.l(), keyed()).unwrap().id, a.id);
+}
+
+#[test]
+fn a_message_keeps_the_generation_of_its_sender() {
+    let w = World::new();
+    w.bind("pm+x", None, None, SCOPE);
+    w.bind("worker+a", Some("pm+x"), Some("pm+x"), SCOPE);
+    crate::leases::vacate(&w.conn, "worker+a", "2026-01-31T12:00:00Z").unwrap();
+    w.bind("worker+a", Some("pm+x"), Some("pm+x"), SCOPE);
+    let of = |g| Ingest {
+        generation: Some(g),
+        result: Some("DONE"),
+        ..msg("report")
+    };
+    assert_eq!(ingest(&w.l(), of(1)).unwrap().generation, 1);
+    assert_eq!(ingest(&w.l(), of(9)).unwrap_err().code, 2, "never bound");
 }
