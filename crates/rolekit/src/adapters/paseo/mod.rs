@@ -454,7 +454,9 @@ pub fn parse_spawn_timeout(raw: Option<&str>) -> Res<std::time::Duration> {
         Ok(secs) if secs > 0 => Ok(std::time::Duration::from_secs(secs)),
         _ => fail(
             USAGE,
-            format!("ROLEKIT_SPAWN_TIMEOUT_SECS must be a whole number of seconds above 0, got {raw:?}"),
+            format!(
+                "ROLEKIT_SPAWN_TIMEOUT_SECS must be a whole number of seconds above 0, got {raw:?}"
+            ),
         ),
     }
 }
@@ -681,6 +683,13 @@ impl ShellDaemon {
     /// label, including archived agents (`-a`, G-11). An id with no such agent goes to paseo as
     /// it is.
     fn agent_id(&self, session: &str) -> Res<String> {
+        Ok(self
+            .find_agent(session)?
+            .unwrap_or_else(|| session.to_string()))
+    }
+
+    /// The agent that carries the `rolekit_session` label of `session`, if any.
+    fn find_agent(&self, session: &str) -> Res<Option<String>> {
         let want = format!("{SESSION_LABEL}={session}");
         let text = self.sh(&["ls", "-g", "-a", "--json"])?;
         let v: serde_json::Value =
@@ -694,7 +703,47 @@ impl ShellDaemon {
                     .flatten()
             })
         });
-        Ok(found.unwrap_or_else(|| session.to_string()))
+        Ok(found)
+    }
+
+    fn archive_agent(&self, agent: &str) -> Res<()> {
+        self.mark_ours(agent)?;
+        match self.sh(&["archive", agent]) {
+            Ok(_) => Ok(()),
+            Err(e) if e.msg.to_lowercase().contains("already archived") => Ok(()),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// Runs the `spawn command` and confirms its agent by the `rolekit_session` label: later calls
+    /// find a session by that label only. A spawn that fails leaves no agent live; the cleanup is
+    /// best effort and never replaces the reason of the refusal.
+    fn run_wrapped(&self, prog: &str, lead: &[String], flags: &[String], session: &str) -> Res<()> {
+        let printed = match spawn_command::run(prog, lead, flags, self.spawn_timeout) {
+            Ok(printed) => printed,
+            Err(e) => {
+                if let Ok(Some(agent)) = self.find_agent(session) {
+                    let _ = self.archive_agent(&agent);
+                }
+                return Err(e);
+            }
+        };
+        let failed = match self.find_agent(session) {
+            Ok(Some(_)) => return Ok(()),
+            Ok(None) => fail(
+                DRIFT,
+                format!(
+                    "spawn command {prog}: no agent carries {SESSION_LABEL}={session}; \
+                     the wrapper did not forward --label"
+                ),
+            ),
+            Err(e) => Err(e),
+        };
+        // Noise on stdout is no id: it must not reach paseo as a flag or as several words.
+        if !printed.starts_with('-') && !printed.contains(char::is_whitespace) {
+            let _ = self.archive_agent(&printed);
+        }
+        failed
     }
 
     /// Live paseo agents as `(rolekit_session_or_agent_id, paseo_agent_id)`.
@@ -816,15 +865,14 @@ impl Daemon for ShellDaemon {
                 .or_else(|e| fail(ERR, format!("{}: {e}", spec.prompt_path)))?
         };
         owned.push(prompt);
-        let agent = if let Some((prog, lead)) = self.spawn_command.split_first() {
+        if let Some((prog, lead)) = self.spawn_command.split_first() {
             // Setting `spawn command`: the flags of `paseo run` without the `run` word.
-            spawn_command::run(prog, lead, &owned[1..], self.spawn_timeout)?
+            self.run_wrapped(prog, lead, &owned[1..], &session_env)?;
         } else {
             let refs: Vec<&str> = owned.iter().map(String::as_str).collect();
-            self.sh(&refs)?
-        };
-        if agent.trim().is_empty() {
-            return fail(DRIFT, "paseo run printed no agent id");
+            if self.sh(&refs)?.trim().is_empty() {
+                return fail(DRIFT, "paseo run printed no agent id");
+            }
         }
         Ok(session_env)
     }
@@ -925,12 +973,7 @@ impl Daemon for ShellDaemon {
 
     fn archive(&self, id: &str) -> Res<()> {
         let agent = self.agent_id(id)?;
-        self.mark_ours(&agent)?;
-        match self.sh(&["archive", &agent]) {
-            Ok(_) => Ok(()),
-            Err(e) if e.msg.to_lowercase().contains("already archived") => Ok(()),
-            Err(e) => Err(e),
-        }
+        self.archive_agent(&agent)
     }
 
     fn set_labels(&self, id: &str, labels: &[String]) -> Res<()> {

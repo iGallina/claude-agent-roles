@@ -15,7 +15,8 @@ fn wrapper(dir: &Path, exit: i32) -> String {
         format!(
             "#!/bin/sh\nfor a in \"$@\"; do echo \"$a\" >> '{d}/args.log'; done\n\
              echo 'wrapper: boom' >&2\n\
-             if [ {exit} -ne 0 ]; then exit {exit}; fi\necho wrapped-agent-1\n",
+             if [ {exit} -ne 0 ]; then exit {exit}; fi\n{start}echo wrapped-agent-1\n",
+            start = start_agent(dir),
             d = dir.display()
         ),
     )
@@ -37,6 +38,19 @@ fn plain_paseo(dir: &Path) -> String {
     .unwrap();
     fs::set_permissions(&bin, fs::Permissions::from_mode(0o755)).unwrap();
     bin.to_str().unwrap().to_string()
+}
+
+/// A stand-in `paseo` for a wrapped spawn: `ls` lists `agents.json`, `archive` logs the id.
+fn listing_paseo(dir: &Path) -> String {
+    script(
+        dir,
+        "paseo",
+        &format!(
+            "case \"$1\" in\nls) cat '{d}/agents.json' 2>/dev/null || echo '[]';;\n\
+             archive) echo \"$2\" >> '{d}/archived.log';;\nesac\n",
+            d = dir.display()
+        ),
+    )
 }
 
 fn spec(dir: &Path) -> SpawnSpec {
@@ -69,7 +83,7 @@ fn lines(path: &Path) -> Vec<String> {
 fn spawn_command_receives_every_flag_of_paseo_run() {
     let dir = tempfile::tempdir().unwrap();
     let w = wrapper(dir.path(), 0);
-    let d = ShellDaemon::new("paseo-not-called").with_spawn_command(vec![
+    let d = ShellDaemon::new(&listing_paseo(dir.path())).with_spawn_command(vec![
         w,
         "run".into(),
         "--tag=x".into(),
@@ -181,7 +195,11 @@ fn timed_out(body: &str) {
     let err = d.run(&spec(dir.path())).unwrap_err();
     assert!(start.elapsed().as_secs() < 15, "{:?}", start.elapsed());
     assert!(err.msg.contains("time limit of 1 s"), "{}", err.msg);
-    assert!(err.msg.contains("ROLEKIT_SPAWN_TIMEOUT_SECS"), "{}", err.msg);
+    assert!(
+        err.msg.contains("ROLEKIT_SPAWN_TIMEOUT_SECS"),
+        "{}",
+        err.msg
+    );
 }
 
 #[test]
@@ -192,4 +210,67 @@ fn a_wrapper_over_the_time_limit_is_killed_and_refused() {
 #[test]
 fn a_background_child_that_holds_stdout_counts_against_the_time_limit() {
     timed_out("sleep 30 &\necho wrapped-agent-1\n");
+}
+
+/// Shell that records the agent `agent-7` under the `rolekit_session` label it received.
+fn start_agent(dir: &Path) -> String {
+    format!(
+        "for a in \"$@\"; do case \"$a\" in rolekit_session=*) \
+         printf '[{{\"id\":\"agent-7\",\"labels\":[\"%s\"]}}]' \"$a\" > '{d}/agents.json';; esac; done\n",
+        d = dir.display()
+    )
+}
+
+fn refused_wrapper(dir: &Path, body: &str, limit_secs: u64) -> String {
+    let w = script(dir, "wrap", body);
+    let p = listing_paseo(dir);
+    let d = ShellDaemon::new(&p)
+        .with_spawn_command(vec![w])
+        .with_spawn_timeout(std::time::Duration::from_secs(limit_secs));
+    d.run(&spec(dir)).unwrap_err().msg
+}
+
+fn archived(dir: &Path) -> Vec<String> {
+    fs::read_to_string(dir.join("archived.log"))
+        .unwrap_or_default()
+        .lines()
+        .map(String::from)
+        .collect()
+}
+
+#[test]
+fn a_wrapper_that_starts_an_agent_and_fails_leaves_none_live() {
+    let dir = tempfile::tempdir().unwrap();
+    let body = format!(
+        "{}echo 'label step failed' >&2\nexit 1\n",
+        start_agent(dir.path())
+    );
+    let msg = refused_wrapper(dir.path(), &body, 60);
+    assert!(msg.contains("label step failed"), "{msg}");
+    assert_eq!(archived(dir.path()), ["agent-7"]);
+}
+
+#[test]
+fn a_wrapper_that_starts_an_agent_and_hangs_leaves_none_live() {
+    let dir = tempfile::tempdir().unwrap();
+    let body = format!("{}sleep 30\n", start_agent(dir.path()));
+    let msg = refused_wrapper(dir.path(), &body, 5);
+    assert!(msg.contains("time limit"), "{msg}");
+    assert_eq!(archived(dir.path()), ["agent-7"]);
+}
+
+#[test]
+fn exit_0_without_the_label_archives_the_printed_id_and_refuses() {
+    let dir = tempfile::tempdir().unwrap();
+    let msg = refused_wrapper(dir.path(), "echo agent-9\n", 60);
+    assert!(msg.contains("the wrapper did not forward --label"), "{msg}");
+    assert_eq!(archived(dir.path()), ["agent-9"]);
+}
+
+#[test]
+fn exit_0_with_noise_on_stdout_is_a_refusal() {
+    let dir = tempfile::tempdir().unwrap();
+    let msg = refused_wrapper(dir.path(), "echo 'quota reached'\n", 60);
+    assert!(msg.contains("the wrapper did not forward --label"), "{msg}");
+    assert_eq!(archived(dir.path()), Vec::<String>::new());
 }
