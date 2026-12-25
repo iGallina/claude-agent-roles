@@ -16,6 +16,7 @@ pub const MIGRATIONS: &[(&str, &str)] = &[
     ("monitor", include_str!("../migrations/monitor.sql")),
     ("ledger", crate::ledger::MIGRATION),
     ("ledger-envelope", crate::ledger::ENVELOPE_MIGRATION),
+    ("ledger-wake", crate::ledger::wake::MIGRATION),
     ("pools", crate::pools::SCHEMA_SQL),
     // Lifecycle (Phase 3): the `done_when` command of an ephemeral brief (LIF-8).
     ("lifecycle", "ALTER TABLE leases ADD COLUMN done_when TEXT;"),

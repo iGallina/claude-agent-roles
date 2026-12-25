@@ -1,0 +1,18 @@
+{
+  "timing": {
+    "report": "now",
+    "ask": "now",
+    "answer": "now",
+    "escalate": "now",
+    "delegate": "now",
+    "stopped-no-report": "now",
+    "alarm": "now",
+    "blocked": "now",
+    "decision": "now",
+    "error": "now",
+    "urgent": "now",
+    "notification": "now"
+  },
+  "held_older_than": "5m",
+  "burst_max": 3
+}
