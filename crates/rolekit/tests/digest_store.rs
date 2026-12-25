@@ -1,0 +1,114 @@
+//! The real entry point of the digest: state in the store, the model called before any lock, a
+//! heartbeat written only on success, and no payload text in a row (STO-4).
+mod digest_support;
+use digest_support::{Fake, T0, msg};
+use rolekit::digest::store::{add, fallback, tick, update};
+use rolekit::digest::{Answer, BatchRow, Config, Model};
+use rusqlite::Connection;
+use std::path::PathBuf;
+
+struct Probe {
+    db: PathBuf,
+    calls: usize,
+    locked: bool,
+}
+
+impl Model for Probe {
+    fn join(&mut self, _batch: &[BatchRow]) -> Result<Answer, String> {
+        self.calls += 1;
+        let other = Connection::open(&self.db).unwrap();
+        other
+            .busy_timeout(std::time::Duration::from_millis(10))
+            .unwrap();
+        self.locked = other.execute_batch("BEGIN IMMEDIATE; ROLLBACK").is_err();
+        Err("timeout".into())
+    }
+}
+
+#[test]
+fn the_model_runs_before_the_lock_and_no_payload_text_is_stored() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("rolekit.db");
+    let conn = Connection::open(&db).unwrap();
+    rolekit::db::migrate(&conn).unwrap();
+    for id in ["m1", "m2"] {
+        let mut m = msg(id, T0, "alpha", Some(id), "blocked", "secret payload words");
+        m.path = dir.path().join(format!("{id}.md")).display().to_string();
+        std::fs::write(&m.path, &m.text).unwrap();
+        add(&conn, &Config::default(), &m).unwrap();
+    }
+    let mut model = Probe {
+        db: db.clone(),
+        calls: 0,
+        locked: true,
+    };
+    let mut host = Fake::default();
+    tick(&conn, &Config::default(), T0, Some(&mut model), &mut host).unwrap();
+    assert_eq!(model.calls, 1);
+    assert!(!model.locked, "the model call holds no write lock");
+    assert!(
+        host.sends[0].0.contains("secret payload words"),
+        "code grouping in the same tick"
+    );
+    let state: String = conn
+        .query_row("SELECT json FROM digest_state", [], |r| r.get(0))
+        .unwrap();
+    assert!(!state.contains("secret payload"), "{state}");
+    assert!(state.contains("\"beat\":1"), "{state}");
+}
+
+#[test]
+fn a_corrupt_state_alarms_once_and_delivers_nothing() {
+    let conn = rolekit::db::open_memory().unwrap();
+    conn.execute(
+        "INSERT INTO digest_state (id, json) VALUES (1, 'not json')",
+        [],
+    )
+    .unwrap();
+    let mut host = Fake::default();
+    for _ in 0..3 {
+        tick(&conn, &Config::default(), T0, None, &mut host).unwrap();
+    }
+    assert_eq!(host.sends.len(), 1);
+    assert!(host.sends[0].0.starts_with("ALARM:"));
+}
+
+#[test]
+fn a_close_and_the_stale_tick_reach_the_stored_state() {
+    let dir = tempfile::tempdir().unwrap();
+    let conn = Connection::open(dir.path().join("rolekit.db")).unwrap();
+    rolekit::db::migrate(&conn).unwrap();
+    let config = Config::default();
+    let health = dir.path().join("digest-health.json");
+    let mut m = msg("m1", T0, "alpha", Some("job"), "report", "words");
+    m.path = dir.path().join("m1.md").display().to_string();
+    std::fs::write(&m.path, &m.text).unwrap();
+    add(&conn, &config, &m).unwrap();
+    let mut host = Fake::default();
+    tick(&conn, &config, T0, None, &mut host).unwrap();
+
+    // A hung tick holds the write lock: the fallback reads and sends all the same.
+    let other = Connection::open(dir.path().join("rolekit.db")).unwrap();
+    other.execute_batch("BEGIN IMMEDIATE").unwrap();
+    for i in 0..10 {
+        fallback(
+            &conn,
+            &config,
+            &health,
+            T0 + f64::from(i) * 120.0,
+            &mut host,
+        )
+        .unwrap();
+    }
+    other.execute_batch("ROLLBACK").unwrap();
+    assert_eq!(host.sends.len(), 1);
+    assert!(host.sends[0].0.contains("ungrouped"), "{}", host.sends[0].0);
+
+    let id = update(&conn, &config, |e| Ok(e.open_items()[0].0.clone())).unwrap();
+    update(&conn, &config, |e| e.close(std::slice::from_ref(&id))).unwrap();
+    assert!(
+        update(&conn, &config, |e| Ok(e.open_items()))
+            .unwrap()
+            .is_empty()
+    );
+}

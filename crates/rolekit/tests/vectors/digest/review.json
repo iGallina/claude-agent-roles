@@ -1,0 +1,73 @@
+{
+ "config": {
+  "repos": {
+   "widgets": "example-org/widgets"
+  }
+ },
+ "rows": [
+  {
+   "id": "m1",
+   "at": 1700000100.0,
+   "from": "worker-a",
+   "scope": "alpha",
+   "task": "job-a",
+   "kind": "report",
+   "result": null,
+   "text": "Quiet item",
+   "path": "/store/payloads/m1.md",
+   "from_tick": 0
+  },
+  {
+   "id": "m2",
+   "at": 1700606100.0,
+   "from": "worker-a",
+   "scope": "alpha",
+   "task": "job-b",
+   "kind": "report",
+   "result": null,
+   "text": "Later report",
+   "path": "/store/payloads/m2.md",
+   "from_tick": 4
+  },
+  {
+   "id": "m3",
+   "at": 1700612100.0,
+   "from": "worker-a",
+   "scope": "alpha",
+   "task": "job-a",
+   "kind": "report",
+   "result": null,
+   "text": "Quiet item moved",
+   "path": "/store/payloads/m3.md",
+   "from_tick": 6
+  }
+ ],
+ "ticks": [
+  1700000100.0,
+  1700001900.0,
+  1700002200.0,
+  1700604960.0,
+  1700607000.0,
+  1700607900.0,
+  1700612100.0,
+  1700613900.0,
+  1700618100.0
+ ],
+ "busy": [],
+ "model": null,
+ "actions": [],
+ "expected": [
+  {
+   "at": 1700001900.0,
+   "text": "Digest: 1 item(s). Full list: digest/current.md\nDigest:\n- [report] job-a (alpha) \u2192 Quiet item \u00b7 /store/payloads/m1.md \u00b7 id item-1\n"
+  },
+  {
+   "at": 1700607000.0,
+   "text": "Digest: 2 item(s). Full list: digest/current.md\nDigest:\n- [report] job-b (alpha) \u2192 Later report \u00b7 /store/payloads/m2.md \u00b7 id item-2\nReview (no change for 7+ days):\n- [report] job-a (alpha) \u2192 Quiet item \u00b7 /store/payloads/m1.md \u00b7 id item-1\n"
+  },
+  {
+   "at": 1700613900.0,
+   "text": "Digest: 1 item(s). Full list: digest/current.md\nDigest:\n- [report] job-a (alpha) \u2192 Quiet item moved \u00b7 /store/payloads/m3.md \u00b7 id item-1\n"
+  }
+ ]
+}

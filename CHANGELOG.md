@@ -6,6 +6,7 @@ All notable changes to `rolekit` are listed here. The format follows [Keep a Cha
 
 ### Added
 
+- The digest rules (`rolekit::digest`): one row per message, grouping at render, a timing table, riding reports, one second call, closes before delivery, the stale-tick fallback, the stuck-coordinator and unanswered-prompt rules, and an optional model that only joins and titles. `rolekit digest replay --timeline <PATH>` runs a timeline offline. No delivery path calls it yet.
 - The chain (`rolekit chain start`): worker, reviewer, an optional final reviewer, a fix loop of at most three rounds, and one report with a verdict to the owner. `tick` moves it; each step has a provider, a model and a deadline.
 
 ## [0.1.0] - 2026-12-05

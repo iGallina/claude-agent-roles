@@ -1,0 +1,187 @@
+//! The watch rules (R3): stale-tick fallback, stuck coordinator, a human prompt with no answer.
+mod digest_support;
+use digest_support::{MIN, Rig, T0};
+use rolekit::digest::watch::{
+    Coordinator, Health, OpenCall, Permission, PromptAlerts, Record, Session, Stuck, fallback,
+    stuck, unanswered,
+};
+
+#[test]
+fn a_silent_tick_delivers_the_items_ungrouped_with_one_alarm() {
+    let mut r = Rig::new();
+    r.add(Some("a"), "report", "First");
+    let mut h = Health::default();
+    let mut at = T0;
+    fallback(&mut r.engine, &mut h, at, &mut r.host);
+    r.engine.beat();
+    for _ in 0..7 {
+        at += 2.0 * MIN;
+        fallback(&mut r.engine, &mut h, at, &mut r.host);
+    }
+    assert!(r.host.sends.is_empty(), "14 minutes of silence: nothing");
+    for _ in 0..3 {
+        at += 2.0 * MIN;
+        fallback(&mut r.engine, &mut h, at, &mut r.host);
+    }
+    assert_eq!(r.host.sends.len(), 1);
+    let text = &r.host.sends[0].0;
+    assert!(
+        text.starts_with("ALARM:") && text.contains("ungrouped") && text.contains("First"),
+        "{text}"
+    );
+}
+
+#[test]
+fn a_host_that_slept_is_not_silence_and_a_good_tick_resets() {
+    let mut r = Rig::new();
+    r.add(Some("a"), "report", "First");
+    let mut h = Health::default();
+    r.engine.beat();
+    fallback(&mut r.engine, &mut h, T0, &mut r.host);
+    fallback(&mut r.engine, &mut h, T0 + 3600.0, &mut r.host);
+    assert!(r.host.sends.is_empty(), "the gap is a sleep");
+    let mut at = T0 + 3600.0;
+    for _ in 0..20 {
+        at += 2.0 * MIN;
+        r.engine.beat();
+        fallback(&mut r.engine, &mut h, at, &mut r.host);
+    }
+    assert!(r.host.sends.is_empty());
+}
+
+fn pm(open_call: Option<OpenCall>, permissions: Vec<Permission>) -> Coordinator {
+    Coordinator {
+        id: "pm-1".into(),
+        title: "Project Manager".into(),
+        running: true,
+        permissions,
+        open_calls: open_call.into_iter().collect(),
+        supervisor: Some("am-1".into()),
+    }
+}
+
+fn call(tool: &str) -> OpenCall {
+    OpenCall {
+        id: "call-1".into(),
+        since: T0,
+        tool: tool.into(),
+        detail: "make test".into(),
+    }
+}
+
+#[test]
+fn a_tool_call_open_for_fifteen_minutes_alerts_once() {
+    let mut s = Stuck::default();
+    let mut alerts = vec![];
+    for i in 0..=8 {
+        alerts.extend(stuck(
+            &mut s,
+            &[pm(Some(call("Bash")), vec![])],
+            T0 + f64::from(i) * 2.0 * MIN,
+        ));
+        if i == 7 {
+            assert!(alerts.is_empty(), "14 minutes: none");
+        }
+    }
+    assert_eq!(alerts.len(), 1, "16 minutes: one");
+    assert_eq!(alerts[0].to.as_deref(), Some("am-1"));
+    assert!(alerts[0].text.starts_with("[blocked]") && alerts[0].text.contains("make test"));
+    for a in &alerts {
+        s.sent(&a.key, T0 + 16.0 * MIN);
+    }
+    let next = stuck(&mut s, &[pm(Some(call("Bash")), vec![])], T0 + 18.0 * MIN);
+    assert!(next.is_empty(), "next tick: none");
+}
+
+#[test]
+fn a_question_to_the_owner_and_a_long_subagent_wait_are_not_stuck() {
+    for tool in [
+        "AskUserQuestion",
+        "ExitPlanMode",
+        "request_user_input",
+        "Agent",
+        "Task",
+    ] {
+        let mut s = Stuck::default();
+        for i in 0..20 {
+            let a = stuck(
+                &mut s,
+                &[pm(Some(call(tool)), vec![])],
+                T0 + f64::from(i) * 2.0 * MIN,
+            );
+            assert!(a.is_empty(), "{tool}");
+        }
+    }
+}
+
+#[test]
+fn a_permission_prompt_alerts_after_five_minutes_and_says_only_the_owner_can_answer() {
+    let p = || Permission {
+        id: "p1".into(),
+        tool: "Bash".into(),
+        since: Some(T0),
+    };
+    let mut s = Stuck::default();
+    assert!(stuck(&mut s, &[pm(None, vec![p()])], T0 + MIN).is_empty());
+    assert!(stuck(&mut s, &[pm(None, vec![p()])], T0 + 3.0 * MIN).is_empty());
+    let a = stuck(&mut s, &[pm(None, vec![p()])], T0 + 5.0 * MIN);
+    assert_eq!(a.len(), 1);
+    assert!(
+        a[0].text.contains("Only the owner can answer"),
+        "{}",
+        a[0].text
+    );
+}
+
+fn session(running: bool, records: Vec<Record>) -> Session {
+    Session {
+        id: "s1".into(),
+        title: "Build the widget".into(),
+        running,
+        idle_since: None,
+        records,
+    }
+}
+
+#[test]
+fn two_blocked_prompts_and_no_answer_give_one_alert_each() {
+    let mut seen = PromptAlerts::default();
+    let s = session(
+        false,
+        vec![
+            Record::blocked("p1", T0, "do the thing", "operation blocked by hook: guard"),
+            Record::blocked(
+                "p2",
+                T0 + 10.0,
+                "do it again",
+                "operation blocked by hook: guard",
+            ),
+        ],
+    );
+    let a = unanswered(&mut seen, std::slice::from_ref(&s), T0 + 11.0);
+    assert_eq!(a.len(), 2, "blocked prompts alert at once");
+    assert!(a[0].text.contains("Build the widget") && a[0].text.contains("do the thing"));
+    for x in &a {
+        seen.sent(&x.key);
+    }
+    assert!(
+        unanswered(&mut seen, &[s], T0 + 600.0).is_empty(),
+        "one per prompt"
+    );
+}
+
+#[test]
+fn an_answered_prompt_and_a_running_session_give_none() {
+    let mut seen = PromptAlerts::default();
+    let answered = session(
+        false,
+        vec![Record::prompt("p1", T0, "hello"), Record::answer(T0 + 5.0)],
+    );
+    let running = session(true, vec![Record::prompt("p2", T0, "hello")]);
+    assert!(unanswered(&mut seen, &[answered, running], T0 + 600.0).is_empty());
+    let idle = session(false, vec![Record::prompt("p3", T0, "hello\nsecond line")]);
+    assert!(unanswered(&mut seen, std::slice::from_ref(&idle), T0 + 179.0).is_empty());
+    let a = unanswered(&mut seen, &[idle], T0 + 180.0);
+    assert_eq!(a.len(), 1);
+    assert!(a[0].text.contains("hello") && !a[0].text.contains("second line"));
+}
