@@ -33,6 +33,16 @@ fn chain_start_then_tick_opens_the_reviewer() {
     let home = dir.path().join("home");
     std::fs::create_dir_all(&home).unwrap();
     ok(&rolekit(&home, None, &["init", "--sandbox"]));
+    // The owner needs a `may_spawn` edge to the child role, and the step models a listing.
+    std::fs::write(
+        home.join("roster.json"),
+        r#"{"roles": {
+            "pm": {"kind": "perennial", "may_spawn": ["task-worker"]},
+            "task-worker": {"kind": "ephemeral", "parent": "pm", "may_spawn": []}
+        },
+        "provider_model_map": {"provider-a": {"options": [], "models": ["model-w", "model-r"]}}}"#,
+    )
+    .unwrap();
     let owner = Fake::persisted(&home).unwrap().spawn(&[]).unwrap();
     let conn = rolekit::ledger::open(&home).unwrap();
     let bind = Bind {

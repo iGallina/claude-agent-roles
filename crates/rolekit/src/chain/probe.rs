@@ -3,6 +3,7 @@
 use super::{Step, chain_role};
 use crate::error::{ERR, Fail, Res};
 use crate::ledger::{Ledger, db};
+use crate::runner::Agent;
 use rusqlite::OptionalExtension;
 
 /// The structured status of a step (W2).
@@ -34,6 +35,8 @@ pub struct Raw {
     pub timed_out: bool,
     pub permission: bool,
     pub stdout: String,
+    /// The session of the child cannot take a turn: stop it. Idle with no report is not broken.
+    pub broken: bool,
     /// The ledger row and its payload, when the output is a row.
     pub row: Option<i64>,
     pub payload_path: Option<String>,
@@ -61,7 +64,8 @@ pub trait Probe {
 
 /// The probe of production: the rows that the child of the open step sent to the chain role. A
 /// `report` carries the status, `stopped-no-report` is an error, and any other kind (`ask`,
-/// `escalate`, ...) means the child waits for somebody. The probe closes the row it read.
+/// `escalate`, ...) means the child waits for somebody. The probe only reads: the move that acts on the
+/// row closes it, in the same transaction.
 pub struct LedgerProbe;
 
 impl Probe for LedgerProbe {
@@ -78,19 +82,8 @@ impl Probe for LedgerProbe {
             .optional()
             .map_err(db)?;
         let Some((id, kind, state, payload_path)) = row else {
-            return Ok(None);
+            return Ok(failed_turn(l, step));
         };
-        // Two ticks may overlap: only the one that closes the row acts on it.
-        let claimed = l
-            .conn
-            .execute(
-                "UPDATE messages SET status = 'closed' WHERE id = ?1 AND status = 'queued'",
-                [id],
-            )
-            .map_err(db)?;
-        if claimed == 0 {
-            return Ok(None);
-        }
         let mut raw = Raw {
             row: Some(id),
             payload_path,
@@ -100,11 +93,35 @@ impl Probe for LedgerProbe {
             "report" => {
                 raw.stdout = serde_json::json!({ "status": state.unwrap_or_default() }).to_string();
             }
-            "stopped-no-report" => raw.exit = Some(1),
+            "stopped-no-report" => {
+                raw.exit = Some(1);
+                raw.broken = down(l, step);
+            }
             _ => raw.permission = true,
         }
         Ok(Some(raw))
     }
+}
+
+/// The turn of the child failed, or its session is gone. A runner that cannot say is asked again
+/// on the next tick.
+fn down(l: &Ledger, step: &Step) -> bool {
+    let holder = crate::leases::active(l.conn, &step.role_key)
+        .ok()
+        .flatten()
+        .and_then(|x| x.holder_session_id);
+    l.runner
+        .inspect_detail(holder.as_deref().unwrap_or(&step.session))
+        .is_ok_and(|d| d.state != Agent::Live || !d.turn_healthy)
+}
+
+/// A child with no row is read only when it is down.
+fn failed_turn(l: &Ledger, step: &Step) -> Option<Raw> {
+    down(l, step).then(|| Raw {
+        exit: Some(1),
+        broken: true,
+        ..Raw::default()
+    })
 }
 
 /// A reviewer verdict.
