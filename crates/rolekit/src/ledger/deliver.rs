@@ -260,7 +260,8 @@ fn run_set(
             l.conn
                 .execute(
                     "INSERT INTO message_records (message_id, record, role_key, generation, scope, at) VALUES (?1,'delivery',?2,?3,?4,?5)
-                     ON CONFLICT(message_id, record) DO UPDATE SET role_key = excluded.role_key, generation = excluded.generation, at = excluded.at",
+                     ON CONFLICT(message_id, record) DO UPDATE SET role_key = excluded.role_key, generation = excluded.generation, at = excluded.at,
+                       first_at = COALESCE(message_records.first_at, message_records.at)",
                     params![m.id, to, lease.generation, lease.scope, l.now_text()],
                 )
                 .map_err(db)?;

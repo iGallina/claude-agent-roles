@@ -255,10 +255,9 @@ fn a_report_made_before_the_order_arrived_does_not_cover_it() {
 }
 
 #[test]
-fn a_second_idle_episode_after_a_first_alarm_is_reported() {
+fn a_second_idle_episode_with_no_order_raises_no_second_alarm() {
     let w = pair_idle();
     assert_eq!(tick_at(&w, T0 + 10), 1);
     turn(&w, T0 + 60);
-    assert_eq!(tick_at(&w, T0 + 70), 2);
-    assert_eq!(tick_at(&w, T0 + 80), 2, "once for one episode");
+    assert_eq!(tick_at(&w, T0 + 70), 1, "once for one generation");
 }
