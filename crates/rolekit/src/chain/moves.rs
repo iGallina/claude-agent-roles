@@ -4,11 +4,13 @@ use super::admit::pool_now;
 use super::open::{cfg, insert_pending, open, side_file};
 use super::probe::{Heads, Probe, Raw, Status, Verdict, classify, read_verdict};
 use super::wake::{Target, Wake, wake_owner};
-use super::{Kind, MAX_FIX_ROUNDS, Next, Spec, Step, final_verdict_path, next};
+use super::{Kind, MAX_FIX_ROUNDS, Next, Spec, Step, StepCfg, final_verdict_path, next};
 use crate::error::{ERR, Fail, Res};
 use crate::leases;
 use crate::ledger::{Ledger, db};
+use crate::lifecycle::observe::{DoneWhen, ShellDoneWhen};
 use rusqlite::{ErrorCode, OptionalExtension, params};
+use std::path::Path;
 
 pub(super) fn busy() -> Fail {
     Fail {
@@ -241,7 +243,18 @@ fn act(l: &Ledger, s: &Spec, step: &Step, raw: Raw, heads: &dyn Heads) -> Res<Op
         )
         .map_err(db)?;
     let row = raw.row;
+    // The check of the role runs first, with no lock held: a failed one keeps the child.
+    let unaccepted = match status {
+        Status::Done => unaccepted(cfg(s, step.kind))?,
+        _ => None,
+    };
+    let accepted = unaccepted.is_none();
     let decided = match next(step.kind, status) {
+        _ if !accepted => Move::Wake(Wake {
+            detail: unaccepted.unwrap_or_default(),
+            child: raw,
+            ..Wake::new("error", "done-when-failed")
+        }),
         Next::Open(kind) => Move::Open(kind, rounds, None),
         Next::Verdict => judge(s, step.kind, rounds, approved.as_deref(), heads)?,
         Next::Wake(kind, why) => Move::Wake(Wake {
@@ -266,7 +279,7 @@ fn act(l: &Ledger, s: &Spec, step: &Step, raw: Raw, heads: &dyn Heads) -> Res<Op
                 .execute("UPDATE messages SET status = 'closed' WHERE id = ?1", [id])
                 .map_err(db)?;
         }
-        if matches!(status, Status::Done | Status::Error) {
+        if accepted && matches!(status, Status::Done | Status::Error) {
             // The child is finished or broken: free its key; archive its session after the commit.
             leases::retire(l.conn, &step.role_key, &l.now_text())?;
             archive = true;
@@ -294,6 +307,15 @@ fn act(l: &Ledger, s: &Spec, step: &Step, raw: Raw, heads: &dyn Heads) -> Res<Op
         open(l, s, &next)?;
     }
     Ok(line)
+}
+
+/// `Some`: why the DONE of this child is not accepted (LIF-8).
+fn unaccepted(cfg: &StepCfg) -> Res<Option<String>> {
+    let Some(check) = &cfg.done_when else {
+        return Ok(None);
+    };
+    let code = ShellDoneWhen::in_dir(Path::new(&check.dir)).exit_code(&check.command)?;
+    Ok((code != 0).then(|| format!("done_when exited {code}: {}", check.command)))
 }
 
 /// The row of a child that nobody has read yet (`true` when the result is no row).

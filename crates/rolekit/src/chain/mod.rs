@@ -37,6 +37,15 @@ pub struct StepCfg {
     pub preset: String,
     /// The pool the roster binds the role to.
     pub pool: Option<String>,
+    /// The check of the role (LIF-8): a DONE child is archived only after it exits 0.
+    pub done_when: Option<DoneCheck>,
+}
+
+/// A `done_when` command and the directory it runs in (the home, as in the lifecycle).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DoneCheck {
+    pub command: String,
+    pub dir: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

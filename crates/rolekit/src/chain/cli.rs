@@ -1,6 +1,6 @@
 //! `rolekit chain start`: a session with a lease becomes the owner of a new chain.
 use super::admit::admit;
-use super::{Spec, StepCfg, start};
+use super::{DoneCheck, Spec, StepCfg, start};
 use crate::error::{Fail, OK, Res, USAGE};
 use crate::ledger::Ledger;
 use crate::ledger::caller::Caller;
@@ -85,6 +85,8 @@ fn parse(home: &Path, rest: &[String]) -> Res<Spec> {
         Ok(p.to_string_lossy().into())
     };
     let roster = crate::spawn::spec::SpawnRoster::load(home, None)?;
+    let roles = crate::state::Roster::load(home)?.roles;
+    let dir = std::path::absolute(home).map_err(|e| usage(&format!("home: {e}")))?;
     // Both child roles default to the one ephemeral role of the shipped rosters that writes files.
     let role = |f: &str| got.get(f).cloned().unwrap_or_else(|| "task-worker".into());
     let (worker_role, reviewer_role) = (role("--worker-role"), role("--reviewer-role"));
@@ -109,6 +111,14 @@ fn parse(home: &Path, rest: &[String]) -> Res<Spec> {
                 })
                 .unwrap_or_default(),
             pool: spec.and_then(|r| r.pool.clone()),
+            done_when: roles
+                .get(role)
+                .and_then(|r| r.done_when.clone())
+                .filter(|c| !c.trim().is_empty())
+                .map(|command| DoneCheck {
+                    command,
+                    dir: dir.to_string_lossy().into(),
+                }),
         }
     };
     let worker = need("--worker")?;

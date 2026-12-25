@@ -249,3 +249,30 @@ fn the_desk_gate_refuses_a_chain_start() {
     }
     refused(&s, &start(&s, &pm, "provider-a/model-r"), "DSK-7");
 }
+
+#[test]
+fn a_done_child_whose_done_when_fails_wakes_the_owner_and_is_not_archived() {
+    let (s, pm) = sandbox(json!({"roles": {"worker": {"done_when": "exit 3"}}}));
+    assert_eq!(start(&s, &pm, "provider-a/model-r").code, 0);
+    done(&s, "worker+c1");
+    s.ok(&["tick"]);
+    assert_eq!(states(&s), "worker:closed");
+    assert_eq!(count(&s, WAKES), 1);
+    assert_eq!(
+        count(
+            &s,
+            "SELECT COUNT(*) FROM leases WHERE role_key = 'worker+c1' AND state = 'active'"
+        ),
+        1
+    );
+    assert_eq!(s.sessions(&["role=worker+c1"]).len(), 1);
+}
+
+#[test]
+fn a_done_child_whose_done_when_passes_goes_on() {
+    let (s, pm) = sandbox(json!({"roles": {"worker": {"done_when": "test -f roster.json"}}}));
+    assert_eq!(start(&s, &pm, "provider-a/model-r").code, 0);
+    done(&s, "worker+c1");
+    s.ok(&["tick"]);
+    assert_eq!(states(&s), "worker:closed reviewer:open");
+}
