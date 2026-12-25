@@ -23,8 +23,8 @@ pub const USAGE: &str =
   delegate --role <ROLE_KEY> --payload <P> [--re <ROW>]   to a child role (--re: the order it answers)
   pending | ack --id <ID>                                 rows for the caller role, receipts
   send --to-role <ROLE_KEY> --payload <P> [--scope S] [--origin F]   operator only
-  ingest --from-role <ROLE_KEY> --kind <KIND> [--task T] [--result R] [--to-role ROLE_KEY] [--payload P] [--key ID] [--generation N]   operator only
-  state <ROLE_KEY> <running|tool|idle|closed>             operator only: the turn state of a holder
+  ingest --from-role <ROLE_KEY> --kind <KIND> [--task T] [--result R] [--to-role ROLE_KEY] [--payload P] [--key ID] --generation N   operator only
+  state <ROLE_KEY> <running|tool|idle|closed> --generation N   operator only: the turn state of a holder
   deliver | status | drill lost-reply | deadlock-parent-child";
 
 /// One role of the file roster: its parent type and whether that role takes an area.
@@ -368,7 +368,7 @@ fn run(cmd: &str, rest: &[String], home: &Path, runner: &dyn Runner) -> Res<i32>
                     crate::origin::delegate_prompt(&conn, home, &row)?;
                     let row = verbs::get(&l, row.id)?.expect("row exists");
                     let brief = row.payload_path.clone().unwrap_or_default();
-                    crate::wiring::spawn_child_with_pool(
+                    let started = crate::wiring::spawn_child_with_pool(
                         &conn,
                         runner,
                         &spawn_roster,
@@ -377,6 +377,12 @@ fn run(cmd: &str, rest: &[String], home: &Path, runner: &dyn Runner) -> Res<i32>
                         &brief,
                         chosen_pool,
                     )?;
+                    // A child that was live already gets the row from `deliver`.
+                    if started.is_some()
+                        && let Some(child) = crate::leases::active(&conn, role)?
+                    {
+                        deliver::started_with(&l, &row, &child)?;
+                    }
                     Ok(row)
                 } else {
                     Ok(row)
@@ -422,18 +428,7 @@ fn run(cmd: &str, rest: &[String], home: &Path, runner: &dyn Runner) -> Res<i32>
                     result: p.flags.get("--result").map(String::as_str),
                     payload: p.flags.get("--payload").map(String::as_str),
                     key: p.flags.get("--key").map(String::as_str),
-                    generation: p
-                        .flags
-                        .get("--generation")
-                        .map(|g| {
-                            g.parse().or_else(|_| {
-                                fail(
-                                    crate::error::USAGE,
-                                    format!("--generation {g:?} is not a number"),
-                                )
-                            })
-                        })
-                        .transpose()?,
+                    generation: generation_arg(need(&p, "--generation")?)?,
                 },
             )?;
             println!("row {}", m.id);
@@ -442,15 +437,18 @@ fn run(cmd: &str, rest: &[String], home: &Path, runner: &dyn Runner) -> Res<i32>
             if matches!(who, Caller::Session(_)) {
                 return Err(refuse("VRB-4", "state is an operator command"));
             }
-            let (role, word) = match rest {
-                [role, word] => (role.as_str(), word.as_str()),
+            let (role, word, generation) = match rest {
+                [role, word, flag, n] if flag == "--generation" => {
+                    (role.as_str(), word.as_str(), n)
+                }
                 _ => {
                     return fail(
                         crate::error::USAGE,
-                        "usage: rolekit state <ROLE_KEY> <running|tool|idle|closed>",
+                        "usage: rolekit state <ROLE_KEY> <running|tool|idle|closed> --generation <N>",
                     );
                 }
             };
+            let generation = generation_arg(generation)?;
             addr::parse(role)?;
             let Some(state) = super::wake::Busy::parse(word) else {
                 return fail(
@@ -458,8 +456,11 @@ fn run(cmd: &str, rest: &[String], home: &Path, runner: &dyn Runner) -> Res<i32>
                     format!("state {word:?} is not running, tool, idle or closed"),
                 );
             };
-            super::wake::set_state(&l, role, state)?;
-            println!("{role} {word}");
+            if super::wake::set_state_of(&l, role, state, generation)? {
+                println!("{role} {word}");
+            } else {
+                println!("{role} {word} dropped: generation {generation} is not active");
+            }
         }
         "deliver" => {
             if matches!(who, Caller::Session(_)) {
@@ -493,6 +494,15 @@ fn run(cmd: &str, rest: &[String], home: &Path, runner: &dyn Runner) -> Res<i32>
         _ => unreachable!("COMMANDS lists the verbs"),
     }
     Ok(OK)
+}
+
+fn generation_arg(g: &str) -> Res<i64> {
+    g.parse().or_else(|_| {
+        fail(
+            crate::error::USAGE,
+            format!("--generation {g:?} is not a number"),
+        )
+    })
 }
 
 /// The ledger part of `rolekit tick` at `now` (seconds): `stopped-no-report` rows and overdue-ask

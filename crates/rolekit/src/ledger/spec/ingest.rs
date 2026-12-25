@@ -13,7 +13,7 @@ fn msg<'a>(kind: &'a str) -> Ingest<'a> {
         result: None,
         payload: None,
         key: None,
-        generation: None,
+        generation: 1,
     }
 }
 
@@ -177,7 +177,7 @@ fn a_message_keeps_the_generation_of_its_sender() {
     crate::leases::vacate(&w.conn, "worker+a", "2026-01-31T12:00:00Z").unwrap();
     w.bind("worker+a", Some("pm+x"), Some("pm+x"), SCOPE);
     let of = |g| Ingest {
-        generation: Some(g),
+        generation: g,
         result: Some("DONE"),
         ..msg("report")
     };
