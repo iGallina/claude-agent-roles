@@ -163,3 +163,33 @@ fn the_setting_reads_a_json_argv() {
         );
     }
 }
+
+fn script(dir: &Path, name: &str, body: &str) -> String {
+    let bin = dir.join(name);
+    fs::write(&bin, format!("#!/bin/sh\n{body}")).unwrap();
+    fs::set_permissions(&bin, fs::Permissions::from_mode(0o755)).unwrap();
+    bin.to_str().unwrap().to_string()
+}
+
+fn timed_out(body: &str) {
+    let dir = tempfile::tempdir().unwrap();
+    let w = script(dir.path(), "slow", body);
+    let d = ShellDaemon::new("true")
+        .with_spawn_command(vec![w])
+        .with_spawn_timeout(std::time::Duration::from_secs(1));
+    let start = std::time::Instant::now();
+    let err = d.run(&spec(dir.path())).unwrap_err();
+    assert!(start.elapsed().as_secs() < 15, "{:?}", start.elapsed());
+    assert!(err.msg.contains("time limit of 1 s"), "{}", err.msg);
+    assert!(err.msg.contains("ROLEKIT_SPAWN_TIMEOUT_SECS"), "{}", err.msg);
+}
+
+#[test]
+fn a_wrapper_over_the_time_limit_is_killed_and_refused() {
+    timed_out("sleep 30\necho late-agent\n");
+}
+
+#[test]
+fn a_background_child_that_holds_stdout_counts_against_the_time_limit() {
+    timed_out("sleep 30 &\necho wrapped-agent-1\n");
+}

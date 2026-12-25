@@ -48,6 +48,8 @@ A host may need a wrapper around the start of a session: a new workspace for eac
 - The wrapper prints the agent id on stdout and exits `0`. The adapter reads that id as it reads the output of `paseo run`.
 - A non-zero exit is a refusal. The error names the command, the exit status and the last of its stderr. An empty stdout is a refusal too.
 - Unset, blank or `[]`: the adapter runs `paseo run` as before. A value that is not a JSON array of non-empty strings is refused with a usage error.
+- Time limit: `ROLEKIT_SPAWN_TIMEOUT_SECS` (default `120`). At the limit, the adapter kills the wrapper's process group and refuses the spawn. The limit also covers the end of stdout and stderr: a background child of the wrapper must close both (`>/dev/null 2>&1`).
+- A spawn holds the store's write lock while the wrapper runs. A wrapper must not call a `rolekit` verb that writes: it waits for its own parent. A wrapper that runs longer than the store's busy timeout (some seconds) can make another session's write fail with a locked store.
 - The setting changes only the start of a session. `send`, `ls`, `inspect` and `archive` still call `paseo`.
 
 Example, with an invented wrapper `start-in-workspace` that creates a workspace and then calls `paseo run` with the flags it received:

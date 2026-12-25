@@ -3,6 +3,7 @@
 //! `paseo` CLI. `react` turns each observation into one transition, and `Guarded` refuses a
 //! `send` to a `retired` session before it reaches the daemon.
 pub mod drill;
+mod spawn_command;
 
 use super::{Adapter, Capabilities, Inspected, Level, Listed, Obs, SpawnSpec, check_labels};
 use crate::error::{DRIFT, ERR, Res, USAGE, fail, refuse_why};
@@ -423,6 +424,7 @@ pub struct ShellDaemon {
     state: Option<PathBuf>,
     /// Setting `spawn command`: an argv that starts a session in place of `paseo run`. Empty: unset.
     spawn_command: Vec<String>,
+    spawn_timeout: std::time::Duration,
 }
 
 /// Reads the setting `spawn command` from `ROLEKIT_SPAWN_COMMAND`: a JSON array of strings (an
@@ -441,6 +443,20 @@ pub fn parse_spawn_command(raw: Option<&str>) -> Res<Vec<String>> {
         return fail(USAGE, "ROLEKIT_SPAWN_COMMAND must not hold an empty string");
     }
     Ok(argv)
+}
+
+/// Reads the setting `spawn timeout` from `ROLEKIT_SPAWN_TIMEOUT_SECS`: whole seconds, at least 1.
+pub fn parse_spawn_timeout(raw: Option<&str>) -> Res<std::time::Duration> {
+    let Some(raw) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(spawn_command::DEFAULT_LIMIT);
+    };
+    match raw.parse::<u64>() {
+        Ok(secs) if secs > 0 => Ok(std::time::Duration::from_secs(secs)),
+        _ => fail(
+            USAGE,
+            format!("ROLEKIT_SPAWN_TIMEOUT_SECS must be a whole number of seconds above 0, got {raw:?}"),
+        ),
+    }
 }
 
 /// What the event source remembers of one live agent between two polls.
@@ -477,6 +493,7 @@ impl ShellDaemon {
             bin: bin.to_string(),
             state: None,
             spawn_command: Vec::new(),
+            spawn_timeout: spawn_command::DEFAULT_LIMIT,
         }
     }
 
@@ -488,12 +505,19 @@ impl ShellDaemon {
         self
     }
 
+    /// Setting `spawn timeout`: the longest a `spawn command` may run (default 120 s).
+    pub fn with_spawn_timeout(mut self, limit: std::time::Duration) -> ShellDaemon {
+        self.spawn_timeout = limit;
+        self
+    }
+
     /// Like `new`, with a state directory for the event source (`events`).
     pub fn with_state(bin: &str, dir: &Path) -> ShellDaemon {
         ShellDaemon {
             bin: bin.to_string(),
             state: Some(dir.to_path_buf()),
             spawn_command: Vec::new(),
+            spawn_timeout: spawn_command::DEFAULT_LIMIT,
         }
     }
 
@@ -690,30 +714,6 @@ impl ShellDaemon {
             .collect())
     }
 
-    /// Runs the `spawn command`; stdout passes through, a non-zero exit is a refusal.
-    fn sh_spawn_command(&self, prog: &str, lead: &[String], flags: &[String]) -> Res<String> {
-        let out = std::process::Command::new(prog)
-            .args(lead)
-            .args(flags)
-            .output()
-            .or_else(|e| fail(ERR, format!("spawn command {prog}: {e}")))?;
-        if !out.status.success() {
-            return fail(
-                ERR,
-                format!(
-                    "spawn command {prog} refused the spawn ({}): {}",
-                    out.status,
-                    String::from_utf8_lossy(&out.stderr).trim()
-                ),
-            );
-        }
-        let agent = String::from_utf8_lossy(&out.stdout).trim().to_string();
-        if agent.is_empty() {
-            return fail(DRIFT, format!("spawn command {prog} printed no agent id"));
-        }
-        Ok(agent)
-    }
-
     fn sh(&self, args: &[&str]) -> Res<String> {
         let out = std::process::Command::new(&self.bin)
             .args(args)
@@ -818,7 +818,7 @@ impl Daemon for ShellDaemon {
         owned.push(prompt);
         let agent = if let Some((prog, lead)) = self.spawn_command.split_first() {
             // Setting `spawn command`: the flags of `paseo run` without the `run` word.
-            self.sh_spawn_command(prog, lead, &owned[1..])?
+            spawn_command::run(prog, lead, &owned[1..], self.spawn_timeout)?
         } else {
             let refs: Vec<&str> = owned.iter().map(String::as_str).collect();
             self.sh(&refs)?

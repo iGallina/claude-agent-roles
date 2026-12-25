@@ -1,0 +1,82 @@
+//! The `spawn command` wrapper (#35): run it under a time limit, in its own process group.
+use crate::error::{DRIFT, ERR, Res, fail};
+use std::io::Read;
+use std::os::unix::process::CommandExt;
+use std::process::{Command, Stdio};
+use std::sync::mpsc::{Receiver, channel};
+use std::time::{Duration, Instant};
+
+/// The default of `ROLEKIT_SPAWN_TIMEOUT_SECS`. A spawn holds the store's write lock, so the
+/// limit bounds how long a stuck wrapper can block the other verbs.
+pub const DEFAULT_LIMIT: Duration = Duration::from_secs(120);
+
+fn drain(mut pipe: impl Read + Send + 'static) -> Receiver<Vec<u8>> {
+    let (tx, rx) = channel();
+    std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        let _ = pipe.read_to_end(&mut buf);
+        let _ = tx.send(buf);
+    });
+    rx
+}
+
+/// Runs `prog`. Its stdout is the agent id; a non-zero exit refuses the spawn. The limit covers
+/// the exit and the end of both pipes, which a background child can hold open.
+pub(super) fn run(prog: &str, lead: &[String], flags: &[String], limit: Duration) -> Res<String> {
+    let mut child = Command::new(prog)
+        .args(lead)
+        .args(flags)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .process_group(0)
+        .spawn()
+        .or_else(|e| fail(ERR, format!("spawn command {prog}: {e}")))?;
+    let out = child.stdout.take().map(drain);
+    let err = child.stderr.take().map(drain);
+    let end = Instant::now() + limit;
+    let finished = (|| {
+        let status = loop {
+            match child.try_wait() {
+                Ok(Some(s)) => break s,
+                Ok(None) if Instant::now() < end => std::thread::sleep(Duration::from_millis(20)),
+                _ => return None,
+            }
+        };
+        let read = |rx: Option<Receiver<Vec<u8>>>| {
+            rx?.recv_timeout(end.saturating_duration_since(Instant::now()))
+                .ok()
+        };
+        Some((status, read(out)?, read(err)?))
+    })();
+    let Some((status, stdout, stderr)) = finished else {
+        let _ = Command::new("kill")
+            .args(["-KILL", &format!("-{}", child.id())])
+            .stderr(Stdio::null())
+            .status();
+        let _ = child.kill();
+        let _ = child.wait();
+        return fail(
+            ERR,
+            format!(
+                "spawn command {prog} refused the spawn: it passed the time limit of {} s \
+                 (ROLEKIT_SPAWN_TIMEOUT_SECS) and its process group was killed",
+                limit.as_secs()
+            ),
+        );
+    };
+    if !status.success() {
+        return fail(
+            ERR,
+            format!(
+                "spawn command {prog} refused the spawn ({status}): {}",
+                String::from_utf8_lossy(&stderr).trim()
+            ),
+        );
+    }
+    let agent = String::from_utf8_lossy(&stdout).trim().to_string();
+    if agent.is_empty() {
+        return fail(DRIFT, format!("spawn command {prog} printed no agent id"));
+    }
+    Ok(agent)
+}
