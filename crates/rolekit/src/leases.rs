@@ -165,6 +165,17 @@ pub fn latest(conn: &Connection, role_key: &str) -> Res<Option<Lease>> {
     .map_err(db)
 }
 
+/// The lease of one generation of a role key, in any state (a late message of its holder).
+pub fn at(conn: &Connection, role_key: &str, generation: i64) -> Res<Option<Lease>> {
+    conn.query_row(
+        &format!("SELECT {COLS} FROM leases WHERE role_key = ?1 AND generation = ?2"),
+        params![role_key, generation],
+        row,
+    )
+    .optional()
+    .map_err(db)
+}
+
 /// The newest lease that carries this session id, in any state. Callers read the id only here and
 /// at adapter calls (STO-5).
 pub fn by_session(conn: &Connection, session_id: &str) -> Res<Option<Lease>> {

@@ -118,20 +118,41 @@ pub fn deliver_with(l: &Ledger, table: &super::wake::TimingTable) -> Res<Deliver
 
 /// Delivery of exactly these rows, whatever the table and the busy hold say (A3 breaks a cycle).
 pub fn deliver_only(l: &Ledger, ids: &std::collections::BTreeSet<i64>) -> Res<Delivery> {
-    run_set(l, Some(ids.clone()))
+    let rows = candidates(l)?
+        .into_iter()
+        .filter(|m| ids.contains(&m.id))
+        .collect();
+    run_set(l, rows, None)
 }
 
 fn run(l: &Ledger, table: Option<&super::wake::TimingTable>) -> Res<Delivery> {
-    let ok = match table {
-        Some(t) => Some(super::wake::allowed(l, t, &sendable(l, candidates(l)?)?)?),
-        None => None,
+    let Some(t) = table else {
+        return run_set(l, candidates(l)?, None);
     };
-    run_set(l, ok)
+    let rows = sendable(l, candidates(l)?)?;
+    let ok = super::wake::allowed(l, t, &rows)?;
+    // A4: a row waits for a holder that has been busy past the ceiling: one alarm for the stretch.
+    let mut ceiling = Vec::new();
+    for m in rows.iter().filter(|m| m.status == "queued") {
+        let to = m.to_role.as_deref().expect("query filtered");
+        if super::wake::ceiling_alarm(l, t, to)? {
+            ceiling.push(format!("ALARM hold-ceiling {to}"));
+            l.events
+                .record("alarm_raised", &m.scope, &format!("hold-ceiling {to}"));
+        }
+    }
+    let mut out = run_set(l, candidates(l)?, Some(ok))?;
+    out.alarms.extend(ceiling);
+    Ok(out)
 }
 
-fn run_set(l: &Ledger, ok: Option<std::collections::BTreeSet<i64>>) -> Res<Delivery> {
+/// One pass over `rows`; `ok`, when given, is the set of ids the timing rules let out.
+fn run_set(
+    l: &Ledger,
+    rows: Vec<Msg>,
+    ok: Option<std::collections::BTreeSet<i64>>,
+) -> Res<Delivery> {
     let mut out = Delivery::default();
-    let rows = candidates(l)?;
     for m in rows {
         let to = m.to_role.clone().expect("query filtered");
         // A `chain` address is no session: the chain's own tick reads its rows.
