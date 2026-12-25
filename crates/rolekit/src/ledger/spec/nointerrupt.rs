@@ -166,3 +166,145 @@ fn a4_busy_is_what_the_ledger_recorded() {
     wake::set_state(&w.at(T0 + 180), "pm+x", Busy::Closed).unwrap();
     assert!(!wake::state(&w.l(), "pm+x").unwrap().is_busy());
 }
+
+#[test]
+fn a3_two_crossing_rows_with_no_ask_stay_held() {
+    let w = World::new();
+    pair(&w);
+    let down = put(&w, "delegate", "pm+x", "worker+a", "queued", None);
+    let up = put(&w, "report", "worker+a", "pm+x", "queued", None);
+    wake::set_state(&w.l(), "pm+x", Busy::Running).unwrap();
+    wake::set_state(&w.l(), "worker+a", Busy::Running).unwrap();
+    let lines = tick_with(&w.l(), &TimingTable::neutral()).unwrap();
+    assert!(lines.is_empty(), "{lines:?}");
+    assert_eq!(st(&w, down), "queued");
+    assert_eq!(st(&w, up), "queued");
+}
+
+#[test]
+fn a3_a_row_from_the_holder_to_itself_is_no_cycle() {
+    let w = World::new();
+    pair(&w);
+    let held = put(&w, "alarm", "pm+x", "pm+x", "queued", None);
+    put(&w, "ask", "pm+x", "worker+a", "acked", None);
+    wake::set_state(&w.l(), "pm+x", Busy::Running).unwrap();
+    let lines = tick_with(&w.l(), &TimingTable::neutral()).unwrap();
+    assert!(lines.is_empty(), "{lines:?}");
+    assert_eq!(st(&w, held), "queued");
+}
+
+#[test]
+fn a3_an_idle_holder_is_not_woken_by_a_cycle() {
+    let w = World::new();
+    pair(&w);
+    put(&w, "ask", "pm+x", "worker+a", "acked", None);
+    let held = put(&w, "report", "worker+a", "pm+x", "queued", None);
+    let lines = tick_with(&w.l(), &ride_answers()).unwrap();
+    assert!(lines.is_empty(), "{lines:?}");
+    assert_eq!(st(&w, held), "queued");
+}
+
+fn rebind(w: &World, key: &str, parent: Option<&str>) {
+    crate::leases::vacate(&w.conn, key, "2026-01-31T12:00:00Z").unwrap();
+    w.bind(key, parent, parent, SCOPE);
+}
+
+#[test]
+fn a_new_holder_does_not_inherit_a_running_turn() {
+    let w = World::new();
+    pair(&w);
+    wake::set_state(&w.l(), "pm+x", Busy::Running).unwrap();
+    rebind(&w, "pm+x", None);
+    let row = put(&w, "blocked", "worker+a", "pm+x", "queued", None);
+    let d = deliver_with(&w.l(), &TimingTable::neutral()).unwrap();
+    assert_eq!(d.delivered, vec![row]);
+}
+
+#[test]
+fn a_new_holder_does_not_inherit_an_idle_turn() {
+    let w = World::new();
+    pair(&w);
+    wake::set_state(&w.l(), "worker+a", Busy::Idle).unwrap();
+    rebind(&w, "worker+a", Some("pm+x"));
+    assert_eq!(wake::recorded(&w.l(), "worker+a").unwrap(), None);
+    tick_with(&w.l(), &TimingTable::neutral()).unwrap();
+    assert_eq!(
+        w.n("SELECT COUNT(*) FROM messages WHERE kind = 'stopped-no-report'"),
+        0
+    );
+}
+
+#[test]
+fn a_busy_hold_ends_at_the_ceiling_with_one_alarm() {
+    let w = World::new();
+    pair(&w);
+    wake::set_state(&w.at(T0), "pm+x", Busy::Running).unwrap();
+    // A tool call inside the turn does not restart the hold.
+    wake::set_state(&w.at(T0 + 3600), "pm+x", Busy::Tool).unwrap();
+    let first = put(&w, "report", "worker+a", "pm+x", "queued", None);
+    let t = TimingTable::neutral();
+    let d = deliver_with(&w.at(T0 + 7199), &t).unwrap();
+    assert!(d.delivered.is_empty() && d.alarms.is_empty(), "{d:?}");
+    let d = deliver_with(&w.at(T0 + 7200), &t).unwrap();
+    assert_eq!(d.delivered, vec![first]);
+    assert_eq!(d.alarms, vec!["ALARM hold-ceiling pm+x".to_string()]);
+    let second = put(&w, "report", "worker+a", "pm+x", "queued", None);
+    let d = deliver_with(&w.at(T0 + 7300), &t).unwrap();
+    assert_eq!(d.delivered, vec![second]);
+    assert!(d.alarms.is_empty(), "{d:?}");
+}
+
+#[test]
+fn the_hold_ceiling_is_a_table_value() {
+    let w = World::new();
+    pair(&w);
+    wake::set_state(&w.at(T0), "pm+x", Busy::Running).unwrap();
+    let row = put(&w, "report", "worker+a", "pm+x", "queued", None);
+    let t = TimingTable::parse(r#"{"hold_max":"10m"}"#).unwrap();
+    assert_eq!(
+        deliver_with(&w.at(T0 + 600), &t).unwrap().delivered,
+        vec![row]
+    );
+    assert!(TimingTable::parse(r#"{"hold_max":"soon"}"#).is_err());
+    assert!(TimingTable::parse(r#"{"hold_max":7}"#).is_err());
+}
+
+#[test]
+fn a_cycle_break_leaves_the_vacancy_alarm_of_another_role_to_deliver() {
+    let w = World::new();
+    pair(&w);
+    put(&w, "report", "worker+a", "am+y", "queued", None);
+    put(&w, "ask", "pm+x", "worker+a", "acked", None);
+    let held = put(&w, "report", "worker+a", "pm+x", "queued", None);
+    wake::set_state(&w.l(), "pm+x", Busy::Running).unwrap();
+    let t = TimingTable::neutral();
+    let lines = tick_with(&w.l(), &t).unwrap();
+    assert_eq!(lines, vec![format!("ALARM wait-cycle ROW-{held}")]);
+    let d = deliver_with(&w.l(), &t).unwrap();
+    assert_eq!(d.alarms, vec!["ALARM no-holder am+y".to_string()]);
+}
+
+#[test]
+fn a_cycle_break_that_cannot_send_says_so() {
+    let w = World::new();
+    let (pm, _) = w.bind("pm+x", None, None, SCOPE);
+    w.bind("worker+a", Some("pm+x"), Some("pm+x"), SCOPE);
+    put(&w, "ask", "pm+x", "worker+a", "acked", None);
+    let held = put(&w, "report", "worker+a", "pm+x", "queued", None);
+    wake::set_state(&w.l(), "pm+x", Busy::Running).unwrap();
+    crate::runner::Runner::archive(&w.fake, &pm).unwrap();
+    let lines = tick_with(&w.l(), &TimingTable::neutral()).unwrap();
+    assert!(
+        lines
+            .iter()
+            .any(|l| l.contains(&format!("row {held}: adapter send failed"))),
+        "{lines:?}"
+    );
+}
+
+#[test]
+fn a_burst_max_that_is_no_number_is_refused() {
+    for bad in [r#"{"burst_max":"5"}"#, r#"{"burst_max":-1}"#] {
+        assert!(TimingTable::parse(bad).is_err(), "{bad}");
+    }
+}

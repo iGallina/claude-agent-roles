@@ -46,6 +46,8 @@ pub struct TimingTable {
     rows: BTreeMap<String, Timing>,
     /// W3: more new stopped-no-report rows than this for one owner in one tick fold into one alarm.
     pub burst_max: usize,
+    /// A4: a turn that is busy for this many seconds holds no row any more.
+    pub hold_max: i64,
 }
 
 impl TimingTable {
@@ -59,6 +61,18 @@ impl TimingTable {
             Ok(t) => TimingTable::parse(&t),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(TimingTable::neutral()),
             Err(e) => Err(refuse("GEN-3", format!("{TABLE_FILE}: {e}"))),
+        }
+    }
+
+    /// `load`, where a home file that does not load costs one alarm line and not the run: the
+    /// neutral table holds until the file is right.
+    pub fn load_or_neutral(home: &std::path::Path) -> (TimingTable, Option<String>) {
+        match TimingTable::load(home) {
+            Ok(t) => (t, None),
+            Err(e) => (
+                TimingTable::neutral(),
+                Some(format!("ALARM wake-table {}", e.msg)),
+            ),
         }
     }
 
@@ -95,8 +109,26 @@ impl TimingTable {
                 rows.insert(k.clone(), timing);
             }
         }
-        let burst_max = v.get("burst_max").and_then(|x| x.as_u64()).unwrap_or(3) as usize;
-        Ok(TimingTable { rows, burst_max })
+        let burst_max = match v.get("burst_max") {
+            None => 3,
+            Some(x) => x
+                .as_u64()
+                .ok_or_else(|| bad("burst_max is not a number".into()))?
+                as usize,
+        };
+        let hold_max = match v.get("hold_max") {
+            None => 2 * 3600,
+            Some(x) => parse_duration(
+                x.as_str()
+                    .ok_or_else(|| bad("hold_max is not a duration".into()))?,
+            )
+            .map_err(|e| bad(format!("hold_max: {}", e.msg)))?,
+        };
+        Ok(TimingTable {
+            rows,
+            burst_max,
+            hold_max,
+        })
     }
 
     pub fn timing(&self, kind: &str) -> Timing {
@@ -137,13 +169,25 @@ impl Busy {
     }
 }
 
-/// Records the state of a holder's turn: the operator verb `state`, and `feed_states`.
+/// The generation a state belongs to: that of the active lease, 0 with none.
+const HOLDER: &str =
+    "COALESCE((SELECT generation FROM leases WHERE role_key = ?1 AND state = 'active'), 0)";
+
+/// Records the state of a holder's turn. The state belongs to the holder that is active now: the
+/// next holder of the role does not inherit it. The operator verb `state` and `feed_states` call it.
 pub fn set_state(l: &Ledger, role: &str, state: Busy) -> Res<()> {
+    // `since` and the ceiling alarm live as long as the holder stays busy, or stays not busy.
+    let same = "agent_state.generation = excluded.generation
+                AND (agent_state.state IN ('running','tool')) = (excluded.state IN ('running','tool'))
+                AND (agent_state.state = excluded.state OR excluded.state IN ('running','tool'))";
     l.conn
         .execute(
-            "INSERT INTO agent_state (role_key, state, since) VALUES (?1,?2,?3)
-             ON CONFLICT(role_key) DO UPDATE SET state = excluded.state,
-               since = CASE WHEN state = excluded.state THEN since ELSE excluded.since END",
+            &format!(
+                "INSERT INTO agent_state (role_key, state, since, generation) VALUES (?1,?2,?3,{HOLDER})
+                 ON CONFLICT(role_key) DO UPDATE SET state = excluded.state, generation = excluded.generation,
+                   since = CASE WHEN {same} THEN since ELSE excluded.since END,
+                   hold_alarm_at = CASE WHEN {same} THEN hold_alarm_at END"
+            ),
             params![role, state.name(), l.now_text()],
         )
         .map_err(db)?;
@@ -178,17 +222,55 @@ pub fn state(l: &Ledger, role: &str) -> Res<Busy> {
     Ok(recorded(l, role)?.unwrap_or(Busy::Idle))
 }
 
-/// The recorded state of a role, or `None` for a role the ledger never heard of.
+/// The recorded state of the role's holder, or `None` when the ledger never heard of its turn.
 pub fn recorded(l: &Ledger, role: &str) -> Res<Option<Busy>> {
+    Ok(entry(l, role)?.map(|e| e.0))
+}
+
+/// The state, its start and whether the ceiling alarm was raised, of the role's holder.
+pub(crate) fn entry(l: &Ledger, role: &str) -> Res<Option<(Busy, String, bool)>> {
     Ok(l.conn
         .query_row(
-            "SELECT state FROM agent_state WHERE role_key = ?1",
+            &format!(
+                "SELECT state, since, hold_alarm_at IS NOT NULL FROM agent_state
+                 WHERE role_key = ?1 AND generation = {HOLDER}"
+            ),
             [role],
-            |r| r.get::<_, String>(0),
+            |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, bool>(2)?,
+                ))
+            },
         )
         .optional()
         .map_err(db)?
-        .and_then(|s| Busy::parse(&s)))
+        .and_then(|(s, since, alarmed)| Busy::parse(&s).map(|b| (b, since, alarmed))))
+}
+
+/// A4: whether the holder's turn holds rows now. A busy stretch past `hold_max` holds nothing.
+pub fn holds(l: &Ledger, table: &TimingTable, role: &str) -> Res<bool> {
+    Ok(entry(l, role)?.is_some_and(|(b, since, _)| {
+        b.is_busy() && clock::parse_rfc3339(&since).is_some_and(|s| l.now - s < table.hold_max)
+    }))
+}
+
+/// The one alarm of a busy stretch that reached the ceiling: `true` the first time only.
+pub(crate) fn ceiling_alarm(l: &Ledger, table: &TimingTable, role: &str) -> Res<bool> {
+    let Some((b, _, false)) = entry(l, role)? else {
+        return Ok(false);
+    };
+    if !b.is_busy() || holds(l, table, role)? {
+        return Ok(false);
+    }
+    l.conn
+        .execute(
+            "UPDATE agent_state SET hold_alarm_at = ?2 WHERE role_key = ?1",
+            params![role, l.now_text()],
+        )
+        .map_err(db)?;
+    Ok(true)
 }
 
 /// A1: the row answers an ask (or a blocked) that its target sent: the target awaits it. The link
@@ -216,7 +298,7 @@ pub fn allowed(l: &Ledger, table: &TimingTable, rows: &[Msg]) -> Res<BTreeSet<i6
     }
     let mut out = BTreeSet::new();
     for (role, rs) in by_role {
-        let busy = state(l, role)?.is_busy();
+        let busy = holds(l, table, role)?;
         let mut passes = Vec::new();
         let mut wakes = false;
         for m in &rs {
