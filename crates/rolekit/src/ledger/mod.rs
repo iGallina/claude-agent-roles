@@ -10,6 +10,7 @@ pub mod status;
 pub mod tick;
 pub mod traits;
 pub mod verbs;
+pub mod wake;
 
 #[cfg(test)]
 mod spec;

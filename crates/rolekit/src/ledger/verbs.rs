@@ -26,9 +26,10 @@ pub struct Msg {
     pub report_state: Option<String>,
     pub task: Option<String>,
     pub verdict: Option<String>,
+    pub created_at: String,
 }
 
-pub const MSG_COLS: &str = "id, kind, from_role, to_role, scope, generation, door, status, payload_path, due_at, parent_id, origin, decided, report_state, task, verdict";
+pub const MSG_COLS: &str = "id, kind, from_role, to_role, scope, generation, door, status, payload_path, due_at, parent_id, origin, decided, report_state, task, verdict, created_at";
 
 pub fn msg_row(r: &rusqlite::Row) -> rusqlite::Result<Msg> {
     Ok(Msg {
@@ -48,6 +49,7 @@ pub fn msg_row(r: &rusqlite::Row) -> rusqlite::Result<Msg> {
         report_state: r.get(13)?,
         task: r.get(14)?,
         verdict: r.get(15)?,
+        created_at: r.get(16)?,
     })
 }
 

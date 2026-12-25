@@ -381,7 +381,7 @@ fn run(cmd: &str, rest: &[String], home: &Path, runner: &dyn Runner) -> Res<i32>
             if matches!(who, Caller::Session(_)) {
                 return Err(refuse("VRB-4", "deliver is an operator command"));
             }
-            let d = deliver::deliver(&l)?;
+            let d = deliver::deliver_with(&l, &super::wake::TimingTable::load(home)?)?;
             for a in &d.alarms {
                 println!("{a}");
             }

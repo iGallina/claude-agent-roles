@@ -76,9 +76,26 @@ fn delivered_to_generation(l: &Ledger, id: i64) -> Res<Option<i64>> {
         .map_err(db)
 }
 
+/// Delivery with no timing rules: every candidate goes out (the v0.1 behaviour).
 pub fn deliver(l: &Ledger) -> Res<Delivery> {
+    run(l, None)
+}
+
+/// Delivery under the timing table and the busy hold (R1 steps 2 and 3): a row goes out when its
+/// kind wakes and the holder's turn is not running, rides with a row that wakes, or passes as an
+/// awaited reply (A1).
+pub fn deliver_with(l: &Ledger, table: &super::wake::TimingTable) -> Res<Delivery> {
+    run(l, Some(table))
+}
+
+fn run(l: &Ledger, table: Option<&super::wake::TimingTable>) -> Res<Delivery> {
     let mut out = Delivery::default();
-    for m in candidates(l)? {
+    let rows = candidates(l)?;
+    let ok = match table {
+        Some(t) => Some(super::wake::allowed(l, t, &rows)?),
+        None => None,
+    };
+    for m in rows {
         let to = m.to_role.clone().expect("query filtered");
         let lease = leases::active(l.conn, &to)?;
         let Some(lease) = lease else {
@@ -108,6 +125,9 @@ pub fn deliver(l: &Ledger) -> Res<Delivery> {
             continue;
         };
         if m.status == "delivered" && delivered_to_generation(l, m.id)? == Some(lease.generation) {
+            continue;
+        }
+        if ok.as_ref().is_some_and(|ids| !ids.contains(&m.id)) {
             continue;
         }
         if lease.scope != m.scope {

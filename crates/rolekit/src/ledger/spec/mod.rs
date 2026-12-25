@@ -8,6 +8,7 @@ mod msg;
 mod status;
 mod store;
 mod verbs;
+mod wake;
 
 use crate::leases::{self, Bind, Lease};
 use crate::ledger::traits::{AllowAll, MemEvents, TestDoor, TestRoster};
