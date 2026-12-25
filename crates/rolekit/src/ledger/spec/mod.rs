@@ -2,6 +2,7 @@
 mod caller;
 mod drill;
 mod envelope;
+mod ingest;
 mod key;
 mod lease;
 mod msg;

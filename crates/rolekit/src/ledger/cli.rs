@@ -10,9 +10,9 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 /// Commands this module owns.
-pub const COMMANDS: [&str; 14] = [
+pub const COMMANDS: [&str; 16] = [
     "report", "ask", "answer", "escalate", "delegate", "pending", "ack", "send", "deliver",
-    "status", "drill", "decided", "approval", "door",
+    "status", "drill", "decided", "approval", "door", "ingest", "state",
 ];
 
 pub const USAGE: &str =
@@ -23,7 +23,9 @@ pub const USAGE: &str =
   delegate --role <ROLE_KEY> --payload <P> [--re <ROW>]   to a child role (--re: the order it answers)
   pending | ack --id <ID>                                 rows for the caller role, receipts
   send --to-role <ROLE_KEY> --payload <P> [--scope S] [--origin F]   operator only
-  deliver | status | drill lost-reply";
+  ingest --from-role <ROLE_KEY> --kind <KIND> [--task T] [--result R] [--to-role ROLE_KEY] [--payload P] [--key ID]   operator only
+  state <ROLE_KEY> <running|tool|idle|closed>             operator only: the turn state of a holder
+  deliver | status | drill lost-reply | deadlock-parent-child";
 
 /// One role of the file roster: its parent type and whether that role takes an area.
 struct RosterRole {
@@ -200,6 +202,24 @@ fn run(cmd: &str, rest: &[String], home: &Path, runner: &dyn Runner) -> Res<i32>
         )?,
         "answer" => parse(cmd, rest, &["--id", "--payload", KEY], &[])?,
         "escalate" => parse(cmd, rest, &["--payload", KEY], &[])?,
+        "ingest" => parse(
+            cmd,
+            rest,
+            &[
+                "--from-role",
+                "--kind",
+                "--task",
+                "--result",
+                "--to-role",
+                "--payload",
+                "--key",
+            ],
+            &[],
+        )?,
+        "state" => Parsed {
+            flags: BTreeMap::new(),
+            raise: false,
+        },
         "delegate" => parse(cmd, rest, &["--role", "--payload", "--re", KEY], &[])?,
         "ack" => parse(cmd, rest, &["--id"], &[])?,
         "send" => parse(
@@ -379,6 +399,47 @@ fn run(cmd: &str, rest: &[String], home: &Path, runner: &dyn Runner) -> Res<i32>
                 crate::origin::stamp(&conn, m.id, &crate::origin::read_origin(f)?)?;
             }
             println!("row {}", m.id);
+        }
+        "ingest" => {
+            if matches!(who, Caller::Session(_)) {
+                return Err(refuse("VRB-4", "ingest is an operator command"));
+            }
+            let m = super::ingest::ingest(
+                &l,
+                super::ingest::Ingest {
+                    from_role: need(&p, "--from-role")?,
+                    to_role: p.flags.get("--to-role").map(String::as_str),
+                    kind: need(&p, "--kind")?,
+                    task: p.flags.get("--task").map(String::as_str),
+                    result: p.flags.get("--result").map(String::as_str),
+                    payload: p.flags.get("--payload").map(String::as_str),
+                    key: p.flags.get("--key").map(String::as_str),
+                },
+            )?;
+            println!("row {}", m.id);
+        }
+        "state" => {
+            if matches!(who, Caller::Session(_)) {
+                return Err(refuse("VRB-4", "state is an operator command"));
+            }
+            let (role, word) = match rest {
+                [role, word] => (role.as_str(), word.as_str()),
+                _ => {
+                    return fail(
+                        crate::error::USAGE,
+                        "usage: rolekit state <ROLE_KEY> <running|tool|idle|closed>",
+                    );
+                }
+            };
+            addr::parse(role)?;
+            let Some(state) = super::wake::Busy::parse(word) else {
+                return fail(
+                    crate::error::USAGE,
+                    format!("state {word:?} is not running, tool, idle or closed"),
+                );
+            };
+            super::wake::set_state(&l, role, state)?;
+            println!("{role} {word}");
         }
         "deliver" => {
             if matches!(who, Caller::Session(_)) {
