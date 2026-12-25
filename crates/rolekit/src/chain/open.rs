@@ -173,14 +173,25 @@ fn set_state(l: &Ledger, step: &Step, from: &str, to: &str) -> Res<bool> {
     Ok(changed == 1)
 }
 
+/// Deletes the verdict file of an earlier round. Only "there is none" may be ignored.
+fn remove_stale(path: &str) -> Res<()> {
+    match std::fs::remove_file(path) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(Fail {
+            code: ERR,
+            msg: format!("the stale verdict file {path} cannot be deleted: {e}"),
+        }),
+        _ => Ok(()),
+    }
+}
+
 /// Writes the brief and starts the session (the `spawn command` setting of the paseo adapter
 /// applies there).
 fn start_child(l: &Ledger, s: &Spec, step: &Step) -> Res<String> {
     let (cfg, kind, key) = (cfg(s, step.kind), step.kind, &step.role_key);
     // A verdict of an earlier round must not read as the verdict of this one.
     match kind {
-        Kind::Reviewer => drop(std::fs::remove_file(&s.verdict_path)),
-        Kind::Final => drop(std::fs::remove_file(final_verdict_path(s))),
+        Kind::Reviewer => remove_stale(&s.verdict_path)?,
+        Kind::Final => remove_stale(&final_verdict_path(s))?,
         _ => {}
     }
     let file = if kind == Kind::Fix {

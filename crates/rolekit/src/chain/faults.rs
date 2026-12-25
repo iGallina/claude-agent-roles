@@ -166,3 +166,60 @@ fn the_lifecycle_never_rotates_a_child_of_a_chain() {
     assert!(!lines.iter().any(|l| l.contains("ROTATED")), "{lines:?}");
     assert_eq!(holder(&w, "worker+c1"), Some(child));
 }
+
+/// Round 2 ends with no new file: the file of round 1 must not stand for it.
+#[test]
+fn a_verdict_file_of_an_earlier_round_is_never_read_again() {
+    let w = World::new();
+    let s = spec();
+    start(&w.at(T0), &s).unwrap();
+    let done = |t| {
+        tick(
+            &w.at(T0 + t),
+            &Script::of(vec![good("DONE")]),
+            &Head::at("h1"),
+        )
+        .unwrap();
+    };
+    done(1);
+    std::fs::write(&s.verdict_path, "VERDICT: CHANGES\nHEAD: h1\n").unwrap();
+    done(2);
+    done(3);
+    done(4);
+    let why: String = w
+        .conn
+        .query_row(
+            "SELECT result FROM chain_steps ORDER BY seq DESC LIMIT 1",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(w.wakes(), 1);
+    let file: String = w
+        .conn
+        .query_row(
+            "SELECT payload_path FROM messages WHERE to_role = 'pm+x'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let text = std::fs::read_to_string(file).unwrap();
+    assert!(text.contains("verdict-missing"), "{why} {text}");
+}
+
+/// A directory at the verdict path: the delete fails with another error than "not found".
+#[test]
+fn a_stale_verdict_file_that_cannot_be_deleted_refuses_the_review_step() {
+    let w = World::new();
+    let s = spec();
+    start(&w.at(T0), &s).unwrap();
+    std::fs::create_dir(&s.verdict_path).unwrap();
+    tick(
+        &w.at(T0 + 1),
+        &Script::of(vec![good("DONE")]),
+        &Head::at("h"),
+    )
+    .unwrap();
+    assert_eq!(w.wakes(), 1);
+    assert_eq!(holder(&w, "reviewer+c1-r0"), None, "no reviewer started");
+}
