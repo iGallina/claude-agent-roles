@@ -149,6 +149,15 @@ impl Config {
     }
 }
 
+/// Why a digest send did not succeed.
+#[derive(Clone, Debug)]
+pub enum SendError {
+    /// It did not go out: a new digest is drafted at the next try.
+    Failed(String),
+    /// It may have gone out (a time limit): the next try repeats it under the same id.
+    Unknown(String),
+}
+
 /// How a send must reach the holder.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
 pub enum Route {
@@ -177,8 +186,8 @@ pub trait Host {
     fn send(&mut self, text: &str, route: Route) -> Result<(), String>;
     /// A digest, under an id that stays the same when the same digest is sent again (after a
     /// crash between send and commit): a live host drops the repeat by it.
-    fn send_digest(&mut self, _id: &str, text: &str, route: Route) -> Result<(), String> {
-        self.send(text, route)
+    fn send_digest(&mut self, _id: &str, text: &str, route: Route) -> Result<(), SendError> {
+        self.send(text, route).map_err(SendError::Failed)
     }
     /// `false`: not raised, so it is tried again.
     fn alert(&mut self, alert: &Alert) -> bool;

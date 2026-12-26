@@ -5,7 +5,7 @@ use super::item::Body;
 use super::item::Flight;
 use super::render;
 use super::watch::{self, Health};
-use super::{Config, Engine, Host, Model, Msg, Pre, Route, State};
+use super::{Config, Engine, Host, Model, Msg, Pre, Route, SendError, State};
 use crate::error::{ERR, Fail, Res};
 use crate::ledger::db;
 use crate::ledger::wake::TABLE_FILE;
@@ -285,11 +285,22 @@ fn reserve(
 ) -> Res<Option<(Flight, String)>> {
     let file = flight_file(conn);
     if let Some(flight) = engine.state.flight.clone() {
-        if now - flight.at < FLIGHT_SECONDS {
-            return Ok(None); // another tick is sending it
+        // Another tick is sending it, or it waits for its next try.
+        if now - flight.at < FLIGHT_SECONDS || now < engine.state.send_retry_at {
+            return Ok(None);
         }
         if let Some(text) = file.as_ref().and_then(|p| std::fs::read_to_string(p).ok()) {
+            if engine.config.hours.is_some_and(|h| !h.contains(now)) {
+                return Ok(None);
+            }
             if !host.free() {
+                let news: Vec<String> = flight
+                    .printed
+                    .iter()
+                    .filter(|p| !p.review)
+                    .map(|p| p.item.clone())
+                    .collect();
+                engine.held_alert(now, &news, host);
                 return Ok(None);
             }
             let flight = Flight { at: now, ..flight };
@@ -349,7 +360,9 @@ pub fn tick(
         if engine.state.flight.as_ref().map(|f| &f.id) != Some(&flight.id) {
             return Ok(None);
         }
-        engine.state.flight = None;
+        if !matches!(sent, Err(SendError::Unknown(_))) {
+            engine.state.flight = None;
+        }
         Ok(engine.settle(&flight, sent, host))
     })?;
     if let Some(alarm) = alarm

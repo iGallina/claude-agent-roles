@@ -2,7 +2,7 @@
 use super::engine::{Engine, Selected};
 use super::item::{Flight, Printed};
 use super::model::Pre;
-use super::{ASKS, Host, Route};
+use super::{ASKS, Host, Route, SendError};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
 
@@ -92,10 +92,10 @@ impl Engine {
     pub(crate) fn settle(
         &mut self,
         flight: &Flight,
-        sent: Result<(), String>,
+        sent: Result<(), SendError>,
         host: &mut dyn Host,
     ) -> Option<String> {
-        let Err(e) = sent else {
+        let Err(SendError::Failed(e) | SendError::Unknown(e)) = sent else {
             self.state.send_alarm = false;
             self.state.send_failed = false;
             self.state.send_retry_at = 0.0;

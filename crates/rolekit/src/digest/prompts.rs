@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 /// A prompt with no answer in an idle session alerts after this.
 pub const PROMPT_WAIT: f64 = 180.0;
 /// A prompt that starts with one of these came from a machine.
-const MACHINE: [&str; 9] = [
+const MACHINE: [&str; 10] = [
     "<paseo-system",
     "<paseo-message",
     "<system-reminder",
@@ -16,8 +16,11 @@ const MACHINE: [&str; 9] = [
     "Stop hook feedback",
     "Resume: the session limit has reset",
     "Inbox (",
-    "Digest:",
+    "rolekit row ",
+    "ALARM:",
 ];
+/// The first line of a digest or of its fallback, under whatever name the digest has.
+const DIGEST: [&str; 2] = [" item(s). Full list: ", " waiting item(s), ungrouped:"];
 /// `[tag …]` openings of a machine line.
 const TAGS: [&str; 16] = [
     "cos", "report", "am", "pm", "pa", "worker", "proxy", "orphans", "inbox", "watch", "night",
@@ -48,6 +51,13 @@ fn own_words(text: &str) -> &str {
     if s.is_empty() { text.trim() } else { s }
 }
 
+fn first_line(text: &str) -> &str {
+    text.lines()
+        .map(str::trim)
+        .find(|l| !l.is_empty())
+        .unwrap_or("")
+}
+
 fn from(text: &str) -> From {
     let s = own_words(text);
     if s.starts_with(SUMMARY) || DECIDED.iter().any(|p| s.starts_with(p)) {
@@ -64,7 +74,8 @@ fn from(text: &str) -> From {
             .to_lowercase();
         TAGS.contains(&tag.as_str())
     });
-    match s.is_empty() || tagged || MACHINE.iter().any(|p| s.starts_with(p)) {
+    let digest = DIGEST.iter().any(|d| first_line(s).contains(d));
+    match s.is_empty() || tagged || digest || MACHINE.iter().any(|p| s.starts_with(p)) {
         true => From::Machine,
         false => From::Human,
     }
@@ -178,7 +189,12 @@ pub fn unanswered(seen: &mut PromptAlerts, sessions: &[Session], now: f64) -> Ve
                     if who == From::Machine || (who == From::Agent && due.iter().any(|d| d.3)) {
                         continue;
                     }
-                    newest = None;
+                    let beside = |n: &(&str, f64, &str)| {
+                        first_line(own_words(n.2)) == first_line(own_words(text))
+                    };
+                    if newest.as_ref().is_some_and(beside) {
+                        newest = None;
+                    }
                     due.push((id, text, reason, who == From::Agent));
                 }
             }
@@ -199,11 +215,7 @@ pub fn unanswered(seen: &mut PromptAlerts, sessions: &[Session], now: f64) -> Ve
             if seen.sent.contains(&key) || out.iter().any(|a| a.key == key) {
                 continue;
             }
-            let line = own_words(text)
-                .lines()
-                .map(str::trim)
-                .find(|l| !l.is_empty());
-            let first = cut(line.unwrap_or(""), 120);
+            let first = cut(first_line(own_words(text)), 120);
             let text = match agent {
                 true => format!(
                     "[urgent] {}: messages to this session are blocked by a hook: {reason}",

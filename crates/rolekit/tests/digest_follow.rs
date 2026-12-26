@@ -80,7 +80,7 @@ fn machine_and_agent_prompts_are_not_the_human() {
     for text in [
         "[watch] job-a stopped",
         "<paseo-system>done</paseo-system>",
-        "Digest: 2 item(s)",
+        "Sub-Triage: 2 item(s). Full list: /x",
         "Stop hook feedback: keep going",
         "Hello <paseo-message kind=\"agent-message\" id=\"x\">hi</paseo-message>",
     ] {
@@ -168,4 +168,33 @@ fn the_wake_table_of_the_home_times_the_digest() {
     let mut host = digest_support::Fake::default();
     rolekit::digest::store::tick(&conn, &config, T0, None, &mut host).unwrap();
     assert_eq!(host.sends.len(), 1, "a report wakes under the home table");
+}
+
+#[test]
+fn a_blocked_message_leaves_an_earlier_human_prompt_waiting() {
+    let got = alerts(vec![
+        Record::prompt("p1", T0, "Ship it"),
+        Record::blocked(
+            "b1",
+            T0 + 1.0,
+            "<paseo-message kind=\"agent-message\" id=\"1\">report</paseo-message>",
+            "hook says no",
+        ),
+    ]);
+    assert_eq!(got.len(), 2, "{got:?}");
+}
+
+#[test]
+fn the_messages_rolekit_sends_are_not_the_human() {
+    for text in [
+        "rolekit row 3 delivery=3-g1 kind=report from=pm",
+        "ALARM: Night Desk state is corrupt",
+        "Night Desk: 2 item(s). Full list: /x",
+        "Night Desk fallback: 2 of 2 waiting item(s), ungrouped:",
+    ] {
+        assert!(
+            alerts(vec![Record::prompt("p1", T0, text)]).is_empty(),
+            "{text}"
+        );
+    }
 }

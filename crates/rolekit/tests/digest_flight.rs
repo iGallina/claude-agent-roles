@@ -3,7 +3,7 @@
 mod digest_support;
 use digest_support::{Fake, T0, msg};
 use rolekit::digest::store::{add, fallback, tick};
-use rolekit::digest::{Alert, Config, Host, Route};
+use rolekit::digest::{Alert, Config, Host, Route, SendError};
 use rusqlite::Connection;
 use std::path::{Path, PathBuf};
 
@@ -36,7 +36,7 @@ impl Host for Live {
     fn send(&mut self, _text: &str, _route: Route) -> Result<(), String> {
         Ok(())
     }
-    fn send_digest(&mut self, id: &str, text: &str, _route: Route) -> Result<(), String> {
+    fn send_digest(&mut self, id: &str, text: &str, _route: Route) -> Result<(), SendError> {
         self.sent.push((id.to_string(), text.to_string()));
         if let Some(dir) = self.adds.take() {
             let other = Connection::open(dir.join("rolekit.db")).unwrap();
@@ -166,4 +166,44 @@ fn one_corrupt_episode_alarms_once_across_fallback_and_tick() {
     corrupt();
     tick(&conn, &config, T0, None, &mut host).unwrap();
     assert_eq!(host.sends.len(), 2);
+}
+
+#[test]
+fn a_send_with_no_known_outcome_is_repeated_under_its_id() {
+    #[derive(Default)]
+    struct Slow(Vec<(String, String)>);
+    impl Host for Slow {
+        fn free(&mut self) -> bool {
+            true
+        }
+        fn send(&mut self, _text: &str, _route: Route) -> Result<(), String> {
+            Ok(())
+        }
+        fn send_digest(&mut self, id: &str, text: &str, _route: Route) -> Result<(), SendError> {
+            self.0.push((id.into(), text.into()));
+            match self.0.len() {
+                1 => Err(SendError::Unknown("timed out".into())),
+                _ => Ok(()),
+            }
+        }
+        fn alert(&mut self, _alert: &Alert) -> bool {
+            true
+        }
+        fn log(&mut self, _line: &str) {}
+    }
+    let (dir, conn) = disk();
+    put(&conn, dir.path(), "first", T0, "first words");
+    let mut host = Slow::default();
+    for minute in [0.0, 5.0, 11.0, 30.0] {
+        tick(
+            &conn,
+            &Config::default(),
+            T0 + 60.0 * minute,
+            None,
+            &mut host,
+        )
+        .unwrap();
+    }
+    assert_eq!(host.0.len(), 2, "{:?}", host.0);
+    assert_eq!(host.0[0], host.0[1]);
 }
