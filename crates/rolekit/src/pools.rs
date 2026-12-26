@@ -176,10 +176,12 @@ pub fn upsert_pool(conn: &Connection, pool: &Pool) -> Res<()> {
 }
 
 /// `active_wip` as read: the stored count (work the operator declared with `pool upsert`) plus the keys
-/// of the pool that still hold an active or rotating lease. `leases` is the source of truth, so an
-/// archive or a retire frees the slot with no caller (SPN-6).
+/// of the pool that still hold an active or rotating lease, plus in-flight spawn reservations.
+/// `leases` is the source of truth, so an archive or a retire frees the slot with no caller (SPN-6).
 const WIP_EXPR: &str = "active_wip + (SELECT count(*) FROM pool_leases pl WHERE pl.pool = pools.name \
-     AND EXISTS (SELECT 1 FROM leases l WHERE l.role_key = pl.role_key AND l.state IN ('active','rotating')))";
+     AND EXISTS (SELECT 1 FROM leases l WHERE l.role_key = pl.role_key AND l.state IN ('active','rotating'))) \
+     + (SELECT count(*) FROM spawn_reservations sr WHERE sr.pool = pools.name \
+     AND NOT EXISTS (SELECT 1 FROM leases l WHERE l.role_key = sr.role_key AND l.state IN ('active','rotating')))";
 
 pub fn get_pool(conn: &Connection, name: &str) -> Res<Option<Pool>> {
     conn.query_row(

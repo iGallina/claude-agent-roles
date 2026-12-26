@@ -56,7 +56,7 @@ A host may need a wrapper around the start of a session: a new workspace for eac
 - A non-zero exit is a refusal. The error names the command, the exit status and the last lines of its stderr (at most 10). An empty stdout is a refusal too.
 - Unset, blank or `[]`: the adapter runs `paseo run` as before. A value that is not a JSON array of non-empty strings, or a time limit that is not a whole number above 0, refuses each spawn with a usage error. The other verbs run; `rolekit doctor` names the bad setting.
 - Time limit: `ROLEKIT_SPAWN_TIMEOUT_SECS` (default `120`). At the limit, the adapter kills the wrapper's process group and refuses the spawn. The limit also covers the end of stdout and stderr: a background child of the wrapper must close both (`>/dev/null 2>&1`).
-- A spawn holds the store's write lock while the wrapper runs. A wrapper must not call a `rolekit` verb that writes: it waits for its own parent. A wrapper that runs longer than the store's busy timeout (some seconds) can make another session's write fail with a locked store.
+- `spawn` and `delegate` reserve the role key and pool slot, run the wrapper outside the store's write transaction, and commit the lease after. Other sessions can write while the wrapper runs. Two spawns of one key still cannot both pass; a crash between reserve and commit leaves a reservation that expires after `ROLEKIT_SPAWN_TIMEOUT_SECS + 30 s` (default `150 s`).
 - The setting changes only the start of a session. `send`, `ls`, `inspect` and `archive` still call `paseo`.
 
 Example, with an invented wrapper `start-in-workspace` that creates a workspace and then calls `paseo run` with the flags it received:

@@ -26,9 +26,9 @@ Summary: what `rolekit` shows and does not fix. Each row names what the operator
 
 ## Known limits
 
-### Write lock held during the adapter call of a spawn or delegate
+### Write lock and reservation during the adapter call of a spawn or delegate
 
-The store write lock stays held while the adapter starts the session during `spawn` or `delegate`. Another write waits until the call returns. This keeps the spawn or delegate atomic (`SPN-6`). A two-phase design (reserve, call the adapter, commit) would release the lock during the call. It is future work.
+`spawn` and `delegate` use a two-phase design (reserve, run, commit) so the store write lock is not held while the adapter starts the session (`SPN-6`). A crash between reserve and commit leaves a reservation for that role key and pool slot until it expires (`ROLEKIT_SPAWN_TIMEOUT_SECS + 30 s`, default `150 s`).
 
 ### Accepted limits of v0.1.0
 

@@ -38,6 +38,19 @@ pub const MIGRATIONS: &[(&str, &str)] = &[
         "ledger-waiting",
         "ALTER TABLE agent_state ADD COLUMN waiting INTEGER NOT NULL DEFAULT 0;",
     ),
+    // Reserve, run, commit: a spawn or delegate reserves its key outside the runner call so the
+    // wrapper never holds the store's write lock. A crash leaves a row that expires.
+    (
+        "spawn-reservations",
+        "CREATE TABLE IF NOT EXISTS spawn_reservations (
+            role_key   TEXT PRIMARY KEY,
+            pool       TEXT,
+            scope      TEXT NOT NULL CHECK (scope <> ''),
+            token      TEXT NOT NULL,
+            expires_at TEXT NOT NULL,
+            created_at TEXT NOT NULL
+        );",
+    ),
     // D8: the SHA-256 of the operator token that `rolekit operator init` made for this home.
     (
         "operator",

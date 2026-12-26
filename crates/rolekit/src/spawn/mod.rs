@@ -2,6 +2,7 @@
 pub mod admit;
 pub mod cli_cmd;
 pub mod drill;
+pub mod reserve;
 pub mod spec;
 
 #[cfg(test)]

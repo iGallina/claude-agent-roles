@@ -3,7 +3,7 @@
 //! `paseo` CLI. `react` turns each observation into one transition, and `Guarded` refuses a
 //! `send` to a `retired` session before it reaches the daemon.
 pub mod drill;
-mod spawn_command;
+pub(crate) mod spawn_command;
 
 use super::{Adapter, Capabilities, Inspected, Level, Listed, Obs, SpawnSpec, check_labels};
 use crate::error::{DRIFT, ERR, Res, USAGE, fail, refuse_why};

@@ -97,6 +97,15 @@ fn bind_inner(conn: &Connection, b: &Bind, at: &str) -> Res<Lease> {
             ),
         ));
     }
+    if crate::spawn::reserve::has_live(conn, b.role_key, at)? {
+        return Err(refuse(
+            "LSE-1",
+            format!(
+                "{} already has a spawn in progress; wait for it or let it expire",
+                b.role_key
+            ),
+        ));
+    }
     let taken: Option<String> = conn
         .query_row(
             "SELECT role_key FROM leases WHERE holder_session_id = ?1 AND state = 'active'",

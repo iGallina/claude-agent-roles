@@ -75,17 +75,12 @@ fn sha_file(path: &str) -> Res<String> {
         .collect())
 }
 
-/// ORG-2: the brief of a child quotes the origin of its parent row verbatim. Code writes a new
-/// file: an origin block that code owns, then the sender's payload bytes unchanged (ORG-6). The row
-/// then points at the new file.
-pub fn brief_with_origin(conn: &Connection, home: &Path, m: &Msg) -> Res<()> {
-    let (Some(origin), Some(path)) = (&m.origin, &m.payload_path) else {
-        return Ok(());
-    };
+/// Writes `<home>/briefs/<hash>.md` with the verbatim origin block prepended, unless `path` is
+/// already under `<home>/briefs` (F-26). Returns the path to use.
+fn write_origin_brief(home: &Path, path: &str, origin: &str) -> Res<String> {
     let dir = home.join("briefs");
-    // F-26: a brief already written under `<home>/briefs` was stamped once; never wrap it twice.
     if Path::new(path).starts_with(&dir) {
-        return Ok(());
+        return Ok(path.to_string());
     }
     let o: Value = serde_json::from_str(origin).unwrap_or(Value::Null);
     let s = |k: &str| o.get(k).and_then(Value::as_str).unwrap_or("").to_string();
@@ -106,22 +101,11 @@ pub fn brief_with_origin(conn: &Connection, home: &Path, m: &Msg) -> Res<()> {
     std::fs::create_dir_all(&dir).map_err(|e| io("briefs", e))?;
     let dest = dir.join(format!("{name}.md"));
     std::fs::write(&dest, &body).map_err(|e| io("brief", e))?;
-    conn.execute(
-        "UPDATE messages SET payload_path = ?2 WHERE id = ?1",
-        params![m.id, dest.to_string_lossy()],
-    )
-    .map_err(db)?;
-    Ok(())
+    Ok(dest.to_string_lossy().into_owned())
 }
 
-/// H-11 (SPN-7): the prompt of a delegated child ends with the fixed report line. The line goes
-/// into a code-owned prompt file, never into the payload or the origin brief, and the row points
-/// at that file. The file name is the hash of the final bytes, so a repeat writes the same bytes
-/// and cannot add the line twice.
-pub fn delegate_prompt(conn: &Connection, home: &Path, m: &Msg) -> Res<()> {
-    let Some(path) = &m.payload_path else {
-        return Ok(());
-    };
+/// Writes `<home>/briefs/delegate-<hash>.md` ending with the fixed report line (H-11, SPN-7).
+fn write_delegate_prompt(home: &Path, path: &str) -> Res<String> {
     let line = crate::spawn::admit::FIXED_REPORT_LINE.as_bytes();
     let mut body = std::fs::read(path).map_err(|e| io(path, e))?;
     if !body.ends_with(line) {
@@ -140,9 +124,53 @@ pub fn delegate_prompt(conn: &Connection, home: &Path, m: &Msg) -> Res<()> {
         .collect();
     let dest = dir.join(format!("delegate-{name}.md"));
     std::fs::write(&dest, &body).map_err(|e| io("delegate prompt", e))?;
+    Ok(dest.to_string_lossy().into_owned())
+}
+
+/// Prepares the delegate brief file (verbatim origin + fixed report line) without touching the
+/// store, so Phase 2 of `delegate` runs outside the write transaction.
+pub fn prepare_delegate_brief(
+    home: &Path,
+    payload_path: &str,
+    origin: Option<&str>,
+) -> Res<String> {
+    let with_origin = match origin {
+        Some(o) => write_origin_brief(home, payload_path, o)?,
+        None => payload_path.to_string(),
+    };
+    write_delegate_prompt(home, &with_origin)
+}
+
+/// ORG-2: the brief of a child quotes the origin of its parent row verbatim. Code writes a new
+/// file: an origin block that code owns, then the sender's payload bytes unchanged (ORG-6). The row
+/// then points at the new file.
+pub fn brief_with_origin(conn: &Connection, home: &Path, m: &Msg) -> Res<()> {
+    let (Some(origin), Some(path)) = (&m.origin, &m.payload_path) else {
+        return Ok(());
+    };
+    let dest = write_origin_brief(home, path, origin)?;
+    if dest != *path {
+        conn.execute(
+            "UPDATE messages SET payload_path = ?2 WHERE id = ?1",
+            params![m.id, dest],
+        )
+        .map_err(db)?;
+    }
+    Ok(())
+}
+
+/// H-11 (SPN-7): the prompt of a delegated child ends with the fixed report line. The line goes
+/// into a code-owned prompt file, never into the payload or the origin brief, and the row points
+/// at that file. The file name is the hash of the final bytes, so a repeat writes the same bytes
+/// and cannot add the line twice.
+pub fn delegate_prompt(conn: &Connection, home: &Path, m: &Msg) -> Res<()> {
+    let Some(path) = &m.payload_path else {
+        return Ok(());
+    };
+    let dest = write_delegate_prompt(home, path)?;
     conn.execute(
         "UPDATE messages SET payload_path = ?2 WHERE id = ?1",
-        params![m.id, dest.to_string_lossy()],
+        params![m.id, dest],
     )
     .map_err(db)?;
     Ok(())

@@ -422,6 +422,7 @@ fn cmd_pool(rest: &[String], home: &Path) -> Res<i32> {
         }
         "list" => {
             let json_mode = args.iter().any(|a| a == "--json");
+            let _ = crate::spawn::reserve::purge_expired(&conn, clock::now_secs()?);
             let pools = list_pools(&conn)?;
             // H-02 (scope part): a session sees only the pools it may use; the operator sees all.
             let pools = match env_session() {

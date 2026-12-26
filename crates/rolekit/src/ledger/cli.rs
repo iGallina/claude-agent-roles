@@ -327,10 +327,13 @@ fn run(cmd: &str, rest: &[String], home: &Path, runner: &dyn Runner) -> Res<i32>
                         .or_else(|_| fail(crate::error::USAGE, "--re is not a row id"))
                 })
                 .transpose()?;
-            // One write transaction: the row, the session, the pool slot and the lease commit
-            // together, so a refused or failed start leaves no row and no live session.
+            // Reserve, run, commit: Phase 1 reserves the child key and pool slot in a short write
+            // transaction (or enqueues immediately if the child is already live); Phase 2 prepares
+            // the brief and runs the runner wrapper with no write transaction held; Phase 3 claims
+            // the reservation and commits the lease, pool slot, row and delivery record together.
             let spawn_roster =
                 crate::spawn::spec::SpawnRoster::from_roster(&crate::state::Roster::load(home)?);
+            let payload_path = need(&p, "--payload")?;
             // F-26: check the desk spawn gate before taking the write lock when a new child would
             // start (a repeat idempotency key or an already-active child starts no session).
             if let Ok(lease) = who.lease("delegate") {
@@ -350,47 +353,140 @@ fn run(cmd: &str, rest: &[String], home: &Path, runner: &dyn Runner) -> Res<i32>
                     });
                 }
             }
+
+            // Phase 1: reserve (or enqueue for an already-live child).
             conn.execute_batch("BEGIN IMMEDIATE").map_err(super::db)?;
-            let done = (|| -> Res<verbs::Msg> {
-                let (row, created, chosen_pool) = verbs::delegate_re_admitted(
-                    &l,
-                    &who,
-                    &spawn_roster,
-                    role,
-                    need(&p, "--payload")?,
-                    key,
-                    re,
-                )?;
-                if created {
-                    crate::origin::brief_with_origin(&conn, home, &row)?;
+            let plan = (|| -> Res<verbs::DelegatePlan> {
+                let plan =
+                    verbs::reserve_delegate(&l, &who, &spawn_roster, role, payload_path, key, re)?;
+                if let verbs::DelegatePlan::Done { ref row, created } = plan
+                    && created
+                {
+                    crate::origin::brief_with_origin(&conn, home, row)?;
                     let row = verbs::get(&l, row.id)?.expect("row exists");
                     // H-11 (SPN-7): the child's prompt ends with the fixed report line.
                     crate::origin::delegate_prompt(&conn, home, &row)?;
                     let row = verbs::get(&l, row.id)?.expect("row exists");
-                    let brief = row.payload_path.clone().unwrap_or_default();
-                    let started = crate::wiring::spawn_child_with_pool(
-                        &conn,
-                        runner,
+                    return Ok(verbs::DelegatePlan::Done { row, created });
+                }
+                Ok(plan)
+            })();
+            let end = if plan.is_ok() { "COMMIT" } else { "ROLLBACK" };
+            conn.execute_batch(end).map_err(super::db)?;
+            let row = match plan? {
+                verbs::DelegatePlan::Done { row, .. } => row,
+                verbs::DelegatePlan::Reserved {
+                    parent,
+                    pool,
+                    parent_id,
+                    origin,
+                    skey,
+                    token,
+                } => {
+                    // Phase 2: prepare the brief and run the runner outside any write transaction.
+                    let brief = match crate::origin::prepare_delegate_brief(
+                        home,
+                        payload_path,
+                        origin.as_deref(),
+                    ) {
+                        Ok(b) => b,
+                        Err(e) => {
+                            crate::spawn::reserve::release(&conn, role, &token);
+                            return Err(e);
+                        }
+                    };
+                    let spec = crate::wiring::child_spawn_spec(
                         &spawn_roster,
-                        who.lease("delegate")?,
+                        &parent,
                         role,
                         &brief,
-                        chosen_pool,
-                    )?;
-                    // A child that was live already gets the row from `deliver`.
-                    if started.is_some()
-                        && let Some(child) = crate::leases::active(&conn, role)?
-                    {
-                        deliver::started_with(&l, &row, &child)?;
+                        pool.as_ref(),
+                    );
+                    let sid = match runner.spawn_spec(&spec) {
+                        Ok(s) => s,
+                        Err(e) => {
+                            crate::spawn::reserve::release(&conn, role, &token);
+                            return Err(e);
+                        }
+                    };
+                    let cleanup = |mut e: Fail| -> Fail {
+                        crate::spawn::reserve::release(&conn, role, &token);
+                        if let Some(left) = crate::runner::still_live(&sid, runner.discard(&sid)) {
+                            e.msg = format!("{}; {left}", e.msg);
+                        }
+                        e
+                    };
+
+                    // Phase 3: claim reservation and commit lease, pool, row and delivery record.
+                    if let Err(e) = conn.execute_batch("BEGIN IMMEDIATE").map_err(super::db) {
+                        return Err(cleanup(e));
                     }
-                    Ok(row)
-                } else {
-                    Ok(row)
+                    let committed = (|| -> Res<(verbs::Msg, bool)> {
+                        if !crate::spawn::reserve::claim(&conn, role, &token)?
+                            || crate::leases::active(&conn, role)?.is_some()
+                            || crate::leases::is_rotating(&conn, role)?
+                        {
+                            return Err(refuse(
+                                "LSE-1",
+                                format!(
+                                    "spawn reservation for {role} expired or was replaced before commit"
+                                ),
+                            ));
+                        }
+                        if let Some(ref k) = skey
+                            && let Some(existing) = verbs::find_by_idempotency_key(&l, k)?
+                        {
+                            return Ok((existing, false));
+                        }
+                        let child = crate::leases::bind_in(
+                            &conn,
+                            &crate::leases::Bind {
+                                role_key: role,
+                                session_id: &sid,
+                                spawned_by_role: Some(&parent.role_key),
+                                reply_to_role: Some(&parent.role_key),
+                                scope: &parent.scope,
+                            },
+                            &l.now_text(),
+                        )?;
+                        if let Some(p) = &pool {
+                            crate::pools::bind_pool(&conn, role, &p.name, &parent.scope)?;
+                        }
+                        let (row, _) = verbs::enqueue_delegated(
+                            &l,
+                            &parent,
+                            role,
+                            &brief,
+                            parent_id,
+                            origin,
+                            skey.as_deref(),
+                        )?;
+                        deliver::started_with(&l, &row, &child)?;
+                        Ok((row, true))
+                    })();
+                    let end = if committed.is_ok() {
+                        "COMMIT"
+                    } else {
+                        "ROLLBACK"
+                    };
+                    if let Err(e) = conn.execute_batch(end).map_err(super::db) {
+                        return Err(cleanup(e));
+                    }
+                    match committed {
+                        Ok((row, true)) => row,
+                        Ok((existing, false)) => {
+                            if let Some(left) =
+                                crate::runner::still_live(&sid, runner.discard(&sid))
+                            {
+                                eprintln!("rolekit: {left}");
+                            }
+                            existing
+                        }
+                        Err(e) => return Err(cleanup(e)),
+                    }
                 }
-            })();
-            let end = if done.is_ok() { "COMMIT" } else { "ROLLBACK" };
-            conn.execute_batch(end).map_err(super::db)?;
-            println!("row {}", done?.id)
+            };
+            println!("row {}", row.id)
         }
         "pending" => {
             for m in verbs::pending(&l, &who)? {

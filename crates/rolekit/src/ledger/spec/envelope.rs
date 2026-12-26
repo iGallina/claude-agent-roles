@@ -133,7 +133,15 @@ fn a_real_v01_store_migrates_with_its_door_triggers() {
     )
     .unwrap();
     for (area, sql) in crate::db::MIGRATIONS {
-        if ["ledger-envelope", "ledger-wake", "ledger-waiting", "chain"].contains(area) {
+        if [
+            "ledger-envelope",
+            "ledger-wake",
+            "ledger-waiting",
+            "spawn-reservations",
+            "chain",
+        ]
+        .contains(area)
+        {
             continue;
         }
         conn.execute_batch(sql).unwrap();

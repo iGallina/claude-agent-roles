@@ -16,6 +16,7 @@ pub fn tick(l: &Ledger) -> Res<Vec<String>> {
 
 /// `tick` under a timing table: the same lines, plus A3 (a wait-for cycle is broken).
 pub fn tick_with(l: &Ledger, table: &TimingTable) -> Res<Vec<String>> {
+    crate::spawn::reserve::purge_expired(l.conn, l.now)?;
     let mut lines = Vec::new();
     stopped_no_report(l, table)?;
     let mut st = l

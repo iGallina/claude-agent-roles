@@ -876,6 +876,14 @@ pub fn delegate_re(
                     ),
                 ));
             }
+            if let Some(until) = crate::spawn::reserve::active(l.conn, role, l.now)? {
+                return Err(refuse(
+                    "LSE-1",
+                    format!(
+                        "{role} already has a spawn in progress (reserved until {until}). valid: rolekit status"
+                    ),
+                ));
+            }
             pool_for(l.conn, l.now, &lease.scope)?;
         }
     }
@@ -889,6 +897,155 @@ pub fn delegate_re(
             origin: parent.and_then(|p| p.1),
             idempotency_key: skey.as_deref(),
             ..base(lease, "delegate")
+        },
+    )
+}
+
+/// Result of Phase 1 of CLI `delegate`: either the row is already enqueued (child was live, or
+/// repeat idempotency key) or a spawn reservation was recorded for a new child.
+pub enum DelegatePlan {
+    Done {
+        row: Msg,
+        created: bool,
+    },
+    Reserved {
+        parent: Lease,
+        pool: Option<crate::pools::Pool>,
+        parent_id: Option<i64>,
+        origin: Option<String>,
+        skey: Option<String>,
+        token: String,
+    },
+}
+
+/// Phase 1 of CLI `delegate` (reserve, run, commit): validates every gate against `spawn_roster`
+/// (F-26) inside a short write transaction. When the child is already active or the idempotency
+/// key already exists, returns `Done`. Otherwise reserves `role` (and its pool slot) without
+/// inserting the message row yet, so the runner wrapper runs outside the write transaction.
+pub fn reserve_delegate(
+    l: &Ledger,
+    who: &Caller,
+    spawn_roster: &crate::spawn::spec::SpawnRoster,
+    role: &str,
+    payload_path: &str,
+    key: Option<&str>,
+    re: Option<i64>,
+) -> Res<DelegatePlan> {
+    crate::spawn::reserve::purge_expired(l.conn, l.now)?;
+    let lease = who.lease("delegate")?;
+    let skey = session_key(&lease.role_key, key);
+    addr::parse(role)?;
+    if !l.roster.has_type(addr::role_type(role)) {
+        return Err(refuse(
+            "KEY-4",
+            format!("role type {:?} is not in the roster", addr::role_type(role)),
+        ));
+    }
+    // H-10 (KEY-4): a delegate must not bind a key whose shape its role forbids.
+    let parsed = crate::spawn::spec::validate_role_key(role).map_err(|e| refuse("KEY-1", e))?;
+    if let Err((why, valid)) = spawn_roster.check_shape(&parsed) {
+        return Err(refuse("KEY-4", format!("{why}. valid: {valid}")));
+    }
+    l.admission.admit(&lease.role_key, role)?;
+    if let Some(ref k) = skey
+        && let Some(existing) = find_by_idempotency_key(l, k)?
+    {
+        return Ok(DelegatePlan::Done {
+            row: existing,
+            created: false,
+        });
+    }
+    if let Some(held) = leases::active(l.conn, role)? {
+        if held.spawned_by_role.as_deref() != Some(lease.role_key.as_str()) {
+            return Err(refuse(
+                "SPN-1",
+                format!(
+                    "{role} belongs to {}, not to {}. valid: rolekit escalate --payload <PATH>",
+                    held.spawned_by_role.as_deref().unwrap_or("no parent"),
+                    lease.role_key
+                ),
+            ));
+        }
+        if held.scope != lease.scope {
+            return Err(refuse(
+                "SPN-2",
+                format!(
+                    "{role} is in scope {:?}, the caller in scope {:?}. valid: rolekit escalate --payload <PATH>",
+                    held.scope, lease.scope
+                ),
+            ));
+        }
+        let parent = current_parent(l, lease, re)?;
+        let (row, created) = enqueue_with_status(
+            l,
+            NewMsg {
+                to_role: Some(role),
+                payload_path: Some(payload(payload_path)?),
+                parent_id: parent.as_ref().map(|p| p.0),
+                origin: parent.and_then(|p| p.1),
+                idempotency_key: skey.as_deref(),
+                ..base(lease, "delegate")
+            },
+        )?;
+        return Ok(DelegatePlan::Done { row, created });
+    }
+    // New child: validate payload, reservation, gates and parent row before reserving.
+    payload(payload_path)?;
+    let chosen_pool = check_delegate_spawn(l.conn, l.now, spawn_roster, lease, role)?;
+    if let Some(until) = crate::spawn::reserve::active(l.conn, role, l.now)? {
+        return Err(refuse(
+            "LSE-1",
+            format!(
+                "{role} already has a spawn in progress (reserved until {until}). valid: rolekit status"
+            ),
+        ));
+    }
+    let parent = current_parent(l, lease, re)?;
+    let token = crate::spawn::reserve::next_token();
+    if !crate::spawn::reserve::insert(
+        l.conn,
+        role,
+        chosen_pool.as_ref().map(|p| p.name.as_str()),
+        &lease.scope,
+        &token,
+        l.now,
+        crate::spawn::reserve::ttl_secs(),
+    )? {
+        return Err(refuse(
+            "LSE-1",
+            format!("{role} already has a spawn in progress. valid: rolekit status"),
+        ));
+    }
+    Ok(DelegatePlan::Reserved {
+        parent: lease.clone(),
+        pool: chosen_pool,
+        parent_id: parent.as_ref().map(|p| p.0),
+        origin: parent.and_then(|p| p.1),
+        skey,
+        token,
+    })
+}
+
+/// Phase 3 helper: inserts the delegate message row for a newly spawned child whose brief has
+/// already been prepared with its verbatim origin and fixed report line.
+pub fn enqueue_delegated(
+    l: &Ledger,
+    parent: &Lease,
+    role: &str,
+    brief_path: &str,
+    parent_id: Option<i64>,
+    origin: Option<String>,
+    skey: Option<&str>,
+) -> Res<(Msg, bool)> {
+    enqueue_with_status(
+        l,
+        NewMsg {
+            to_role: Some(role),
+            payload_path: Some(payload(brief_path)?),
+            parent_id,
+            origin,
+            idempotency_key: skey,
+            ..base(parent, "delegate")
         },
     )
 }

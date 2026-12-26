@@ -6,8 +6,8 @@ use std::process::{Command, Stdio};
 use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
 
-/// The default of `ROLEKIT_SPAWN_TIMEOUT_SECS`. A spawn holds the store's write lock, so the
-/// limit bounds how long a stuck wrapper can block the other verbs.
+/// The default of `ROLEKIT_SPAWN_TIMEOUT_SECS`. Bounds how long a stuck wrapper can run before
+/// its process group is killed and the reservation is released.
 pub const DEFAULT_LIMIT: Duration = Duration::from_secs(120);
 
 fn drain(mut pipe: impl Read + Send + 'static) -> Receiver<Vec<u8>> {

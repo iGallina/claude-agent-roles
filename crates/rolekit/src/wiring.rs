@@ -95,19 +95,14 @@ pub fn spawn_child(
     spawn_child_with_pool(conn, runner, roster, parent, child, brief, pool)
 }
 
-/// Starts a child session for `delegate` using the pool already selected by admission (F-26).
-pub fn spawn_child_with_pool(
-    conn: &rusqlite::Connection,
-    runner: &dyn crate::runner::Runner,
+/// Builds the `SpawnSpec` for a delegated child session (SPN-7, pool and account labels).
+pub fn child_spawn_spec(
     roster: &crate::spawn::spec::SpawnRoster,
     parent: &leases::Lease,
     child: &str,
     brief: &str,
-    pool: Option<crate::pools::Pool>,
-) -> Res<Option<String>> {
-    if leases::active(conn, child)?.is_some() {
-        return Ok(None);
-    }
+    pool: Option<&crate::pools::Pool>,
+) -> crate::adapters::SpawnSpec {
     let role = roster
         .roles
         .get(crate::ledger::addr::role_type(child))
@@ -117,11 +112,10 @@ pub fn spawn_child_with_pool(
         format!("spawned_by_role={}", parent.role_key),
         format!("scope={}", parent.scope),
     ];
-    labels.extend(pool.iter().flat_map(crate::pools::Pool::labels));
-    let spec = crate::adapters::SpawnSpec {
+    labels.extend(pool.into_iter().flat_map(crate::pools::Pool::labels));
+    crate::adapters::SpawnSpec {
         role: child.to_string(),
         provider: pool
-            .as_ref()
             .map(|p| p.provider.clone())
             .or_else(|| role.as_ref().map(|r| r.provider.clone()))
             .unwrap_or_default(),
@@ -147,7 +141,23 @@ pub fn spawn_child_with_pool(
             .unwrap_or_default(),
         labels,
         prompt_path: brief.to_string(),
-    };
+    }
+}
+
+/// Starts a child session for `delegate` using the pool already selected by admission (F-26).
+pub fn spawn_child_with_pool(
+    conn: &rusqlite::Connection,
+    runner: &dyn crate::runner::Runner,
+    roster: &crate::spawn::spec::SpawnRoster,
+    parent: &leases::Lease,
+    child: &str,
+    brief: &str,
+    pool: Option<crate::pools::Pool>,
+) -> Res<Option<String>> {
+    if leases::active(conn, child)?.is_some() {
+        return Ok(None);
+    }
+    let spec = child_spawn_spec(roster, parent, child, brief, pool.as_ref());
     let sid = runner.spawn_spec(&spec)?;
     let bound = leases::bind_in(
         conn,
