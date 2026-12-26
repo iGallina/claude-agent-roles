@@ -2,6 +2,7 @@
 //! heartbeat that moves only when a tick is good. Text is read from the payload files.
 use super::item::Body;
 use super::watch::{self, Health};
+use super::engine::Meta;
 use super::{Config, Engine, Host, Model, Msg, Pre, Route, State};
 use crate::error::{ERR, Fail, Res};
 use crate::ledger::db;
@@ -54,10 +55,24 @@ fn save(conn: &Connection, state: &State) -> Res<()> {
     Ok(())
 }
 
+/// The text of a row with no payload file (a ledger `ask`): what its envelope says. The row id is
+/// in both lines, so the holder can answer it whether or not a task takes the title.
+fn envelope(row: &Meta) -> String {
+    let kind = row.kind.as_deref().unwrap_or("report");
+    format!(
+        "{kind} from {}, row {id}\nno payload file, answer row {id}",
+        row.from,
+        id = row.id
+    )
+}
+
 fn engine(conn: &Connection, config: &Config, state: State) -> Engine {
     let mut engine = Engine::new(config.clone());
     for row in &state.rows {
-        let text = std::fs::read_to_string(&row.path).unwrap_or_default();
+        let text = match row.path.as_str() {
+            "" => envelope(row),
+            path => std::fs::read_to_string(path).unwrap_or_default(),
+        };
         let result = sidecar(conn, &row.id).and_then(|p| std::fs::read_to_string(p).ok());
         engine.bodies.insert(row.id.clone(), Body { text, result });
     }

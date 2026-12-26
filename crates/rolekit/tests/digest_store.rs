@@ -148,3 +148,30 @@ fn rows_that_share_a_payload_keep_their_own_results() {
     assert_eq!(d.matches("Need key B").count(), 1, "{d}");
     assert!(!d.contains("Changed"), "{d}");
 }
+
+#[test]
+fn a_row_with_no_payload_file_renders_from_its_envelope() {
+    let (dir, conn) = disk();
+    let config = Config::default();
+    for (id, task) in [("c-ask-1", None), ("c-ask-2", Some("job"))] {
+        let mut m = msg(id, T0, "alpha", task, "ask", "");
+        m.path = String::new();
+        add(&conn, &config, &m).unwrap();
+    }
+    let mut host = Fake::default();
+    let health = dir.path().join("digest-health.json");
+    for i in 0..10 {
+        let at = T0 + f64::from(i) * 120.0;
+        fallback(&conn, &config, &health, at, &mut host).unwrap();
+    }
+    tick(&conn, &config, T0 + 1200.0, None, &mut host).unwrap();
+    tick(&conn, &config, T0 + 1200.0 + 3600.0, None, &mut host).unwrap();
+    assert_eq!(host.sends.len(), 3, "fallback, digest, second call");
+    for (text, _) in &host.sends {
+        assert!(!text.contains("(empty message)"), "{text}");
+        assert!(!text.contains("[]"), "{text}");
+        for id in ["c-ask-1", "c-ask-2"] {
+            assert!(text.contains(&format!("row {id}")), "{id}: {text}");
+        }
+    }
+}

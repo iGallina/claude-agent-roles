@@ -101,7 +101,11 @@ pub fn fallback(engine: &mut Engine, health: &mut Health, now: f64, host: &mut d
     for r in batch {
         let text = engine.bodies.get(&r.id).map_or("", |b| b.text.as_str());
         let excerpt: String = flat(text).chars().take(200).collect();
-        lines.push(format!("- {}: {excerpt} [{}]", r.from, r.path));
+        let link = match r.path.is_empty() {
+            true => String::new(),
+            false => format!(" [{}]", r.path),
+        };
+        lines.push(format!("- {}: {excerpt}{link}", r.from));
     }
     let ids: Vec<String> = batch.iter().map(|r| r.id.clone()).collect();
     if host.send(&(lines.join("\n") + "\n"), Route::Inline).is_ok() {
