@@ -32,6 +32,9 @@ pub fn load(home: &Path) -> Res<Option<Config>> {
         return Err(bad(format!("{CONFIG_FILE}: no \"role\"")));
     };
     addr::parse(role)?;
+    config
+        .ceiling()
+        .map_err(|e| bad(format!("{CONFIG_FILE}: hold_max: {}", e.msg)))?;
     Ok(Some(config))
 }
 

@@ -93,12 +93,26 @@ What changes while it is on:
   role awaits, and an open ask that a new holder has not seen, still go by `deliver`.
 - A row is `delivered` when a digest that printed it left, and `closed` when its item closed first.
 - The plain stop of a coordinator that reports to the role becomes one `report` row.
-- A turn of the holder keeps digests back for at most `hold_max` of the wake table.
+- A turn of the holder keeps digests back up to the hold ceiling (below).
 - `answer` by the holder closes the digest item of the ask. `--keep-open` keeps it, `--closes IDS`
   closes other items.
 
 The timing is the home `wake-table.json`, the same one `deliver` reads. The three `max_wait` rows
 (`report`, `notification`, `answer`) therefore make those kinds ride for every role.
+
+### The hold ceiling
+
+`hold_max` in `digest.json` is optional and is read for the digest role only. It covers its digests and
+its watch lines. Every other role keeps the `hold_max` of the wake table.
+
+| `hold_max` | What happens in a long turn | What it costs |
+|---|---|---|
+| unset (public default: the wake table, 2 h) | after the ceiling, digests are sent into the turn | the holder gets several digests that it reads only at the end of the turn, and the one second call of an ask can be spent there |
+| a duration, such as `"6h"` | the same, later | a blocker waits that long |
+| `"none"` | nothing is sent until the turn ends | a blocker waits as long as the turn. A turn state stuck at busy holds everything, the fallback too, and the signal for it is the one held alert of a fast item, in the log of the job |
+
+The maintainers' own install takes `"none"`. `deliver` does not read this key: the rows that the digest
+leaves to it, and its `hold-ceiling` alarm, keep the time of the wake table.
 
 ### Install
 

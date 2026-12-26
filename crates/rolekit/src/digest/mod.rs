@@ -112,6 +112,9 @@ pub struct Config {
     pub hours: Option<Hours>,
     /// Task reference name (`widgets` in `widgets#7`) to `owner/repo`.
     pub repos: BTreeMap<String, String>,
+    /// How long a turn of the digest role keeps digests back: a duration as `"2h"`, or `"none"`
+    /// for no ceiling. Unset: the `hold_max` of the home wake table. No other role reads it.
+    pub hold_max: Option<String>,
 }
 
 impl Default for Config {
@@ -127,11 +130,21 @@ impl Default for Config {
             retry_minutes: 10,
             hours: None,
             repos: BTreeMap::new(),
+            hold_max: None,
         }
     }
 }
 
 impl Config {
+    /// The hold ceiling of the digest role in seconds, when `hold_max` sets one.
+    pub(crate) fn ceiling(&self) -> crate::error::Res<Option<i64>> {
+        match self.hold_max.as_deref() {
+            None => Ok(None),
+            Some("none") => Ok(Some(i64::MAX)),
+            Some(s) => crate::ledger::parse_duration(s).map(Some),
+        }
+    }
+
     pub(crate) fn table(&self) -> TimingTable {
         let text = self.timing.as_ref().map(|v| v.to_string());
         TimingTable::parse(text.as_deref().unwrap_or(TABLE))

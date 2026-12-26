@@ -164,7 +164,14 @@ impl Run<'_> {
         LiveHost {
             conn: &self.conn,
             runner: self.runner,
-            table: TimingTable::load_or_neutral(home).0,
+            table: {
+                // The digest role may have its own hold ceiling; `load` has checked it.
+                let mut table = TimingTable::load_or_neutral(home).0;
+                if let Ok(Some(ceiling)) = self.config.ceiling() {
+                    table.hold_max = ceiling;
+                }
+                table
+            },
             unsure: home.join("digest/unsure.json"),
             role: &self.role,
             now: self.now,
