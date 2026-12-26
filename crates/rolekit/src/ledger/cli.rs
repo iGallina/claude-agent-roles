@@ -382,12 +382,14 @@ fn run(cmd: &str, rest: &[String], home: &Path, runner: &dyn Runner) -> Res<i32>
                     origin,
                     skey,
                     token,
+                    row_id,
                 } => {
                     // Phase 2: prepare the brief and run the runner outside any write transaction.
                     let brief = match crate::origin::prepare_delegate_brief(
                         home,
                         payload_path,
                         origin.as_deref(),
+                        row_id,
                     ) {
                         Ok(b) => b,
                         Err(e) => {
@@ -460,6 +462,7 @@ fn run(cmd: &str, rest: &[String], home: &Path, runner: &dyn Runner) -> Res<i32>
                             parent_id,
                             origin,
                             skey.as_deref(),
+                            row_id,
                         )?;
                         deliver::started_with(&l, &row, &child)?;
                         Ok((row, true))

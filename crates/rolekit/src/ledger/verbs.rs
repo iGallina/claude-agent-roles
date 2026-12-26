@@ -67,6 +67,8 @@ pub fn get(l: &Ledger, id: i64) -> Res<Option<Msg>> {
 /// Input to `enqueue`: the fields code computed, never fields a session supplied.
 #[derive(Default)]
 pub struct NewMsg<'a> {
+    /// A row id reserved by [`reserve_row_id`]; `None` takes the next one.
+    pub id: Option<i64>,
     pub kind: &'a str,
     pub from_role: &'a str,
     pub to_role: Option<&'a str>,
@@ -85,6 +87,25 @@ pub struct NewMsg<'a> {
     pub task: Option<&'a str>,
     pub verdict: Option<&'a str>,
     pub idempotency_key: Option<&'a str>,
+}
+
+/// Takes the next row id of `messages` for a row written later, so that a prompt can name it. The
+/// table is `AUTOINCREMENT`: a reserved id that is never written leaves a gap and nothing else.
+fn reserve_row_id(l: &Ledger) -> Res<i64> {
+    l.conn
+        .execute(
+            "INSERT INTO sqlite_sequence (name, seq) SELECT 'messages', 0
+             WHERE NOT EXISTS (SELECT 1 FROM sqlite_sequence WHERE name = 'messages')",
+            [],
+        )
+        .map_err(db)?;
+    l.conn
+        .query_row(
+            "UPDATE sqlite_sequence SET seq = seq + 1 WHERE name = 'messages' RETURNING seq",
+            [],
+            |r| r.get(0),
+        )
+        .map_err(db)
 }
 
 /// Looks up an existing message row by its idempotency key (VRB-5).
@@ -136,8 +157,8 @@ pub fn enqueue_with_status(l: &Ledger, m: NewMsg) -> Res<(Msg, bool)> {
     let inserted = l.conn
         .execute(
             "INSERT INTO messages (idempotency_key, kind, from_role, to_role, reply_to_role, spawned_by_role, scope, generation,
-                                   origin, door, decided, status, payload_path, due_at, created_at, parent_id, report_state, task, verdict)
-             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19)",
+                                   origin, door, decided, status, payload_path, due_at, created_at, parent_id, report_state, task, verdict, id)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20)",
             params![
                 m.idempotency_key,
                 m.kind,
@@ -157,7 +178,8 @@ pub fn enqueue_with_status(l: &Ledger, m: NewMsg) -> Res<(Msg, bool)> {
                 m.parent_id,
                 m.report_state,
                 m.task,
-                m.verdict
+                m.verdict,
+                m.id
             ],
         );
     if let Err(e) = inserted {
@@ -915,6 +937,8 @@ pub enum DelegatePlan {
         origin: Option<String>,
         skey: Option<String>,
         token: String,
+        /// The id of the order row that Phase 3 writes.
+        row_id: i64,
     },
 }
 
@@ -1023,11 +1047,13 @@ pub fn reserve_delegate(
         origin: parent.and_then(|p| p.1),
         skey,
         token,
+        row_id: reserve_row_id(l)?,
     })
 }
 
-/// Phase 3 helper: inserts the delegate message row for a newly spawned child whose brief has
-/// already been prepared with its verbatim origin and fixed report line.
+/// Phase 3 helper: inserts the delegate message row for a newly spawned child, under the id that
+/// its prepared brief names.
+#[allow(clippy::too_many_arguments)]
 pub fn enqueue_delegated(
     l: &Ledger,
     parent: &Lease,
@@ -1036,10 +1062,12 @@ pub fn enqueue_delegated(
     parent_id: Option<i64>,
     origin: Option<String>,
     skey: Option<&str>,
+    row_id: i64,
 ) -> Res<(Msg, bool)> {
     enqueue_with_status(
         l,
         NewMsg {
+            id: Some(row_id),
             to_role: Some(role),
             payload_path: Some(payload(brief_path)?),
             parent_id,
