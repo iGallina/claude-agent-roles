@@ -442,3 +442,27 @@ fn long_turn(asked: i64, stopped: i64) -> SessionView {
     let daemon = ShellDaemon::new(&paseo.display().to_string()).with_user_home(home.path());
     daemon.view("s1").unwrap().unwrap()
 }
+
+/// The install check of the runbook: an operator row is due at once, so one tick delivers it.
+#[test]
+fn an_operator_row_to_the_role_is_delivered_by_one_tick() {
+    let w = W::new();
+    let desk = w.hold(DESK);
+    let check = w.b.path().join("check.md");
+    std::fs::write(&check, "install check, no action").unwrap();
+    let sent = w.b.run(&[
+        "send",
+        "--to-role",
+        DESK,
+        "--payload",
+        check.to_str().unwrap(),
+    ]);
+    assert_eq!(sent.code, 0, "{} {}", sent.out, sent.err);
+    w.job(0);
+    let status: String =
+        w.b.db()
+            .query_row("SELECT status FROM messages", [], |r| r.get(0))
+            .unwrap();
+    assert_eq!(status, "delivered");
+    assert_eq!(w.fake().inbox(&desk).len(), 1);
+}

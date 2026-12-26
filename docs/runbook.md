@@ -111,12 +111,19 @@ coordinator that stops with no report is told by `tick` only, not by the digest 
 3. Copy `digest.json` to `$ROLEKIT_HOME/`. Set `role` to the role key, and `repos` to the task names
    that stand for a repository.
 4. In both `.plist` files replace `@ROLEKIT_BIN@`, `@ROLEKIT_HOME@` and `@PATH@` (the directories of
-   `paseo` and `gh`). Copy them to `$HOME/Library/LaunchAgents/`.
+   `paseo` and `gh`; the files add the system directories, which `launchd` does not give a job). Copy
+   them to `$HOME/Library/LaunchAgents/`.
 5. `mkdir -p "$ROLEKIT_HOME/digest"`
-6. Run each job once by hand with `ROLEKIT_RUNNER=paseo`: `rolekit digest tick`, then
-   `rolekit digest fallback`. Both must exit 0.
-7. `launchctl bootstrap gui/$(id -u) "$HOME/Library/LaunchAgents/rolekit-digest-tick.plist"`, and the same
+6. `launchctl bootstrap gui/$(id -u) "$HOME/Library/LaunchAgents/rolekit-digest-tick.plist"`, and the same
    for the fallback file.
+7. Check the job in its own environment. A run by hand has the `PATH` of your shell and proves nothing.
+   With the holder idle, and from a shell that is not a session:
+   1. Write a one-line file and queue it: `rolekit send --to-role <role> --payload <file>`. It prints
+      `row <N>`.
+   2. `launchctl kickstart gui/$(id -u)/rolekit.digest.tick`
+   3. Read `$ROLEKIT_HOME/digest/tick.log`: it must hold no error from `paseo`.
+   4. `sqlite3 -readonly "$ROLEKIT_HOME/rolekit.db" "SELECT status FROM messages WHERE id = <N>"` must
+      print `delivered`. If it does not, undo the install (below) and fix `@PATH@`.
 
 ### Undo
 
