@@ -3,7 +3,7 @@
 //! call and no prompt.
 use crate::clock;
 use crate::digest::watch::{
-    OpenCall, Permission, QUESTION_TOOLS, Record, SUBAGENT_TOOLS, SessionView,
+    OpenCall, Permission, QUESTION_TOOLS, Record, SUBAGENT_TOOLS, SessionView, Turn,
 };
 use serde_json::Value;
 use std::io::{Read, Seek, SeekFrom};
@@ -226,6 +226,41 @@ fn records(entries: &[Value]) -> Vec<Record> {
     out
 }
 
+/// The newest answering turn: its last entry, its last words and when its prompt arrived.
+fn last_turn(entries: &[Value]) -> Option<Turn> {
+    let mut started = 0.0;
+    let mut turn: Option<Turn> = None;
+    for e in entries {
+        if flag(e, "isSidechain") || flag(e, "isMeta") {
+            continue;
+        }
+        let at = seconds(text_of(e, "timestamp")).unwrap_or_default();
+        let synthetic = e.pointer("/message/model").and_then(Value::as_str) == Some("<synthetic>");
+        match text_of(e, "type") {
+            Some("user") if prompt_text(e).is_some() => started = at,
+            Some("assistant") if !synthetic && !flag(e, "isApiErrorMessage") => {
+                let said: Vec<&str> = blocks(e)
+                    .iter()
+                    .filter_map(|b| text_of(b, "text"))
+                    .collect();
+                let before = turn.take().filter(|t| t.started == started);
+                turn = Some(Turn {
+                    id: text_of(e, "uuid")
+                        .map(String::from)
+                        .unwrap_or_else(|| format!("turn:{at}")),
+                    started,
+                    said: match said.is_empty() {
+                        true => before.map(|t| t.said).unwrap_or_default(),
+                        false => said.join(" "),
+                    },
+                });
+            }
+            _ => {}
+        }
+    }
+    turn
+}
+
 /// The entries at the end of a transcript; `None` when it cannot be read.
 fn tail(at: &Path) -> Option<Vec<Value>> {
     let mut file = std::fs::File::open(at).ok()?;
@@ -282,7 +317,12 @@ fn transcript(user_home: &Path, record: &Value) -> Option<PathBuf> {
 
 /// `permits`: the output of `paseo permit ls --json`; `None` when it could not be read. `None` as
 /// a result: `paseo` keeps no record of the agent.
-pub(super) fn view(user_home: &Path, agent: &str, permits: Option<&str>) -> Option<SessionView> {
+pub(super) fn view(
+    user_home: &Path,
+    agent: &str,
+    permits: Option<&str>,
+    background: u64,
+) -> Option<SessionView> {
     let record = record(user_home, agent)?;
     let running = matches!(
         text_of(&record, "lastStatus"),
@@ -317,5 +357,7 @@ pub(super) fn view(user_home: &Path, agent: &str, permits: Option<&str>) -> Opti
         permissions,
         open_calls: entries.as_deref().map(open_calls),
         records: entries.as_deref().map(records),
+        turn: entries.as_deref().and_then(last_turn),
+        background,
     })
 }

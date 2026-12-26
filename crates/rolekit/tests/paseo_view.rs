@@ -83,6 +83,10 @@ fn an_idle_session_shows_its_prompts_blocked_ones_and_the_limit_stop() {
         matches!(records.last(), Some(Record::LimitStop)),
         "{records:?}"
     );
+    let turn = view.turn.unwrap();
+    let asked = rolekit::clock::parse_rfc3339("2026-01-31T11:00:00Z").unwrap();
+    assert_eq!(turn.started, asked as f64);
+    assert_eq!(view.background, 0);
 }
 
 #[test]

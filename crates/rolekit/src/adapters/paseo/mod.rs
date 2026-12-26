@@ -1036,7 +1036,20 @@ impl Daemon for ShellDaemon {
         };
         let agent = self.agent_id(id)?;
         let permits = self.sh(&["permit", "ls", "--json"]).ok();
-        Ok(view::view(home, &agent, permits.as_deref()))
+        // An `ls` row counts the background work; a row that says nothing has none.
+        let background = self
+            .sh(&["ls", "-g", "-a", "--json"])
+            .ok()
+            .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+            .and_then(|v| {
+                v.as_array()?
+                    .iter()
+                    .find(|r| r.get("id").and_then(|i| i.as_str()) == Some(agent.as_str()))?
+                    .pointer("/backgroundWork/count")?
+                    .as_u64()
+            })
+            .unwrap_or(0);
+        Ok(view::view(home, &agent, permits.as_deref(), background))
     }
 
     fn message(&self, id: &str, text: &str) -> Res<()> {

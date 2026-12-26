@@ -1,6 +1,7 @@
 //! The two jobs of the live digest, over the ledger and the runner: the tick and, apart from it,
 //! the stale-tick fallback. A tick that is told a time takes it as the clock of the run.
 use super::prompts::Session;
+use super::stops::{self, Stops};
 use super::watch::{self, Coordinator, PromptAlerts, Stuck};
 use super::{Alert, Config, Host, Msg, Route, SendError, feed, store, wire};
 use crate::error::{ERR, Fail, Res};
@@ -10,6 +11,7 @@ use crate::runner::{Runner, TIMED_OUT};
 use crate::{clock, leases};
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 struct LiveHost<'a> {
@@ -181,6 +183,8 @@ pub fn tick(home: &Path, runner: &dyn Runner, now: i64) -> Res<Vec<String>> {
         return Ok(Vec::new());
     };
     wake::feed_states_at(&run.conn, runner, now)?;
+    let feed = feed::look(&run.conn, home, runner, &run.role, now as f64)?;
+    door(&run, home, &feed.under)?;
     if leases::active(&run.conn, &run.role)?.is_some() {
         let rows = unstored(&run.conn, &run.role)?;
         if !rows.is_empty() {
@@ -191,20 +195,34 @@ pub fn tick(home: &Path, runner: &dyn Runner, now: i64) -> Res<Vec<String>> {
     feed::pull_requests(&run.conn, &run.config, now as f64)?;
     let mut host = run.host();
     store::tick(&run.conn, &run.config, now as f64, None, &mut host)?;
-    watch(&run, home, &mut host)?;
+    watch(&run, home, &feed, &mut host)?;
     Ok(host.lines)
+}
+
+/// The stops of the coordinators under the digest role, before the rows are stored.
+fn door(run: &Run, home: &Path, under: &[stops::Under]) -> Res<()> {
+    let dir = dir(home)?;
+    let mut seen = read_watch(&dir);
+    stops::look(
+        &run.conn,
+        home,
+        &run.role,
+        &mut seen.stops,
+        under,
+        run.now as f64,
+    )?;
+    write_watch(&dir, &seen)
 }
 
 /// The two watch rules over the lease holders. A line for the digest holder waits while that
 /// holder is busy; a line for another session is queued by the adapter and cuts no turn.
-fn watch(run: &Run, home: &Path, host: &mut LiveHost) -> Res<()> {
+fn watch(run: &Run, home: &Path, feed: &feed::Feed, host: &mut LiveHost) -> Res<()> {
     let now = run.now as f64;
-    let (coordinators, sessions) = feed::look(&run.conn, home, run.runner, now)?;
     let own = host.holder();
     watch_pass(
         home,
-        Some(&coordinators),
-        Some(&sessions),
+        Some(&feed.coordinators),
+        Some(&feed.sessions),
         own.as_deref(),
         now,
         &mut |to, text| {
@@ -255,6 +273,24 @@ pub enum Target {
 struct Watch {
     stuck: Stuck,
     prompts: PromptAlerts,
+    stops: BTreeMap<String, Stops>,
+}
+
+const WATCH: &str = "watch.json";
+
+fn read_watch(dir: &Path) -> Watch {
+    std::fs::read_to_string(dir.join(WATCH))
+        .ok()
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .unwrap_or_default()
+}
+
+fn write_watch(dir: &Path, seen: &Watch) -> Res<()> {
+    let text = serde_json::to_string(seen).map_err(|e| Fail {
+        code: ERR,
+        msg: format!("digest watch: {e}"),
+    })?;
+    crate::store::write_atomic(dir, WATCH, text.as_bytes())
 }
 
 /// One look at the coordinators and the prompts, with the state kept between runs. `None`: the
@@ -268,11 +304,7 @@ pub fn watch_pass(
     send: &mut dyn FnMut(&Target, &str) -> bool,
 ) -> Res<()> {
     let dir = dir(home)?;
-    let at = dir.join("watch.json");
-    let mut seen: Watch = std::fs::read_to_string(&at)
-        .ok()
-        .and_then(|t| serde_json::from_str(&t).ok())
-        .unwrap_or_default();
+    let mut seen = read_watch(&dir);
     if let Some(coordinators) = coordinators {
         for alert in watch::stuck(&mut seen.stuck, coordinators, now) {
             let to = alert.to.map_or(Target::Owner, Target::Session);
@@ -294,9 +326,5 @@ pub fn watch_pass(
             }
         }
     }
-    let text = serde_json::to_string(&seen).map_err(|e| Fail {
-        code: ERR,
-        msg: format!("digest watch: {e}"),
-    })?;
-    crate::store::write_atomic(&dir, "watch.json", text.as_bytes())
+    write_watch(&dir, &seen)
 }

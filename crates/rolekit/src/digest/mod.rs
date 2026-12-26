@@ -6,6 +6,7 @@
 //! changes a receiver or a door, and no store row holds it (STO-4). One effect goes further, as in
 //! the reference rules: a pull request link found in text names the merge that closes an item, and
 //! a closed item leaves the digest. GEN-7 covers ledger transitions; this state is apart from it.
+pub mod answer;
 pub mod cli;
 pub mod close;
 pub mod engine;
@@ -18,6 +19,7 @@ pub mod model;
 mod prompts;
 pub mod render;
 pub mod replay;
+mod stops;
 pub mod store;
 pub mod text;
 mod view;

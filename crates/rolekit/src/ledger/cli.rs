@@ -18,7 +18,7 @@ pub const COMMANDS: [&str; 16] = [
 pub const USAGE: &str =
     "  report --status <DONE|BLOCKED|PARTIAL> [--payload P] [--task T] [--verdict V]   to the reply_to_role of the caller
   ask --options <JSON> [--due 10m] [--raise] [--topic T]  PROCEED, or WAIT ASK-<id>
-  answer --id <ID> --payload <P>                          to the sender of row <ID>
+  answer --id <ID> --payload <P> [--closes IDS] [--keep-open]   to the sender of row <ID>
   escalate --payload <P>                                  to the parent of reply_to_role
   delegate --role <ROLE_KEY> --payload <P> [--re <ROW>]   to a child role (--re: the order it answers)
   pending | ack --id <ID>                                 rows for the caller role, receipts
@@ -102,6 +102,7 @@ fn parse(cmd: &str, rest: &[String], allowed: &[&str], bools: &[&str]) -> Res<Pa
     while let Some(x) = it.next() {
         if bools.contains(&x.as_str()) {
             p.raise = true;
+            p.flags.insert(x.clone(), String::new());
         } else if allowed.contains(&x.as_str()) {
             let Some(v) = it.next() else {
                 return fail(crate::error::USAGE, format!("{x} needs a value"));
@@ -205,7 +206,12 @@ fn run(cmd: &str, rest: &[String], home: &Path, runner: &dyn Runner) -> Res<i32>
             &["--options", "--due", "--topic", KEY],
             &["--raise"],
         )?,
-        "answer" => parse(cmd, rest, &["--id", "--payload", KEY], &[])?,
+        "answer" => parse(
+            cmd,
+            rest,
+            &["--id", "--payload", "--closes", KEY],
+            &["--keep-open"],
+        )?,
         "escalate" => parse(cmd, rest, &["--payload", KEY], &[])?,
         "ingest" => parse(
             cmd,
@@ -308,10 +314,33 @@ fn run(cmd: &str, rest: &[String], home: &Path, runner: &dyn Runner) -> Res<i32>
                 println!("{}", verbs::wait_hint(m.id));
             }
         }
-        "answer" => println!(
-            "row {}",
-            verbs::answer(&l, &who, id_arg(&p)?, need(&p, "--payload")?, key)?.id
-        ),
+        "answer" => {
+            use crate::digest::answer as closing;
+            let (id, payload) = (id_arg(&p)?, need(&p, "--payload")?);
+            let flags = closing::Closing {
+                ids: p.flags.get("--closes").map_or_else(Vec::new, |v| {
+                    v.split(',').map(|i| i.trim().to_string()).collect()
+                }),
+                keep_open: p.flags.contains_key("--keep-open"),
+            };
+            // The limits are checked before the answer leaves; the items close after it is queued.
+            let ask = verbs::get(&l, id)?;
+            let config = match &ask {
+                Some(ask) => {
+                    let caller = &who.lease("answer")?.role_key;
+                    closing::check(&conn, home, caller, ask, &flags)?
+                }
+                None => None,
+            };
+            println!("row {}", verbs::answer(&l, &who, id, payload, key)?.id);
+            if let (Some(config), Some(ask)) = (config, ask) {
+                match closing::close(&conn, &config, &ask, &flags, l.now as f64) {
+                    Ok(lines) => lines.iter().for_each(|line| println!("{line}")),
+                    // The answer is queued: a digest that cannot close keeps the item.
+                    Err(e) => eprintln!("rolekit: the digest item stays open: {}", e.msg),
+                }
+            }
+        }
         "escalate" => println!(
             "row {}",
             verbs::escalate(&l, &who, need(&p, "--payload")?, key)?.id

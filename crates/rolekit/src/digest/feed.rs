@@ -1,6 +1,7 @@
 //! What the tick job reads from outside the store: the sessions of the lease holders, for the two
 //! watch rules, and the state of the pull requests of the open items.
 use super::prompts::{Record, Session};
+use super::stops::Under;
 use super::watch::Coordinator;
 use super::{Config, PrState, store};
 use crate::error::Res;
@@ -39,18 +40,28 @@ fn recent(record: &Record, now: f64) -> bool {
     }
 }
 
+/// What one look at the lease holders found.
+#[derive(Default)]
+pub(super) struct Feed {
+    pub coordinators: Vec<Coordinator>,
+    /// Those that are not in a turn.
+    pub sessions: Vec<Session>,
+    /// The coordinators that report to the digest role.
+    pub under: Vec<Under>,
+}
+
 /// Coordinators are the holders of a role that may spawn. The one above a holder is the holder of
-/// its `reply_to_role`, else of its roster parent. Sessions are those that are not in a turn.
+/// its `reply_to_role`, else of its roster parent.
 pub(super) fn look(
     conn: &Connection,
     home: &Path,
     runner: &dyn Runner,
+    desk: &str,
     now: f64,
-) -> Res<(Vec<Coordinator>, Vec<Session>)> {
+) -> Res<Feed> {
     let roster = crate::state::Roster::load(home)?;
     let parents = FileRoster::load(home)?;
-    let mut coordinators = Vec::new();
-    let mut sessions = Vec::new();
+    let mut feed = Feed::default();
     for role in held(conn)? {
         let Some(lease) = leases::active(conn, &role)? else {
             continue;
@@ -73,13 +84,26 @@ pub(super) fn look(
                 .reply_to_role
                 .clone()
                 .or_else(|| parents.parent(&role));
-            let supervisor = match above {
-                Some(a) => leases::active(conn, &a)?
+            if role != desk
+                && above.as_deref() == Some(desk)
+                && let Some(v) = &view
+                && let Some(turn) = &v.turn
+            {
+                feed.under.push(Under {
+                    role: role.clone(),
+                    title: title.clone(),
+                    running: v.running,
+                    turn: turn.clone(),
+                    background: v.background,
+                });
+            }
+            let supervisor = match &above {
+                Some(a) => leases::active(conn, a)?
                     .and_then(|l| l.holder_session_id)
                     .filter(|s| *s != id),
                 None => None,
             };
-            coordinators.push(Coordinator {
+            feed.coordinators.push(Coordinator {
                 id: id.clone(),
                 title: title.clone(),
                 running: view.as_ref().is_some_and(|v| v.running),
@@ -93,7 +117,7 @@ pub(super) fn look(
         };
         let old = view.last_activity.is_some_and(|a| now - a > MAX_AGE);
         if let Some(records) = view.records.filter(|_| !view.running && !old) {
-            sessions.push(Session {
+            feed.sessions.push(Session {
                 id,
                 title,
                 running: false,
@@ -102,7 +126,7 @@ pub(super) fn look(
             });
         }
     }
-    Ok((coordinators, sessions))
+    Ok(feed)
 }
 
 /// The state that `gh` reports; `None`: it could not say.

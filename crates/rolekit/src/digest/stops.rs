@@ -1,0 +1,152 @@
+//! The `[watch]` door: the plain stop of a coordinator under the digest role is one `report` row
+//! to that role, so it rides in the digest. The row is the notice: it is told when it is queued,
+//! and it is queued once for a turn. A stop with background work waits for the end of that work.
+use super::watch::Turn;
+use crate::error::{ERR, Fail, Res};
+use crate::leases;
+use crate::ledger::db;
+use rusqlite::{Connection, params};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::path::Path;
+
+/// A held stop goes out this long after its background work ended.
+const HELD_IDLE: f64 = 300.0;
+/// The most of what the coordinator said that the line carries.
+const SAID: usize = 160;
+
+#[derive(Debug, Serialize, Deserialize)]
+struct Held {
+    turn: String,
+    started: f64,
+    line: String,
+    /// When the background work was first seen gone.
+    gone_since: Option<f64>,
+}
+
+/// What the door remembers of one coordinator role.
+#[derive(Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Stops {
+    /// The newest turn that was looked at.
+    turn: String,
+    held: Option<Held>,
+}
+
+/// A coordinator that reports to the digest role, as the job sees it.
+pub struct Under {
+    pub role: String,
+    pub title: String,
+    pub running: bool,
+    pub turn: Turn,
+    pub background: u64,
+}
+
+/// One look. The first look at a role only records its turn. `desk` is the digest role.
+pub(super) fn look(
+    conn: &Connection,
+    home: &Path,
+    desk: &str,
+    stops: &mut std::collections::BTreeMap<String, Stops>,
+    under: &[Under],
+    now: f64,
+) -> Res<()> {
+    for c in under {
+        let known = stops.contains_key(&c.role);
+        let seen = stops.entry(c.role.clone()).or_default();
+        if c.running {
+            if let Some(held) = &mut seen.held {
+                held.gone_since = None;
+            }
+            continue;
+        }
+        if seen.turn != c.turn.id {
+            seen.turn = c.turn.id.clone();
+            if !known {
+                continue;
+            }
+            let said: String = super::text::flat(&c.turn.said).chars().take(SAID).collect();
+            seen.held = Some(Held {
+                turn: c.turn.id.clone(),
+                started: c.turn.started,
+                line: format!("{} stopped: {said}", c.title),
+                gone_since: None,
+            });
+            if c.background == 0 {
+                say(conn, home, desk, &c.role, seen, now)?;
+            }
+            continue;
+        }
+        let Some(held) = &mut seen.held else {
+            continue;
+        };
+        if c.background > 0 {
+            held.gone_since = None;
+        } else if now - *held.gone_since.get_or_insert(now) >= HELD_IDLE {
+            say(conn, home, desk, &c.role, seen, now)?;
+        }
+    }
+    Ok(())
+}
+
+/// Queues the held line, unless the desk already heard from the role since the turn began. The line
+/// is let go only after that: a failure keeps it for the next look.
+fn say(
+    conn: &Connection,
+    home: &Path,
+    desk: &str,
+    role: &str,
+    seen: &mut Stops,
+    now: f64,
+) -> Res<()> {
+    let Some(held) = &seen.held else {
+        return Ok(());
+    };
+    // A vacant desk, or another scope (MSG-6): the line stays held.
+    let (Some(to), Some(from)) = (leases::active(conn, desk)?, leases::active(conn, role)?) else {
+        return Ok(());
+    };
+    if to.scope != from.scope {
+        return Ok(());
+    }
+    let since = crate::clock::rfc3339(held.started as i64);
+    let told: bool = conn
+        .query_row(
+            "SELECT EXISTS (SELECT 1 FROM messages WHERE from_role = ?1 AND to_role = ?2 AND created_at >= ?3)",
+            params![role, desk, since],
+            |r| r.get(0),
+        )
+        .map_err(db)?;
+    if !told {
+        let key = format!("watch:{role}:{}", held.turn);
+        let name: String = Sha256::digest(key.as_bytes())
+            .iter()
+            .take(8)
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        let dir = home.join("payloads");
+        let path = dir.join(format!("watch-{name}.md"));
+        std::fs::create_dir_all(&dir)
+            .and_then(|()| std::fs::write(&path, format!("{}\n", held.line)))
+            .map_err(|e| Fail {
+                code: ERR,
+                msg: format!("{}: {e}", path.display()),
+            })?;
+        conn.execute(
+            "INSERT OR IGNORE INTO messages (idempotency_key, kind, from_role, to_role, scope, generation, status, payload_path, created_at)
+             VALUES (?1, 'report', ?2, ?3, ?4, ?5, 'queued', ?6, ?7)",
+            params![
+                key,
+                role,
+                desk,
+                from.scope,
+                from.generation,
+                path.to_string_lossy(),
+                crate::clock::rfc3339(now as i64)
+            ],
+        )
+        .map_err(db)?;
+    }
+    seen.held = None;
+    Ok(())
+}

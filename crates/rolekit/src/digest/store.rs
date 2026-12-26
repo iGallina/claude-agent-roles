@@ -240,6 +240,13 @@ pub(super) fn open_prs(conn: &Connection, config: &Config) -> Res<Vec<(String, O
         .collect())
 }
 
+/// The ids of the open items, as the next tick will group them.
+pub(super) fn open_ids(conn: &Connection, config: &Config) -> Res<Vec<String>> {
+    let state = load(conn)?.ok_or_else(|| fail("digest state is corrupt".into()))?;
+    let engine = engine(conn, config, state);
+    Ok(engine.open_items().into_iter().map(|i| i.0).collect())
+}
+
 /// The stored rows; `None`: the state does not parse.
 pub(super) fn stored_rows(conn: &Connection) -> Res<Option<Vec<Meta>>> {
     Ok(load(conn)?.map(|s| s.rows))

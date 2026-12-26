@@ -149,6 +149,20 @@ pub struct SessionView {
     pub permissions: Option<Vec<Permission>>,
     pub open_calls: Option<Vec<OpenCall>>,
     pub records: Option<Vec<Record>>,
+    /// The newest answering turn.
+    pub turn: Option<Turn>,
+    /// Pieces of background work still running.
+    pub background: u64,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Turn {
+    pub id: String,
+    /// When the prompt that began it arrived.
+    pub started: f64,
+    /// The last words of the turn.
+    pub said: String,
 }
 
 /// A coordinator as its adapter sees it.
