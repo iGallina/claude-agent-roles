@@ -102,6 +102,9 @@ The timing is the home `wake-table.json`, the same one `deliver` reads. The thre
 
 ### Install
 
+Needed first: something must run `rolekit tick` on a schedule. The two job files do not. A delegated
+coordinator that stops with no report is told by `tick` only, not by the digest job.
+
 1. Check the store: `rolekit status`. The role must have a holder, and its scope must be the scope of
    the rows: a row of another scope is refused, as by `deliver`.
 2. Copy `wake-table.json` to `$ROLEKIT_HOME/`. If the home has one, add the three `max_wait` rows to it.
@@ -128,6 +131,8 @@ The timing is the home `wake-table.json`, the same one `deliver` reads. The thre
   it has no Claude transcript, or when `paseo` still holds the message for the end of a turn.
 - An alarm for the owner is only printed, into the log of the job, and counts as raised. Read that
   log, or send it to a channel that reaches the owner.
+- A coordinator that `send` delegated, with an order that no report covers, gets no "stopped" line,
+  also while it waits for its own child. Without a scheduled `rolekit tick` nothing tells its stop.
 - The digest role holds one scope. A row of another scope is refused.
 - Only Claude transcripts are read. A session of another provider raises no open-call and no
   unanswered-prompt alert, and its stops do not reach the digest.
