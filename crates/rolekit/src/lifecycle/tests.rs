@@ -465,3 +465,23 @@ fn another_failure_gets_one_replacement_and_then_the_owner_decides() {
     assert!(tick_lines(&w).is_empty());
     assert_eq!(w.leases.current("pm+x").unwrap().generation, 2);
 }
+
+#[test]
+fn a_second_usage_limit_after_an_answer_raises_a_second_alarm() {
+    use crate::lifecycle::observe::Failure;
+    let limit = |w: &World, holder: &str| {
+        w.obs.cannot_take_turn(holder);
+        w.obs.set_failure(holder, Failure::Limit);
+    };
+    let held = vec!["ALARM pm+x held (usage limit)".to_string()];
+    let w = World::new();
+    let a = w.bind("pm+x", Some("am+x"), Kind::Perennial, None);
+    limit(&w, &a);
+    assert_eq!(tick_lines(&w), held);
+    w.obs.recover(&a);
+    w.obs.set_failure(&a, Failure::Other);
+    assert!(tick_lines(&w).is_empty());
+    limit(&w, &a);
+    assert_eq!(tick_lines(&w), held);
+    assert_eq!(w.leases.current("pm+x").unwrap().generation, 1);
+}

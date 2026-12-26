@@ -121,3 +121,20 @@ fn a_sent_text_is_found_in_the_session_after_its_time() {
     );
     assert_eq!(daemon.landed("s9", text, before).unwrap(), None);
 }
+
+/// Fix 1: after a usage limit and an answer, the next error is no limit (`tick` reads `Other`).
+#[test]
+fn an_error_after_an_answered_limit_is_not_a_limit_stop() {
+    let answer = r#"{"type":"assistant","timestamp":"2026-01-31T11:40:00Z","message":{"content":[{"type":"text","text":"done"}]}}"#;
+    let error = r#"{"type":"assistant","error":"server_error","isApiErrorMessage":true,"timestamp":"2026-01-31T11:45:00Z","message":{"content":"failed"}}"#;
+    let limited = |transcript: &[&str]| {
+        let home = home("error", transcript);
+        let dir = tempfile::tempdir().unwrap();
+        let daemon = ShellDaemon::new(&paseo(dir.path(), "[]")).with_user_home(home.path());
+        let records = daemon.view("s1").unwrap().unwrap().records.unwrap();
+        records.iter().any(|r| matches!(r, Record::LimitStop))
+    };
+    assert!(limited(&[PROMPT, LIMIT]));
+    assert!(!limited(&[PROMPT, LIMIT, answer, error]));
+    assert!(limited(&[PROMPT, LIMIT, answer, error, LIMIT]));
+}

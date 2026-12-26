@@ -22,7 +22,7 @@ def judge(accepted, receipts, holders, killed=False):
                 reds.append(f"wrong: row {r['row']} for {role} reached another or retired session")
     prompts = {}
     for r in receipts:
-        if "prompt" in r:
+        if r.get("pass", 1) > 1:  # 1: its rolekit is dead, the pass is unknown
             prompts.setdefault((r["pass"], r["agent"]), set()).add(r["prompt"])
     reds += [f"grouped: one pass sent {len(n)} prompts to one holder" for n in prompts.values()
              if len(n) > 1]

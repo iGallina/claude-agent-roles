@@ -60,6 +60,8 @@ def probe(d, verb):
 
 
 def main(argv):
+    # Read at once: a stub whose rolekit is killed meanwhile is adopted by process 1.
+    parent = os.getppid()
     d = os.environ["STUB_DIR"]
     cfg = json.load(open(os.path.join(d, "config.json")))
     fault, lat = cfg.get("fault"), cfg.get("latency", {})
@@ -109,7 +111,7 @@ def main(argv):
             first = len(lines(d, "receipts.jsonl"))
             recs = [{"agent": agent, "row": int(row) if row else None, "delivery": delivery,
                      "state": a["status"], "now": os.environ.get("ROLEKIT_NOW"), "seq": first + i,
-                     "behavior": behavior, "prompt": n, "pass": os.getppid()}
+                     "behavior": behavior, "prompt": n, "pass": parent}
                     for i, (row, delivery) in enumerate(ROW.findall(text) or [(None, None)])]
             if recs[0]["row"] is None:
                 recs[0]["text"] = text
