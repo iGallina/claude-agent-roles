@@ -94,7 +94,7 @@ def digest(a):
     n, refused, _ = play_day(w, a, digest=True)
     got = w.receipts()
     by_id = sum(r["row"] is not None for r in got)
-    reds = [r for r in judge({}, got, w.holders) if r.startswith("running")]
+    reds = [r for r in judge({}, got, w.holders) if r.startswith(("running", "behavior"))]
     text = "\n".join(r.get("text", "") for r in got)
     named = sum(f"marker-{i:05d}" in text or f"message-{i:05d}.md" in text for i in range(n))
     second = sum("Second call" in r.get("text", "") and "\nDigest:" not in r.get("text", "")
@@ -153,7 +153,7 @@ def burst(a):
     reds, info = [], []
     for latency in (0.05, 0.1, 0.35, 1, 6):
         roles = ROLES + [f"project-manager+p{i}" for i in range(9)]
-        w = World(a, f"burst-{latency}", roles=roles, senders=40, latency={"send": latency})
+        w = World(a, f"burst-{latency}", roles=roles, senders=40, latency={"send": latency, "ls-a": REAL_LATENCY["ls-a"]})
         for i, role in enumerate(roles):
             w.ingest(w.senders[i], role)
         passes = [w.popen("deliver")]
@@ -175,6 +175,21 @@ def burst(a):
                     + (f" after {min(r[3] for r in own):.1f} s" if own else "") + ")" if refused else "") + (f", {summary(got)}" if got else ""))
         reds += got + ([f"refused: {len(refused)} writers at send {latency} s"] if refused else [])
     return reds, "; ".join(info)
+
+
+def lock_free(a):
+    """One sender: while `deliver` and `tick` call `ls` and `send`, the store's write lock is free."""
+    w = World(a, "lock-free")
+    for role in ROLES:
+        w.ingest(w.senders[0], role)
+    w.config(probe=True)
+    codes = [w.run("deliver")[0], w.run("tick")[0]]
+    probes = stub.lines(w.stub, "probes.jsonl")
+    held = collections.Counter(p["verb"] for p in probes if p["locked"])
+    reds = [f"locked: {n} {verb} calls ran under the write lock" for verb, n in held.items()]
+    if not {"ls-a", "send"} <= {p["verb"] for p in probes} or any(codes):
+        reds.append(f"blind: probes {len(probes)}, exit codes {codes}")
+    return reds, f"{len(probes)} probes, {sum(held.values())} under the write lock"
 
 
 def kill(a, victim):
@@ -421,6 +436,7 @@ SCENARIOS = {
     "digest": ("quiet", digest),
     "suspect2-one-holder": ("quiet", one_holder),
     "suspect1-burst": ("overload", burst),
+    "lock-free-send": ("overload", lock_free),
     "kill-sender": ("time", lambda a: kill(a, "sender")),
     "kill-deliver": ("time", lambda a: kill(a, "deliver")),
     "kill-tick": ("time", lambda a: kill(a, "tick")),

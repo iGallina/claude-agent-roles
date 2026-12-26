@@ -1,7 +1,12 @@
 """Tests of the harness itself. Run: python3 -m unittest discover -s tests/stress"""
 
+import json
+import os
+import tempfile
 import unittest
+from unittest import mock
 
+import stub_paseo
 from oracle import judge
 from rolekit_stress import Refused, check_isolation
 
@@ -58,6 +63,26 @@ class Oracle(unittest.TestCase):
         holders = {"r": [{"agent": "a1", "from_seq": 0, "to_seq": 0},
                          {"agent": "a2", "from_seq": 0, "to_seq": None}]}
         self.assertIn("wrong", judge(self.accepted, [got(1)], holders)[0])
+
+
+class StubSend(unittest.TestCase):
+    """The stub and the oracle together: only `--behavior queue` is green."""
+
+    def sent(self, *flags):
+        with tempfile.TemporaryDirectory() as d, mock.patch.dict(os.environ, {"STUB_DIR": d}):
+            stub_paseo.save(d, [{"id": "a1", "status": "idle", "workspace_labelled": True}])
+            with open(os.path.join(d, "config.json"), "w") as f:
+                json.dump({}, f)
+            text = "rolekit row 1 delivery=1-g1 kind=notification"
+            self.assertEqual(stub_paseo.main(["send", "--no-wait", *flags, "a1", text]), 0)
+            return judge(Oracle.accepted, stub_paseo.lines(d, "receipts.jsonl"), Oracle.holders)
+
+    def test_queue_is_green(self):
+        self.assertEqual(self.sent("--behavior", "queue"), [])
+
+    def test_other_behaviour_is_red(self):
+        for flags in (("--behavior", "interrupt"), ("--behavior", "steer"), ()):
+            self.assertEqual([r.split(":")[0] for r in self.sent(*flags)], ["behavior"], flags)
 
 
 if __name__ == "__main__":

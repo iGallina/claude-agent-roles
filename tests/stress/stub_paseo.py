@@ -5,6 +5,7 @@ import fcntl
 import json
 import os
 import re
+import sqlite3
 import sys
 import time
 
@@ -43,6 +44,21 @@ def lines(d, name):
         return []
 
 
+def probe(d, verb):
+    """Whether a write lock can be taken right now: rolekit holds none while it calls the adapter."""
+    db = sqlite3.connect(os.path.join(os.environ["ROLEKIT_HOME"], "rolekit.db"), timeout=0,
+                         isolation_level=None)
+    try:
+        db.execute("BEGIN IMMEDIATE")
+        db.execute("ROLLBACK")
+        locked_out = False
+    except sqlite3.OperationalError:
+        locked_out = True
+    finally:
+        db.close()
+    append(d, "probes.jsonl", {"verb": verb, "locked": locked_out})
+
+
 def main(argv):
     d = os.environ["STUB_DIR"]
     cfg = json.load(open(os.path.join(d, "config.json")))
@@ -53,6 +69,8 @@ def main(argv):
     verb = argv[0]
     append(d, "calls.jsonl", "ls-a" if "-a" in argv else verb)
     time.sleep(lat.get("ls-a" if "-a" in argv else verb, 0))
+    if cfg.get("probe") and verb in ("ls", "send"):
+        probe(d, "ls-a" if "-a" in argv else verb)
     if verb == "ls":
         with locked(d):
             agents = load(d)
@@ -75,6 +93,7 @@ def main(argv):
                           "labels": a["labels"]}))
     elif verb == "send":
         agent, text = argv[-2], argv[-1]
+        behavior = argv[argv.index("--behavior") + 1] if "--behavior" in argv[:-2] else None
         append(d, "inflight.jsonl", {"agent": agent})
         with locked(d):
             agents = load(d)
@@ -88,7 +107,8 @@ def main(argv):
             m = ROW.match(text)
             rec = {"agent": agent, "row": int(m.group(1)) if m else None,
                    "delivery": m.group(2) if m else None, "state": a["status"],
-                   "now": os.environ.get("ROLEKIT_NOW"), "seq": len(lines(d, "receipts.jsonl"))}
+                   "now": os.environ.get("ROLEKIT_NOW"), "seq": len(lines(d, "receipts.jsonl")),
+                   "behavior": behavior}
             if not m:
                 rec["text"] = text
             append(d, "receipts.jsonl", rec)

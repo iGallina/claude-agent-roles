@@ -7,6 +7,8 @@ def judge(accepted, receipts, holders, killed=False):
     reds = []
     by_row = {}
     for r in receipts:
+        if "behavior" in r and r["behavior"] != "queue":
+            reds.append(f"behavior: row {r['row']} was sent with --behavior {r['behavior']}, not queue")
         if r["state"] in ("running", "tool"):
             reds.append(f"running: row {r['row']} reached a holder whose turn is running")
         if r["row"] is None:

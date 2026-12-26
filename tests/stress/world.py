@@ -84,9 +84,9 @@ class World:
 
     role_agent = None
 
-    def config(self, fault=None, latency=None):
+    def config(self, fault=None, latency=None, probe=False):
         with open(os.path.join(self.stub, "config.json"), "w") as f:
-            json.dump({"fault": fault, "latency": latency or {}}, f)
+            json.dump({"fault": fault, "latency": latency or {}, "probe": probe}, f)
 
     def add_agent(self, agent, role, labelled=True):
         self.role_agent = self.role_agent or {}
