@@ -224,6 +224,22 @@ pub fn add_all(conn: &Connection, config: &Config, rows: &[Msg]) -> Res<()> {
     })
 }
 
+/// The pull requests of the open items and when each was last seen; none with a corrupt state.
+pub(super) fn open_prs(conn: &Connection, config: &Config) -> Res<Vec<(String, Option<f64>)>> {
+    let Some(state) = load(conn)? else {
+        return Ok(Vec::new());
+    };
+    let engine = engine(conn, config, state);
+    Ok(engine
+        .open_prs()
+        .into_iter()
+        .map(|r| {
+            let seen = engine.state.prs.get(&r).map(|p| p.checked);
+            (r, seen)
+        })
+        .collect())
+}
+
 /// The stored rows; `None`: the state does not parse.
 pub(super) fn stored_rows(conn: &Connection) -> Res<Option<Vec<Meta>>> {
     Ok(load(conn)?.map(|s| s.rows))

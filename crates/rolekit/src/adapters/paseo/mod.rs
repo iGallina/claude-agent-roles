@@ -4,6 +4,9 @@
 //! `send` to a `retired` session before it reaches the daemon.
 pub mod drill;
 pub(crate) mod spawn_command;
+pub(crate) use spawn_command::timed;
+mod view;
+use crate::digest::watch::SessionView;
 
 use super::{Adapter, Capabilities, Inspected, Level, Listed, Obs, SpawnSpec, check_labels};
 use crate::error::{DRIFT, ERR, Res, USAGE, fail, refuse_why};
@@ -167,6 +170,11 @@ pub trait Daemon {
         Ok(vec![])
     }
     fn inspect(&self, id: &str) -> Res<Inspected>;
+    /// What the watch rules read of a session; a daemon that cannot say returns `None`.
+    fn view(&self, id: &str) -> Res<Option<SessionView>> {
+        let _ = id;
+        Ok(None)
+    }
     fn archive(&self, id: &str) -> Res<()>;
     /// Archive a session that a failed spawn or rotation just started: it may be running.
     fn discard(&self, id: &str) -> Res<()> {
@@ -440,6 +448,8 @@ pub struct ShellDaemon {
     held: Option<LeaseLookup>,
     /// The longest a `paseo send` may run.
     send_timeout: std::time::Duration,
+    /// Where `.paseo/agents` and the transcripts are. None: `view` says nothing.
+    user_home: Option<PathBuf>,
 }
 
 /// The default time limit of a send: under the 180 s after which the digest takes a send for dead.
@@ -518,6 +528,7 @@ impl ShellDaemon {
             spawn_command: Vec::new(),
             spawn_timeout: spawn_command::DEFAULT_LIMIT,
             send_timeout: SEND_LIMIT,
+            user_home: std::env::var_os("HOME").map(PathBuf::from),
             spawn_setting_error: None,
             held: None,
         }
@@ -528,6 +539,12 @@ impl ShellDaemon {
     /// refuses the spawn with a non-zero exit. An empty list leaves the setting unset.
     pub fn with_spawn_command(mut self, argv: Vec<String>) -> ShellDaemon {
         self.spawn_command = argv;
+        self
+    }
+
+    /// The home of the user whose `paseo` this is.
+    pub fn with_user_home(mut self, home: &Path) -> ShellDaemon {
+        self.user_home = Some(home.to_path_buf());
         self
     }
 
@@ -563,6 +580,7 @@ impl ShellDaemon {
             spawn_command: Vec::new(),
             spawn_timeout: spawn_command::DEFAULT_LIMIT,
             send_timeout: SEND_LIMIT,
+            user_home: std::env::var_os("HOME").map(PathBuf::from),
             spawn_setting_error: None,
             held: None,
         }
@@ -1010,6 +1028,15 @@ impl Daemon for ShellDaemon {
             }
         }
         Ok(session_env)
+    }
+
+    fn view(&self, id: &str) -> Res<Option<SessionView>> {
+        let Some(home) = &self.user_home else {
+            return Ok(None);
+        };
+        let agent = self.agent_id(id)?;
+        let permits = self.sh(&["permit", "ls", "--json"]).ok();
+        Ok(view::view(home, &agent, permits.as_deref()))
     }
 
     fn message(&self, id: &str, text: &str) -> Res<()> {
@@ -1534,6 +1561,10 @@ impl<D: Daemon> Adapter for PaseoAdapter<D> {
 
     fn inspect(&self, id: &str) -> Res<Inspected> {
         self.daemon.inspect(id)
+    }
+
+    fn view(&self, id: &str) -> Res<Option<SessionView>> {
+        self.daemon.view(id)
     }
 
     fn archive(&self, id: &str) -> Res<()> {

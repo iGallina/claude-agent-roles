@@ -383,6 +383,7 @@ fn a_stuck_coordinator_alerts_once_across_runs() {
             w.b.path(),
             Some(std::slice::from_ref(&coordinator)),
             None,
+            None,
             t0 + f64::from(n) * 120.0,
             &mut |_, text| {
                 got.push(text.to_string());

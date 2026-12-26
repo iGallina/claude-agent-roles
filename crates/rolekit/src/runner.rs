@@ -2,6 +2,7 @@
 //! The fake keeps its agents in memory; with a path it also persists them, so separate CLI runs
 //! share one world.
 pub use crate::adapters::{Capabilities, Inspected, Obs, SpawnSpec};
+use crate::digest::watch::SessionView;
 use crate::error::{DRIFT, Res, fail};
 use crate::ledger::wake::Busy;
 use crate::store::write_atomic;
@@ -50,6 +51,11 @@ pub trait Runner {
     /// cannot tell returns nothing: the recorded state stays.
     fn turn_states(&self) -> Res<Vec<(String, Busy)>> {
         Ok(vec![])
+    }
+    /// What the watch rules read of a session; `None`: this runner cannot say.
+    fn view(&self, id: &str) -> Res<Option<SessionView>> {
+        let _ = id;
+        Ok(None)
     }
     /// State of one session.
     fn inspect(&self, id: &str) -> Res<Agent>;
@@ -146,6 +152,9 @@ struct World {
     agents: BTreeMap<String, Rec>,
     #[serde(default)]
     events: Vec<FakeEvent>,
+    /// What `view` returns for a session; a test sets it.
+    #[serde(default)]
+    views: BTreeMap<String, SessionView>,
 }
 
 /// In-memory adapter. `Fake::in_memory()` for unit tests; `Fake::persisted(home)` for the CLI.
@@ -319,6 +328,13 @@ impl Fake {
         self.save(&w)
     }
 
+    /// Sets what `view` returns for `id`.
+    pub fn set_view(&self, id: &str, view: SessionView) -> Res<()> {
+        let mut w = self.world.lock().unwrap();
+        w.views.insert(id.to_string(), view);
+        self.save(&w)
+    }
+
     fn save(&self, w: &World) -> Res<()> {
         let Some(dir) = &self.path else { return Ok(()) };
         std::fs::create_dir_all(dir).or_else(|e| fail(DRIFT, format!("{}: {e}", dir.display())))?;
@@ -339,6 +355,10 @@ impl Fake {
 }
 
 impl Runner for Fake {
+    fn view(&self, id: &str) -> Res<Option<SessionView>> {
+        Ok(self.world.lock().unwrap().views.get(id).cloned())
+    }
+
     fn spawn(&self, labels: &[String]) -> Res<String> {
         let mut w = self.world.lock().unwrap();
         w.next += 1;
@@ -514,6 +534,10 @@ impl<A: crate::adapters::Adapter> AdapterRunner<A> {
 }
 
 impl<A: crate::adapters::Adapter> Runner for AdapterRunner<A> {
+    fn view(&self, id: &str) -> Res<Option<SessionView>> {
+        self.inner.view(id)
+    }
+
     fn spawn(&self, labels: &[String]) -> Res<String> {
         let mut lbls = labels.to_vec();
         if !lbls.iter().any(|l| l.starts_with("role=")) {

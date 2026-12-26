@@ -31,11 +31,11 @@ fn tail(text: &str) -> String {
 }
 
 /// The exit status, stdout and stderr of a command that ended in time.
-type Ran = (ExitStatus, Vec<u8>, Vec<u8>);
+pub(crate) type Ran = (ExitStatus, Vec<u8>, Vec<u8>);
 
 /// Runs `prog` in its own process group under `limit`, which covers the exit and the end of both
 /// pipes (a background child can hold them open). `None`: it passed the limit and was killed.
-pub(super) fn timed<S: AsRef<std::ffi::OsStr>>(
+pub(crate) fn timed<S: AsRef<std::ffi::OsStr>>(
     prog: &str,
     args: &[S],
     limit: Duration,

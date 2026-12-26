@@ -2,7 +2,7 @@
 //! the stale-tick fallback. A tick that is told a time takes it as the clock of the run.
 use super::prompts::Session;
 use super::watch::{self, Coordinator, PromptAlerts, Stuck};
-use super::{Alert, Config, Host, Msg, Route, SendError, store, wire};
+use super::{Alert, Config, Host, Msg, Route, SendError, feed, store, wire};
 use crate::error::{ERR, Fail, Res};
 use crate::ledger::wake::{self, TimingTable};
 use crate::ledger::{self, verbs};
@@ -188,9 +188,37 @@ pub fn tick(home: &Path, runner: &dyn Runner, now: i64) -> Res<Vec<String>> {
         }
     }
     record_fallback(&run, home)?;
+    feed::pull_requests(&run.conn, &run.config, now as f64)?;
     let mut host = run.host();
     store::tick(&run.conn, &run.config, now as f64, None, &mut host)?;
+    watch(&run, home, &mut host)?;
     Ok(host.lines)
+}
+
+/// The two watch rules over the lease holders. A line for the digest holder waits while that
+/// holder is busy; a line for another session is queued by the adapter and cuts no turn.
+fn watch(run: &Run, home: &Path, host: &mut LiveHost) -> Res<()> {
+    let now = run.now as f64;
+    let (coordinators, sessions) = feed::look(&run.conn, home, run.runner, now)?;
+    let own = host.holder();
+    watch_pass(
+        home,
+        Some(&coordinators),
+        Some(&sessions),
+        own.as_deref(),
+        now,
+        &mut |to, text| {
+            match to {
+                Target::Session(id) => return run.runner.send(id, text).is_ok(),
+                Target::Coordinator if host.has_holder() => {
+                    return host.free() && host.send(text, Route::Plain).is_ok();
+                }
+                Target::Coordinator | Target::Owner => {}
+            }
+            host.lines.push(format!("ALARM watch: {text}"));
+            true
+        },
+    )
 }
 
 /// One run of the fallback job. It writes files only: a hung tick may hold the write lock.
@@ -235,6 +263,7 @@ pub fn watch_pass(
     home: &Path,
     coordinators: Option<&[Coordinator]>,
     sessions: Option<&[Session]>,
+    own: Option<&str>,
     now: f64,
     send: &mut dyn FnMut(&Target, &str) -> bool,
 ) -> Res<()> {
@@ -254,7 +283,13 @@ pub fn watch_pass(
     }
     if let Some(sessions) = sessions {
         for alert in watch::unanswered(&mut seen.prompts, sessions, now) {
-            if send(&Target::Coordinator, &alert.text) {
+            // The holder is not told of its own silence: the owner is.
+            let mine = own.is_some_and(|id| alert.key.starts_with(&format!("{id}:")));
+            let to = match mine {
+                true => Target::Owner,
+                false => Target::Coordinator,
+            };
+            if send(&to, &alert.text) {
                 seen.prompts.sent(&alert.key);
             }
         }

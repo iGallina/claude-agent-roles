@@ -76,6 +76,21 @@ impl Engine {
         self.state.prs.insert(reference.to_lowercase(), state);
     }
 
+    /// The pull requests of the open items, as `owner/repo#number` in lower case.
+    pub fn open_prs(&self) -> Vec<String> {
+        let mut out: Vec<String> = self
+            .state
+            .items
+            .iter()
+            .filter(|i| !i.closed)
+            .filter_map(|i| self.view(i).pr)
+            .map(|(slug, number)| format!("{}#{number}", slug.to_lowercase()))
+            .collect();
+        out.sort();
+        out.dedup();
+        out
+    }
+
     /// Drops the pending list: the next tick derives it from the items again.
     pub fn forget_pending(&mut self) {
         self.state.pending.clear();

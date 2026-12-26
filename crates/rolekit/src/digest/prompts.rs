@@ -83,7 +83,7 @@ fn from(text: &str) -> From {
 
 /// One entry of a session timeline, as its adapter reads it. A decision press that lands in a
 /// session is a `Prompt`.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum Record {
     Prompt {
         id: String,

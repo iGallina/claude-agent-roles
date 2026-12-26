@@ -170,6 +170,11 @@ pub trait Adapter {
         Ok(vec![])
     }
     fn inspect(&self, id: &str) -> Res<Inspected>;
+    /// What the watch rules read of a session (`Runner::view`).
+    fn view(&self, id: &str) -> Res<Option<crate::digest::watch::SessionView>> {
+        let _ = id;
+        Ok(None)
+    }
     /// Archiving an archived session is not an error.
     fn archive(&self, id: &str) -> Res<()>;
     /// Archive a session that a failed spawn or rotation just started: it may be running.

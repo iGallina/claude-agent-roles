@@ -121,19 +121,34 @@ pub fn fallback(engine: &mut Engine, health: &mut Health, now: f64, host: &mut d
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Permission {
     pub id: String,
     pub tool: String,
     pub since: Option<f64>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct OpenCall {
     pub id: String,
     pub since: f64,
     pub tool: String,
     pub detail: String,
+}
+
+/// A session as its adapter reads it, for the stuck rule and the unanswered rule. A `None` is
+/// "could not be read", never "none".
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SessionView {
+    pub title: Option<String>,
+    pub running: bool,
+    /// When an idle session went idle.
+    pub idle_since: Option<f64>,
+    pub last_activity: Option<f64>,
+    pub permissions: Option<Vec<Permission>>,
+    pub open_calls: Option<Vec<OpenCall>>,
+    pub records: Option<Vec<Record>>,
 }
 
 /// A coordinator as its adapter sees it.
