@@ -100,6 +100,9 @@ struct Rec {
     /// Age in seconds of an open permission prompt, if any (PRE-2).
     #[serde(default)]
     open_prompt_age_secs: Option<u64>,
+    /// A turn is in progress: a plain archive is refused, `discard` is not.
+    #[serde(default)]
+    running: bool,
 }
 
 impl Default for Rec {
@@ -113,6 +116,7 @@ impl Default for Rec {
             spec: None,
             turn_healthy: true,
             open_prompt_age_secs: None,
+            running: false,
         }
     }
 }
@@ -236,6 +240,13 @@ impl Fake {
     pub fn set_turn_healthy(&self, id: &str, healthy: bool) -> Res<()> {
         let mut w = self.world.lock().unwrap();
         Fake::live(&mut w, id)?.turn_healthy = healthy;
+        self.save(&w)
+    }
+
+    /// Test hook: a turn of the session is in progress, or it ended.
+    pub fn set_running(&self, id: &str, running: bool) -> Res<()> {
+        let mut w = self.world.lock().unwrap();
+        Fake::live(&mut w, id)?.running = running;
         self.save(&w)
     }
 
@@ -396,7 +407,22 @@ impl Runner for Fake {
     fn archive(&self, id: &str) -> Res<()> {
         let mut w = self.world.lock().unwrap();
         match w.agents.get_mut(id) {
+            Some(r) if r.running && !r.archived => {
+                return fail(
+                    DRIFT,
+                    format!("agent {id} is running; a plain archive is refused"),
+                );
+            }
             Some(r) => r.archived = true,
+            None => return fail(DRIFT, format!("agent {id} not found")),
+        }
+        self.save(&w)
+    }
+
+    fn discard(&self, id: &str) -> Res<()> {
+        let mut w = self.world.lock().unwrap();
+        match w.agents.get_mut(id) {
+            Some(r) => (r.archived, r.running) = (true, false),
             None => return fail(DRIFT, format!("agent {id} not found")),
         }
         self.save(&w)
@@ -638,6 +664,17 @@ mod tests {
         assert!(crate::key::is_agent_id(&id));
         assert_eq!(f.inspect(&id).unwrap(), Agent::Live);
         assert_eq!(f.inspect(&fake_id(99)).unwrap(), Agent::NotFound);
+    }
+
+    #[test]
+    fn a_running_session_refuses_a_plain_archive_and_takes_a_forced_one() {
+        let f = Fake::in_memory();
+        let id = f.spawn(&l(&["role=task-worker"])).unwrap();
+        f.set_running(&id, true).unwrap();
+        assert!(f.archive(&id).is_err());
+        assert_eq!(f.inspect(&id).unwrap(), Agent::Live);
+        f.discard(&id).unwrap();
+        assert_eq!(f.inspect(&id).unwrap(), Agent::Archived);
     }
 
     #[test]
