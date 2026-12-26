@@ -2,9 +2,11 @@
 //! And the answers of the digest holder close what they answer.
 mod common;
 use common::{Box_, T0};
+use rolekit::adapters::paseo::{Daemon, ShellDaemon};
 use rolekit::digest::watch::{SessionView, Turn};
 use rolekit::leases;
 use rolekit::runner::{Fake, Runner};
+use std::os::unix::fs::PermissionsExt;
 
 const DESK: &str = "owner-desk";
 const LEAD: &str = "lead+alpha";
@@ -76,6 +78,17 @@ impl W {
             ..SessionView::default()
         };
         self.fake().set_view(sid, view).unwrap();
+    }
+    /// The lead told the desk something at minute `min`.
+    fn message_from_lead(&self, min: i64) {
+        self.b
+            .db()
+            .execute(
+                "INSERT INTO messages (idempotency_key, kind, from_role, to_role, scope, generation, status, created_at)
+                 VALUES ('older', 'report', ?1, ?2, 'alpha', 1, 'delivered', ?3)",
+                rusqlite::params![LEAD, DESK, rolekit::clock::rfc3339(secs(min))],
+            )
+            .unwrap();
     }
     fn rows(&self) -> Vec<(String, String, String)> {
         let conn = self.b.db();
@@ -379,4 +392,53 @@ fn a_usage_limit_stop_is_not_told() {
     w.fake().set_view(&lead, view).unwrap();
     w.job(1);
     assert!(w.rows().is_empty());
+}
+
+#[test]
+fn a_turn_longer_than_the_transcript_tail_keeps_its_stop() {
+    let w = W::new();
+    w.hold(DESK);
+    let lead = w.hold(LEAD);
+    w.stop(&lead, "t0", 0, 0);
+    w.job(0);
+    w.message_from_lead(1);
+    let view = long_turn(secs(10), secs(20));
+    w.fake().set_view(&lead, view).unwrap();
+    w.job(21);
+    let rows = w.rows();
+    assert_eq!(rows.len(), 2, "{rows:?}");
+    let text = std::fs::read_to_string(&rows[1].2).unwrap();
+    assert!(text.contains("stopped: which colour?"), "{text}");
+}
+
+/// What the `paseo` adapter reads of one turn whose work passes 1 MB.
+fn long_turn(asked: i64, stopped: i64) -> SessionView {
+    let at = |s: i64| rolekit::clock::rfc3339(s);
+    let home = tempfile::tempdir().unwrap();
+    let agents = home.path().join(".paseo/agents/work-repo");
+    std::fs::create_dir_all(&agents).unwrap();
+    let record = serde_json::json!({"title": "Lead", "cwd": "/work/repo", "lastStatus": "idle",
+        "persistence": {"sessionId": "t1"}});
+    std::fs::write(agents.join("s1.json"), record.to_string()).unwrap();
+    let projects = home.path().join(".claude/projects/-work-repo");
+    std::fs::create_dir_all(&projects).unwrap();
+    let mut lines = vec![
+        serde_json::json!({"type": "user", "uuid": "u1", "timestamp": at(asked),
+        "message": {"content": "ship the widget"}}),
+    ];
+    for i in 0..300 {
+        lines.push(serde_json::json!({"type": "assistant", "uuid": format!("a{i}"),
+            "timestamp": at(asked + 1), "message": {"content": [{"type": "text", "text": "x".repeat(5000)}]}}));
+    }
+    lines.push(
+        serde_json::json!({"type": "assistant", "uuid": "last", "timestamp": at(stopped),
+        "message": {"content": [{"type": "text", "text": "which colour?"}]}}),
+    );
+    let body: Vec<String> = lines.iter().map(ToString::to_string).collect();
+    std::fs::write(projects.join("t1.jsonl"), body.join("\n")).unwrap();
+    let paseo = home.path().join("paseo");
+    std::fs::write(&paseo, "#!/bin/sh\necho '[]'\n").unwrap();
+    std::fs::set_permissions(&paseo, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let daemon = ShellDaemon::new(&paseo.display().to_string()).with_user_home(home.path());
+    daemon.view("s1").unwrap().unwrap()
 }

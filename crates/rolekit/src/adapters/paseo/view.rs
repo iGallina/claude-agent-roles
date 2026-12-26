@@ -226,9 +226,15 @@ fn records(entries: &[Value]) -> Vec<Record> {
     out
 }
 
-/// The newest answering turn: its last entry, its last words and when its prompt arrived.
-fn last_turn(entries: &[Value]) -> Option<Turn> {
-    let mut started = 0.0;
+/// The newest answering turn: its last entry, its last words and when its prompt arrived; and
+/// whether `entries` hold that prompt. Without it the turn starts at the first entry: a later start
+/// than the true one can tell a stop twice, and never loses it.
+fn last_turn(entries: &[Value]) -> (Option<Turn>, bool) {
+    let mut started = entries
+        .iter()
+        .find_map(|e| seconds(text_of(e, "timestamp")))
+        .unwrap_or_default();
+    let mut asked = false;
     let mut turn: Option<Turn> = None;
     for e in entries {
         if flag(e, "isSidechain") || flag(e, "isMeta") {
@@ -237,7 +243,7 @@ fn last_turn(entries: &[Value]) -> Option<Turn> {
         let at = seconds(text_of(e, "timestamp")).unwrap_or_default();
         let synthetic = e.pointer("/message/model").and_then(Value::as_str) == Some("<synthetic>");
         match text_of(e, "type") {
-            Some("user") if prompt_text(e).is_some() => started = at,
+            Some("user") if prompt_text(e).is_some() => (started, asked) = (at, true),
             Some("assistant") if !synthetic && !flag(e, "isApiErrorMessage") => {
                 let said: Vec<&str> = blocks(e)
                     .iter()
@@ -258,13 +264,27 @@ fn last_turn(entries: &[Value]) -> Option<Turn> {
             _ => {}
         }
     }
-    turn
+    (turn, asked)
 }
 
-/// The entries at the end of a transcript; `None` when it cannot be read.
-fn tail(at: &Path) -> Option<Vec<Value>> {
+/// The newest answering turn of a transcript. A turn that is longer than the tail is read further
+/// back, until its prompt is found.
+fn newest_turn(at: &Path) -> Option<Turn> {
+    let size = std::fs::metadata(at).ok()?.len();
+    let mut span = TAIL;
+    loop {
+        let (turn, asked) = last_turn(&tail(at, span)?);
+        if asked || span >= size || turn.is_none() {
+            return turn;
+        }
+        span = span.saturating_mul(4);
+    }
+}
+
+/// The entries in the last `span` bytes of a transcript; `None` when it cannot be read.
+fn tail(at: &Path, span: u64) -> Option<Vec<Value>> {
     let mut file = std::fs::File::open(at).ok()?;
-    let from = file.metadata().ok()?.len().saturating_sub(TAIL);
+    let from = file.metadata().ok()?.len().saturating_sub(span);
     file.seek(SeekFrom::Start(from)).ok()?;
     let mut raw = Vec::new();
     file.read_to_end(&mut raw).ok()?;
@@ -340,7 +360,7 @@ fn arrival(e: &Value) -> Option<String> {
 
 /// `None`: the session has no transcript that can be read.
 pub(super) fn landed(user_home: &Path, agent: &str, text: &str, since: f64) -> Option<bool> {
-    let entries = tail(&transcript(user_home, &record(user_home, agent)?)?)?;
+    let entries = tail(&transcript(user_home, &record(user_home, agent)?)?, TAIL)?;
     Some(entries.iter().any(|e| {
         seconds(text_of(e, "timestamp")).is_some_and(|at| at >= since)
             && arrival(e).is_some_and(|said| said.contains(text.trim()))
@@ -377,8 +397,9 @@ pub(super) fn view(
                 })
                 .collect()
         });
-    let entries = match transcript(user_home, &record) {
-        Some(path) => tail(&path),
+    let path = transcript(user_home, &record);
+    let entries = match &path {
+        Some(path) => tail(path, TAIL),
         None => Some(Vec::new()),
     };
     Some(SessionView {
@@ -389,7 +410,7 @@ pub(super) fn view(
         permissions,
         open_calls: entries.as_deref().map(open_calls),
         records: entries.as_deref().map(records),
-        turn: entries.as_deref().and_then(last_turn),
+        turn: path.as_deref().and_then(newest_turn),
         background,
     })
 }
