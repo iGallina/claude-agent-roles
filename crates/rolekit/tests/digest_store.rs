@@ -3,7 +3,7 @@
 mod digest_support;
 use digest_support::{Fake, T0, msg};
 use rolekit::digest::store::{add, fallback, tick, update};
-use rolekit::digest::{Answer, BatchRow, Config, Model};
+use rolekit::digest::{Alert, Answer, BatchRow, Config, Host, Model, Route};
 use rusqlite::Connection;
 use std::path::PathBuf;
 
@@ -174,4 +174,82 @@ fn a_row_with_no_payload_file_renders_from_its_envelope() {
             assert!(text.contains(&format!("row {id}")), "{id}: {text}");
         }
     }
+}
+
+#[test]
+fn the_fallback_alarms_a_corrupt_state_once_under_a_held_lock() {
+    let (dir, conn) = disk();
+    let config = Config::default();
+    let health = dir.path().join("digest-health.json");
+    let put = |json: &str| {
+        conn.execute(
+            "INSERT OR REPLACE INTO digest_state (id, json) VALUES (1, ?1)",
+            [json],
+        )
+        .unwrap();
+    };
+    put("not json");
+    let mut host = Fake::default();
+    let other = Connection::open(dir.path().join("rolekit.db")).unwrap();
+    other.execute_batch("BEGIN IMMEDIATE").unwrap();
+    for _ in 0..3 {
+        fallback(&conn, &config, &health, T0, &mut host).unwrap();
+    }
+    assert_eq!(
+        host.sends.len(),
+        1,
+        "one alarm while a hung tick holds the lock"
+    );
+    other.execute_batch("ROLLBACK").unwrap();
+    // Repaired, then corrupt again: a new episode, one new alarm.
+    put("{}");
+    fallback(&conn, &config, &health, T0, &mut host).unwrap();
+    put("not json");
+    for _ in 0..2 {
+        fallback(&conn, &config, &health, T0, &mut host).unwrap();
+    }
+    assert_eq!(host.sends.len(), 2);
+}
+
+/// Records whether the write lock is held while the alarm goes out.
+struct LockProbe {
+    db: PathBuf,
+    held: Vec<bool>,
+}
+
+impl Host for LockProbe {
+    fn free(&mut self) -> bool {
+        true
+    }
+    fn send(&mut self, _text: &str, _route: Route) -> Result<(), String> {
+        let other = Connection::open(&self.db).unwrap();
+        other
+            .busy_timeout(std::time::Duration::from_millis(10))
+            .unwrap();
+        self.held
+            .push(other.execute_batch("BEGIN IMMEDIATE; ROLLBACK").is_err());
+        Ok(())
+    }
+    fn alert(&mut self, _alert: &Alert) -> bool {
+        true
+    }
+    fn log(&mut self, _line: &str) {}
+}
+
+#[test]
+fn a_tick_sends_the_corrupt_alarm_under_the_write_lock() {
+    let (dir, conn) = disk();
+    conn.execute(
+        "INSERT INTO digest_state (id, json) VALUES (1, 'not json')",
+        [],
+    )
+    .unwrap();
+    let mut host = LockProbe {
+        db: dir.path().join("rolekit.db"),
+        held: vec![],
+    };
+    for _ in 0..2 {
+        tick(&conn, &Config::default(), T0, None, &mut host).unwrap();
+    }
+    assert_eq!(host.held, [true]);
 }

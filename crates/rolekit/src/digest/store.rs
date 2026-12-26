@@ -1,8 +1,8 @@
 //! The entry point with a store: state in `digest_state`, the model called before any lock, and a
 //! heartbeat that moves only when a tick is good. Text is read from the payload files.
+use super::engine::Meta;
 use super::item::Body;
 use super::watch::{self, Health};
-use super::engine::Meta;
 use super::{Config, Engine, Host, Model, Msg, Pre, Route, State};
 use crate::error::{ERR, Fail, Res};
 use crate::ledger::db;
@@ -105,8 +105,8 @@ pub fn update<T>(
     })
 }
 
-/// The stale-tick fallback, for a job apart from the tick. It takes no write lock, because a hung
-/// tick may hold it: its own state is the file at `health`.
+/// The stale-tick fallback, for a job apart from the tick. It writes nothing to the database,
+/// because a hung tick may hold the write lock: its own state is the file at `health`.
 pub fn fallback(
     conn: &Connection,
     config: &Config,
@@ -114,14 +114,22 @@ pub fn fallback(
     now: f64,
     host: &mut dyn Host,
 ) -> Res<()> {
-    let Some(state) = load(conn)? else {
-        return corrupt(conn, config, host);
-    };
     let mut seen: Health = std::fs::read_to_string(health)
         .ok()
         .and_then(|t| serde_json::from_str(&t).ok())
         .unwrap_or_default();
-    watch::fallback(&mut engine(conn, config, state), &mut seen, now, host);
+    match load(conn)? {
+        Some(state) => {
+            seen.corrupt = false;
+            watch::fallback(&mut engine(conn, config, state), &mut seen, now, host);
+        }
+        None => {
+            host.log(CORRUPT_LOG);
+            if !seen.corrupt && !alarmed(conn)? && host.free() {
+                seen.corrupt = host.send(&corrupt_text(config), Route::Plain).is_ok();
+            }
+        }
+    }
     let out = serde_json::to_string(&seen).map_err(|e| fail(format!("digest health: {e}")))?;
     std::fs::write(health, out).map_err(|e| fail(format!("{}: {e}", health.display())))
 }
@@ -147,28 +155,40 @@ pub fn add(conn: &Connection, config: &Config, m: &Msg) -> Res<()> {
     })
 }
 
-/// A state that does not parse delivers nothing and raises one alarm.
-fn corrupt(conn: &Connection, config: &Config, host: &mut dyn Host) -> Res<()> {
-    host.log("digest: the stored state is corrupt; nothing is delivered until it is fixed");
-    let alarmed: bool = conn
-        .query_row(
-            "SELECT corrupt_alarm FROM digest_state WHERE id = 1",
-            [],
-            |r| r.get(0),
-        )
-        .map_err(db)?;
-    if alarmed || !host.free() {
-        return Ok(());
-    }
-    let text = format!(
+const CORRUPT_LOG: &str =
+    "digest: the stored state is corrupt; nothing is delivered until it is fixed";
+
+fn corrupt_text(config: &Config) -> String {
+    format!(
         "ALARM: {} state is corrupt; nothing is delivered until it is fixed.\n",
         config.name
-    );
-    if host.send(&text, Route::Plain).is_ok() {
-        conn.execute("UPDATE digest_state SET corrupt_alarm = 1 WHERE id = 1", [])
-            .map_err(db)?;
-    }
-    Ok(())
+    )
+}
+
+/// The tick already raised the alarm of the corrupt state.
+fn alarmed(conn: &Connection) -> Res<bool> {
+    conn.query_row(
+        "SELECT corrupt_alarm FROM digest_state WHERE id = 1",
+        [],
+        |r| r.get(0),
+    )
+    .map_err(db)
+}
+
+/// A state that does not parse delivers nothing and raises one alarm. Under the write lock, so two
+/// ticks cannot both send it.
+fn corrupt(conn: &Connection, config: &Config, host: &mut dyn Host) -> Res<()> {
+    host.log(CORRUPT_LOG);
+    locked(conn, || {
+        if alarmed(conn)? || !host.free() {
+            return Ok(());
+        }
+        if host.send(&corrupt_text(config), Route::Plain).is_ok() {
+            conn.execute("UPDATE digest_state SET corrupt_alarm = 1 WHERE id = 1", [])
+                .map_err(db)?;
+        }
+        Ok(())
+    })
 }
 
 /// One tick. The model answer is fetched on a plan of the tick, with no lock held; the tick then

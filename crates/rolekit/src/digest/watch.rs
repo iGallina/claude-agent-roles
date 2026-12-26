@@ -34,6 +34,8 @@ pub struct Health {
     seen_at: Option<f64>,
     alarmed: bool,
     sent: Vec<String>,
+    /// The fallback raised the alarm of the current corrupt-state episode.
+    pub(super) corrupt: bool,
 }
 
 /// Run from another job than the digest tick. No good tick for 15 minutes and rows waiting: they

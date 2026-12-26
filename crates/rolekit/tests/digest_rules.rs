@@ -293,7 +293,9 @@ fn an_answered_ask_closes_by_key_and_gets_no_second_call() {
     let mut r = Rig::new();
     r.add(Some("job"), "ask", "Which key?");
     assert_eq!(r.tick().len(), 1);
-    let out = r.engine.close_by_key("worker-a", "answer", Some("job"), false);
+    let out = r
+        .engine
+        .close_by_key("worker-a", "answer", Some("job"), false);
     assert_eq!(out.closed.len(), 1, "{out:?}");
     assert!(r.after(61.0).is_empty());
 }
