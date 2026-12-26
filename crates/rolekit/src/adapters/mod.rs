@@ -188,6 +188,10 @@ pub trait Adapter {
     }
     /// Events after `cursor`, and the next cursor. Observing from the next cursor repeats nothing.
     fn observe(&self, cursor: u64) -> Res<(Vec<Obs>, u64)>;
+    /// The events of `observe` alone, with none of the turn checks that `observe` may run.
+    fn events(&self, cursor: u64) -> Res<(Vec<Obs>, u64)> {
+        self.observe(cursor)
+    }
     /// Add or replace labels on a live session. Adapters without mutable labels may ignore.
     fn set_labels(&self, _id: &str, _labels: &[String]) -> Res<()> {
         Ok(())

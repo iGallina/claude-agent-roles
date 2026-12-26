@@ -82,6 +82,10 @@ pub trait Runner {
     fn observe(&self, cursor: u64) -> Res<(Vec<Obs>, u64)> {
         Ok((vec![], cursor))
     }
+    /// The events of `observe` alone, with none of the turn checks that `observe` may run.
+    fn events(&self, cursor: u64) -> Res<(Vec<Obs>, u64)> {
+        self.observe(cursor)
+    }
     /// Capability levels and pinned runner version for this runner (ADP-1, ADP-4).
     fn capabilities(&self) -> Capabilities {
         crate::adapters::Adapter::capabilities(&crate::adapters::FakeAdapter::new())
@@ -608,6 +612,10 @@ impl<A: crate::adapters::Adapter> Runner for AdapterRunner<A> {
 
     fn observe(&self, cursor: u64) -> Res<(Vec<Obs>, u64)> {
         self.inner.observe(cursor)
+    }
+
+    fn events(&self, cursor: u64) -> Res<(Vec<Obs>, u64)> {
+        self.inner.events(cursor)
     }
 
     fn capabilities(&self) -> Capabilities {

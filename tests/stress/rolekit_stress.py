@@ -394,7 +394,24 @@ def parented_errors(a, kind):
     return reds, f"{len(holders)} holders, {runs} run, {archives} sessions archived, {sum(x.startswith('ALARM') for x in out)} alarms"
 
 
+def logs_bound(a):
+    """One tick reads each leased session at most once, however many agents are listed."""
+    reds, seen = [], []
+    for listed in (20, 300):
+        w = World(a, f"logs-{listed}", listed=listed)
+        leases = w.store("SELECT count(*) FROM leases WHERE state='active'")[0][0]
+        before = stub.lines(w.stub, "calls.jsonl").count("logs")
+        w.must("tick")
+        seen.append(stub.lines(w.stub, "calls.jsonl").count("logs") - before)
+        if seen[-1] > leases:
+            reds.append(f"logs: {seen[-1]} calls for {leases} leases with {listed} listed agents")
+    if seen[0] != seen[1]:
+        reds.append(f"logs: 20 listed agents cost {seen[0]} calls, 300 cost {seen[1]}")
+    return reds, f"logs calls for one tick: {seen[0]} with 20 listed, {seen[1]} with 300"
+
+
 SCENARIOS = {
+    "logs-bound": ("time", logs_bound),
     "errors-2h-limit": ("safety", lambda a: parented_errors(a, "limit")),
     "errors-2h-other": ("safety", lambda a: parented_errors(a, "other")),
     "errors-2h-unknown": ("safety", lambda a: parented_errors(a, "unknown")),

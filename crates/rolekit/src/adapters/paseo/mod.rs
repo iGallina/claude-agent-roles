@@ -193,8 +193,9 @@ pub trait Daemon {
     }
     /// The turn ends after `cursor`: the session and the text it ended its turn with (DSK-26).
     /// A daemon that reads no turn text returns none.
-    fn turn_ends(&self, cursor: u64) -> Res<Vec<TurnEnd>> {
-        let _ = cursor;
+    /// `holds` says whether a session holds a lease: a daemon that pays for each read skips the rest.
+    fn turn_ends(&self, cursor: u64, holds: &dyn Fn(&str) -> bool) -> Res<Vec<TurnEnd>> {
+        let _ = (cursor, holds);
         Ok(vec![])
     }
 }
@@ -424,7 +425,7 @@ impl Daemon for Replay {
         ))
     }
 
-    fn turn_ends(&self, cursor: u64) -> Res<Vec<TurnEnd>> {
+    fn turn_ends(&self, cursor: u64, _holds: &dyn Fn(&str) -> bool) -> Res<Vec<TurnEnd>> {
         let from = (cursor as usize).min(self.fx.events.len());
         Ok(self.fx.events[from..]
             .iter()
@@ -1229,9 +1230,12 @@ impl Daemon for ShellDaemon {
     }
 
     /// F-101 (DSK-26): read the latest assistant text entry of each live agent via `paseo logs`.
-    fn turn_ends(&self, _cursor: u64) -> Res<Vec<TurnEnd>> {
+    fn turn_ends(&self, _cursor: u64, holds: &dyn Fn(&str) -> bool) -> Res<Vec<TurnEnd>> {
         let mut out = Vec::new();
         for (session, agent) in self.live_agent_ids()? {
+            if !holds(&session) {
+                continue;
+            }
             let Ok(raw) = self.sh(&["logs", "--filter", "text", "--tail", "1", "--json", &agent])
             else {
                 continue;
@@ -1474,7 +1478,21 @@ impl<D: Daemon> PaseoAdapter<D> {
     /// `refused` row is recorded in `events`. A URL with a `?` passes.
     pub fn check_turn_ends(&self, cursor: u64) -> Res<Vec<(TurnEnd, TurnVerdict)>> {
         let mut out = Vec::new();
-        for turn in self.daemon.turn_ends(cursor)? {
+        // A lookup that fails reads the session: the check below then reports the store error.
+        let holds = |session: &str| {
+            let in_memory = self
+                .leases
+                .lock()
+                .unwrap()
+                .get(session)
+                .is_some_and(|l| l.state == LeaseState::Active);
+            in_memory
+                || self
+                    .home
+                    .as_ref()
+                    .is_some_and(|h| !matches!(active_lease_in_store(h, session), Ok(None)))
+        };
+        for turn in self.daemon.turn_ends(cursor, &holds)? {
             let marker = self
                 .home
                 .as_ref()
@@ -1619,6 +1637,10 @@ impl<D: Daemon> Adapter for PaseoAdapter<D> {
         if self.home.is_some() {
             self.check_turn_ends(cursor)?;
         }
+        self.daemon.events(cursor)
+    }
+
+    fn events(&self, cursor: u64) -> Res<(Vec<Obs>, u64)> {
         self.daemon.events(cursor)
     }
 

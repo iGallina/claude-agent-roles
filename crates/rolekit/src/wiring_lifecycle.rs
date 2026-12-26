@@ -465,14 +465,14 @@ impl crate::lifecycle::observe::Observer for Observation<'_> {
         // LIF-8: a live holder whose last turn failed cannot take a turn. An adapter with no
         // event source returns none, and the holder reads healthy.
         // The `paseo` event log is read once for each tick by `drain_events`; its failed turns
-        // reach this check through `inspect_detail` (`Status`), not through a replay from 0.
-        let paseo = self.runner.capabilities().adapter == "paseo";
-        let seen = self.runner.observe(0).is_ok_and(|(events, _)| {
-            events.iter().any(
-                |e| matches!(e, crate::adapters::Obs::TurnFailure { session: s } if s == session),
-            )
-        });
-        let failed = seen && !paseo;
+        // reach this check through `inspect_detail` (`Status`). A replay from 0 here would read
+        // every listed session once more for each lease.
+        let failed = self.runner.capabilities().adapter != "paseo"
+            && self.runner.observe(0).is_ok_and(|(events, _)| {
+                events.iter().any(
+                    |e| matches!(e, crate::adapters::Obs::TurnFailure { session: s } if s == session),
+                )
+            });
         Ok(crate::lifecycle::observe::Obs {
             context_used: detail.context_size,
             can_take_turn: live && detail.turn_healthy && !failed,

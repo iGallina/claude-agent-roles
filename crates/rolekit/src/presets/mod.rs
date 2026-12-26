@@ -325,7 +325,7 @@ pub fn check_runner_prompts(
 
     // Collect any explicit PermissionPrompt observations keyed by session id.
     let mut obs_prompts: BTreeMap<String, (u64, String)> = BTreeMap::new();
-    if let Ok((events, _)) = runner.observe(0) {
+    if let Ok((events, _)) = runner.events(0) {
         for ev in events {
             if let Obs::PermissionPrompt {
                 session,
