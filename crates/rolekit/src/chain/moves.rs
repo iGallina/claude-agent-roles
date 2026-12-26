@@ -77,9 +77,12 @@ pub fn tick(l: &Ledger, probe: &dyn Probe, heads: &dyn Heads) -> Res<Vec<String>
                     detail: e.msg,
                     ..Wake::new("error", "chain-error")
                 };
+                let reason = wake.detail.clone();
                 match end(l, &target(&s), None, wake) {
-                    Ok(line) => lines.extend(line),
-                    Err(e) => lines.push(format!("ALARM chain {id}: {}", e.msg)),
+                    Ok(Some(line)) => lines.push(line),
+                    // The chain had already ended, or the store is busy: the reason must show.
+                    Ok(None) => lines.push(format!("ALARM chain {id}: {reason}")),
+                    Err(e) => lines.push(format!("ALARM chain {id}: {}; {reason}", e.msg)),
                 }
             }
         }
