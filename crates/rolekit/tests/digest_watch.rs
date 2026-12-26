@@ -292,3 +292,20 @@ fn a_blocked_prompt_with_its_own_record_id_alerts_once() {
     seen.sent(&a[0].key);
     assert!(unanswered(&mut seen, &[s], T0 + 200.0).is_empty());
 }
+
+#[test]
+fn the_fallback_waits_for_a_busy_holder() {
+    let mut r = Rig::new();
+    r.add(Some("a"), "report", "First");
+    r.host.busy = true;
+    let mut h = Health::default();
+    for i in 0..10 {
+        let at = T0 + f64::from(i) * 2.0 * MIN;
+        fallback(&mut r.engine, &mut h, at, &mut r.host);
+    }
+    assert!(r.host.sends.is_empty(), "nothing goes into a running turn");
+    r.host.busy = false;
+    fallback(&mut r.engine, &mut h, T0 + 20.0 * MIN, &mut r.host);
+    assert_eq!(r.host.sends.len(), 1);
+    assert!(r.host.sends[0].0.contains("ALARM:"), "the alarm was kept");
+}

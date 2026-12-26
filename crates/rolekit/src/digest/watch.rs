@@ -85,6 +85,10 @@ pub fn fallback(engine: &mut Engine, health: &mut Health, now: f64, host: &mut d
         }
         return;
     }
+    // A busy coordinator is mid-turn: the next look tries again.
+    if !host.free() {
+        return;
+    }
     let batch = &rows[..rows.len().min(30)];
     let mut lines = Vec::new();
     if !health.alarmed {
