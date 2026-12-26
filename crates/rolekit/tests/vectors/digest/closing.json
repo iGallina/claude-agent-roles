@@ -143,11 +143,11 @@
  "expected": [
   {
    "at": 1700001600.0,
-   "text": "Digest: 2 item(s). Full list: digest/current.md\nNow:\n- [closed \u00b7 blocked] job-a (alpha) \u2192 Stuck on tests \u00b7 /store/payloads/m1.md \u00b7 id item-1\n- [answer] job-a (alpha) \u2192 Use the other runner \u00b7 /store/payloads/m3.md \u00b7 id item-2\n"
+   "text": "Digest: 2 item(s). Full list: digest/current.md\nNow:\n- [answer] job-a (alpha) \u2192 Use the other runner \u00b7 /store/payloads/m3.md \u00b7 id item-1\nDigest:\n- [closed \u00b7 blocked] job-a (alpha) \u2192 Stuck on tests \u00b7 /store/payloads/m1.md \u00b7 id item-2\n"
   },
   {
    "at": 1700004300.0,
-   "text": "Digest: 1 item(s). Full list: digest/current.md\nNow:\n- [error] job-b (alpha) \u2192 Crash in parser \u00b7 /store/payloads/m2.md; Crash again \u00b7 /store/payloads/m4.md \u00b7 id item-3\n"
+   "text": "Digest: 1 item(s). Full list: digest/current.md\nNow:\n- [error] job-b (alpha) \u2192 Crash again \u00b7 /store/payloads/m4.md \u00b7 id item-3\n"
   },
   {
    "at": 1700006100.0,

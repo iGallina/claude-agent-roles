@@ -1,7 +1,8 @@
 //! The entry point with a store: state in `digest_state`, the model called before any lock, and a
 //! heartbeat that moves only when a tick is good. Text is read from the payload files.
-use super::engine::{Flight, Meta};
+use super::engine::Meta;
 use super::item::Body;
+use super::item::Flight;
 use super::render;
 use super::watch::{self, Health};
 use super::{Config, Engine, Host, Model, Msg, Pre, Route, State};

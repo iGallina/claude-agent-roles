@@ -1,5 +1,5 @@
-//! What the digest tick cannot see of itself: a silent tick, a stuck coordinator and a human
-//! prompt that got no answer. Each is a rule over what the caller read.
+//! What the digest tick cannot see of itself: a silent tick, a stuck coordinator and (in
+//! `prompts`) a human prompt that got no answer. Each is a rule over what the caller read.
 use super::engine::Engine;
 use super::text::{cut, flat};
 use super::{Alert, Host, Route};
@@ -14,16 +14,15 @@ pub const STUCK_PERMISSION: f64 = 300.0;
 pub const STUCK_TOOL: f64 = 900.0;
 /// A longer pause between two looks is a host that slept, not silence.
 pub const TICK_GAP: f64 = 180.0;
-/// A prompt with no answer in an idle session alerts after this.
-pub const PROMPT_WAIT: f64 = 180.0;
 /// A long subagent wait is normal.
 pub const SUBAGENT_TOOLS: [&str; 3] = ["Agent", "Task", "TaskOutput"];
 /// Waiting on the owner is not stuck.
-pub const QUESTION_TOOLS: [&str; 4] = [
+pub const QUESTION_TOOLS: [&str; 5] = [
     "AskUserQuestion",
     "ExitPlanMode",
     "ask_question",
     "request_user_input_async",
+    "request_user_input",
 ];
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -281,124 +280,4 @@ pub fn stuck(state: &mut Stuck, coordinators: &[Coordinator], now: f64) -> Vec<S
     out
 }
 
-/// One entry of a session timeline, as its adapter reads it. A decision press that lands in a
-/// session is a `Prompt`.
-#[derive(Clone, Debug)]
-pub enum Record {
-    Prompt {
-        id: String,
-        at: f64,
-        text: String,
-    },
-    Answer {
-        at: f64,
-    },
-    Blocked {
-        id: String,
-        at: f64,
-        text: String,
-        reason: String,
-    },
-}
-
-impl Record {
-    pub fn prompt(id: &str, at: f64, text: &str) -> Record {
-        Record::Prompt {
-            id: id.into(),
-            at,
-            text: text.into(),
-        }
-    }
-    pub fn answer(at: f64) -> Record {
-        Record::Answer { at }
-    }
-    pub fn blocked(id: &str, at: f64, text: &str, reason: &str) -> Record {
-        Record::Blocked {
-            id: id.into(),
-            at,
-            text: text.into(),
-            reason: reason.into(),
-        }
-    }
-}
-
-#[derive(Clone, Debug)]
-pub struct Session {
-    pub id: String,
-    pub title: String,
-    pub running: bool,
-    /// When the session last went idle, when the adapter knows it.
-    pub idle_since: Option<f64>,
-    /// In time order.
-    pub records: Vec<Record>,
-}
-
-#[derive(Debug, Default, Serialize, Deserialize)]
-pub struct PromptAlerts {
-    sent: Vec<String>,
-}
-
-impl PromptAlerts {
-    pub fn sent(&mut self, key: &str) {
-        self.sent.push(key.to_string());
-    }
-}
-
-#[derive(Debug)]
-pub struct PromptAlert {
-    pub key: String,
-    /// An `urgent` line.
-    pub text: String,
-}
-
-/// One `urgent` for each prompt that got no answer: a prompt a hook blocked at once; the newest
-/// prompt of a session once it has been idle for 3 minutes with no assistant turn after it.
-pub fn unanswered(seen: &mut PromptAlerts, sessions: &[Session], now: f64) -> Vec<PromptAlert> {
-    let mut out = Vec::new();
-    for s in sessions {
-        let mut due: Vec<(&str, &str, &str)> = Vec::new();
-        let mut newest: Option<(&str, f64, &str)> = None;
-        for r in &s.records {
-            match r {
-                Record::Prompt { id, at, text } => newest = Some((id, *at, text)),
-                // A turn with no prompt before it answers a worker message, not the human.
-                Record::Answer { .. } => {
-                    if newest.take().is_some() {
-                        due.clear();
-                    }
-                }
-                // The newest attempt, and it alerts now: the prompt record beside it, which can
-                // carry another id, must not alert again.
-                Record::Blocked {
-                    id, text, reason, ..
-                } => {
-                    newest = None;
-                    due.push((id, text, reason));
-                }
-            }
-        }
-        if let Some((id, at, text)) = newest
-            && !s.running
-            && now - s.idle_since.map_or(at, |i| i.max(at)) >= PROMPT_WAIT
-        {
-            due.push((
-                id,
-                text,
-                "no assistant turn after it and the session is idle",
-            ));
-        }
-        for (id, text, reason) in due {
-            let key = format!("{}:{id}", s.id);
-            if seen.sent.contains(&key) || out.iter().any(|a: &PromptAlert| a.key == key) {
-                continue;
-            }
-            let line = text.lines().map(str::trim).find(|l| !l.is_empty());
-            let first = cut(line.unwrap_or(""), 120);
-            out.push(PromptAlert {
-                text: format!("[urgent] {}: \"{first}\" has no answer: {reason}", s.title),
-                key,
-            });
-        }
-    }
-    out
-}
+pub use super::prompts::{PromptAlert, PromptAlerts, Record, Session, unanswered};

@@ -9,9 +9,11 @@
 pub mod cli;
 pub mod close;
 pub mod engine;
+mod flight;
 mod held;
 pub mod item;
 pub mod model;
+mod prompts;
 pub mod render;
 pub mod replay;
 pub mod store;
@@ -62,6 +64,16 @@ pub struct Hours {
 }
 
 impl Hours {
+    /// The start of the window that `now` is in, or was in last; `None`: always open.
+    pub(crate) fn window_start(&self, now: f64) -> Option<f64> {
+        if self.start_min == self.end_min {
+            return None;
+        }
+        let cur = (now / 60.0).floor() as i64 + self.utc_offset_min;
+        let back = (cur - self.start_min).rem_euclid(1440);
+        Some(((now / 60.0).floor() - back as f64) * 60.0)
+    }
+
     pub fn contains(&self, now: f64) -> bool {
         if self.start_min == self.end_min {
             return true;
