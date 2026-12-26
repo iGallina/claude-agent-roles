@@ -1,0 +1,133 @@
+{
+ "config": {
+  "repos": {
+   "widgets": "example-org/widgets"
+  }
+ },
+ "rows": [
+  {
+   "id": "m1",
+   "at": 1700000100.0,
+   "from": "worker-a",
+   "scope": "alpha",
+   "task": "job-a",
+   "kind": "report",
+   "result": null,
+   "text": "Job A done\nAll green",
+   "path": "/store/payloads/m1.md",
+   "from_tick": 0
+  },
+  {
+   "id": "m2",
+   "at": 1700002500.0,
+   "from": "worker-a",
+   "scope": "alpha",
+   "task": "job-b",
+   "kind": "report",
+   "result": null,
+   "text": "Job B done",
+   "path": "/store/payloads/m2.md",
+   "from_tick": 8
+  },
+  {
+   "id": "m3",
+   "at": 1700002560.0,
+   "from": "worker-a",
+   "scope": "beta",
+   "task": "job-c",
+   "kind": "blocked",
+   "result": null,
+   "text": "Cannot build\nThe lock file is missing",
+   "path": "/store/payloads/m3.md",
+   "from_tick": 9
+  },
+  {
+   "id": "m4",
+   "at": 1700003100.0,
+   "from": "worker-a",
+   "scope": "alpha",
+   "task": null,
+   "kind": "notification",
+   "result": null,
+   "text": "A note with no task",
+   "path": "/store/payloads/m4.md",
+   "from_tick": 10
+  },
+  {
+   "id": "m5",
+   "at": 1700003160.0,
+   "from": "worker-a",
+   "scope": "alpha",
+   "task": "job-d (derived)",
+   "kind": null,
+   "result": null,
+   "text": "No kind, guessed task",
+   "path": "/store/payloads/m5.md",
+   "from_tick": 11
+  }
+ ],
+ "ticks": [
+  1700000100.0,
+  1700000400.0,
+  1700000700.0,
+  1700001000.0,
+  1700001300.0,
+  1700001600.0,
+  1700001900.0,
+  1700002200.0,
+  1700002500.0,
+  1700002800.0,
+  1700003100.0,
+  1700003400.0,
+  1700003700.0,
+  1700004000.0,
+  1700004300.0,
+  1700004600.0,
+  1700004900.0,
+  1700005200.0,
+  1700005500.0,
+  1700005800.0,
+  1700006100.0,
+  1700006400.0,
+  1700006700.0,
+  1700007000.0,
+  1700007300.0,
+  1700007600.0,
+  1700007900.0,
+  1700008200.0,
+  1700008500.0,
+  1700008800.0,
+  1700009100.0,
+  1700009400.0,
+  1700009700.0,
+  1700010000.0,
+  1700010300.0,
+  1700010600.0,
+  1700010900.0,
+  1700011200.0,
+  1700011500.0,
+  1700011800.0,
+  1700012100.0
+ ],
+ "busy": [],
+ "model": null,
+ "actions": [],
+ "expected": [
+  {
+   "at": 1700001900.0,
+   "text": "Digest: 1 item(s). Full list: digest/current.md\nDigest:\n- [report] job-a (alpha) \u2192 Job A done \u00b7 /store/payloads/m1.md \u00b7 id item-1\n"
+  },
+  {
+   "at": 1700002800.0,
+   "text": "Digest: 2 item(s). Full list: digest/current.md\nNow:\n- [blocked] job-c (beta) \u2192 Cannot build \u00b7 /store/payloads/m3.md \u00b7 id item-2\nDigest:\n- [report] job-b (alpha) \u2192 Job B done \u00b7 /store/payloads/m2.md \u00b7 id item-3\n"
+  },
+  {
+   "at": 1700004900.0,
+   "text": "Digest: 2 item(s). Full list: digest/current.md\nDigest:\n- [notification] A note with no task (alpha) \u2192 A note with no task \u00b7 /store/payloads/m4.md \u00b7 id item-4\n- [report] job-d (alpha) \u2192 No kind, guessed task \u00b7 /store/payloads/m5.md \u00b7 id item-5\n"
+  },
+  {
+   "at": 1700006400.0,
+   "text": "Digest: 1 item(s). Full list: digest/current.md\nSecond call (no answer 60 min after the first):\n- [blocked] job-c (beta) \u2192 Cannot build \u00b7 /store/payloads/m3.md \u00b7 id item-2\n"
+  }
+ ]
+}

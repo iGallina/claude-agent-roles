@@ -19,6 +19,7 @@ pub const MIGRATIONS: &[(&str, &str)] = &[
     ("ledger-wake", crate::ledger::wake::MIGRATION),
     ("chain", crate::chain::MIGRATION),
     ("pools", crate::pools::SCHEMA_SQL),
+    ("digest", crate::digest::MIGRATION),
     // Lifecycle (Phase 3): the `done_when` command of an ephemeral brief (LIF-8).
     ("lifecycle", "ALTER TABLE leases ADD COLUMN done_when TEXT;"),
     ("desk-exec-jobs", include_str!("desk/exec_v2.sql")),
@@ -27,6 +28,11 @@ pub const MIGRATIONS: &[(&str, &str)] = &[
     ("desk-core-v2", include_str!("desk/core_v2.sql")),
     ("door-origin", include_str!("door_origin.sql")),
     ("receipt", include_str!("../migrations/receipt.sql")),
+    // The stall rule: a rotation links its generations, and a redelivery keeps the first time.
+    (
+        "ledger-stall",
+        "ALTER TABLE leases ADD COLUMN rotated_from INTEGER; ALTER TABLE message_records ADD COLUMN first_at TEXT;",
+    ),
     // D8: the SHA-256 of the operator token that `rolekit operator init` made for this home.
     (
         "operator",

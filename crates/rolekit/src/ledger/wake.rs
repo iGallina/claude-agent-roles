@@ -173,25 +173,38 @@ impl Busy {
 const HOLDER: &str =
     "COALESCE((SELECT generation FROM leases WHERE role_key = ?1 AND state = 'active'), 0)";
 
-/// Records the state of a holder's turn. The state belongs to the holder that is active now: the
-/// next holder of the role does not inherit it. The operator verb `state` and `feed_states` call it.
+/// Records the state of the turn of the holder that is active now (tests and drills).
 pub fn set_state(l: &Ledger, role: &str, state: Busy) -> Res<()> {
+    let holder: i64 = l
+        .conn
+        .query_row(&format!("SELECT {HOLDER}"), [role], |r| r.get(0))
+        .map_err(db)?;
+    set_state_of(l, role, state, holder)?;
+    Ok(())
+}
+
+/// Records the state of the turn of the holder of `generation`, and drops the word of a generation
+/// that is not active: the next holder of the role does not inherit it. `false` when dropped. The
+/// operator verb `state` and `feed_states` call it.
+pub fn set_state_of(l: &Ledger, role: &str, state: Busy, generation: i64) -> Res<bool> {
     // `since` and the ceiling alarm live as long as the holder stays busy, or stays not busy.
     let same = "agent_state.generation = excluded.generation
                 AND (agent_state.state IN ('running','tool')) = (excluded.state IN ('running','tool'))
                 AND (agent_state.state = excluded.state OR excluded.state IN ('running','tool'))";
-    l.conn
+    let written = l
+        .conn
         .execute(
             &format!(
-                "INSERT INTO agent_state (role_key, state, since, generation) VALUES (?1,?2,?3,{HOLDER})
+                "INSERT INTO agent_state (role_key, state, since, generation)
+                 SELECT ?1,?2,?3,?4 WHERE ?4 = {HOLDER}
                  ON CONFLICT(role_key) DO UPDATE SET state = excluded.state, generation = excluded.generation,
                    since = CASE WHEN {same} THEN since ELSE excluded.since END,
                    hold_alarm_at = CASE WHEN {same} THEN hold_alarm_at END"
             ),
-            params![role, state.name(), l.now_text()],
+            params![role, state.name(), l.now_text(), generation],
         )
         .map_err(db)?;
-    Ok(())
+    Ok(written > 0)
 }
 
 /// Records what the runner sees of each lease holder's turn, so the busy hold and W3 read the
@@ -202,16 +215,17 @@ pub fn feed_states(l: &Ledger) -> Res<()> {
     };
     let mut st = l
         .conn
-        .prepare("SELECT role_key, holder_session_id FROM leases WHERE state = 'active' AND holder_session_id IS NOT NULL")
+        .prepare("SELECT role_key, holder_session_id, generation FROM leases WHERE state = 'active' AND holder_session_id IS NOT NULL")
         .map_err(db)?;
-    let holders: Vec<(String, String)> = st
-        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+    let holders: Vec<(String, String, i64)> = st
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
         .map_err(db)?
         .collect::<Result<_, _>>()
         .map_err(db)?;
-    for (role, session) in holders {
+    for (role, session, generation) in holders {
         if let Some((_, state)) = seen.iter().find(|(s, _)| *s == session) {
-            set_state(l, &role, *state)?;
+            // The generation of the session that was seen: a rotation since then drops the word.
+            set_state_of(l, &role, *state, generation)?;
         }
     }
     Ok(())

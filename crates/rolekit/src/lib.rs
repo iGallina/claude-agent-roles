@@ -7,6 +7,7 @@ pub mod cli;
 pub mod clock;
 pub mod db;
 pub mod desk;
+pub mod digest;
 pub mod doctor;
 pub mod door;
 pub mod door_cli;

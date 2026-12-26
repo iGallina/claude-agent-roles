@@ -1,0 +1,132 @@
+{
+ "config": {
+  "repos": {
+   "widgets": "example-org/widgets"
+  }
+ },
+ "rows": [
+  {
+   "id": "m1",
+   "at": 1700000100.0,
+   "from": "worker-a",
+   "scope": "alpha",
+   "task": "job-a",
+   "kind": "decision",
+   "result": null,
+   "text": "Choose a colour\nRed or blue",
+   "path": "/store/payloads/m1.md",
+   "from_tick": 0
+  },
+  {
+   "id": "m2",
+   "at": 1700000160.0,
+   "from": "worker-a",
+   "scope": "beta",
+   "task": "job-b",
+   "kind": "blocked",
+   "result": null,
+   "text": "Need a key",
+   "path": "/store/payloads/m2.md",
+   "from_tick": 1
+  },
+  {
+   "id": "m3",
+   "at": 1700000220.0,
+   "from": "worker-a",
+   "scope": "alpha",
+   "task": "job-c",
+   "kind": "decision",
+   "result": null,
+   "text": "Choose a size",
+   "path": "/store/payloads/m3.md",
+   "from_tick": 1
+  },
+  {
+   "id": "m4",
+   "at": 1700003640.0,
+   "from": "worker-a",
+   "scope": "beta",
+   "task": "job-b",
+   "kind": "answer",
+   "result": null,
+   "text": "The key is in the vault",
+   "path": "/store/payloads/m4.md",
+   "from_tick": 12
+  }
+ ],
+ "ticks": [
+  1700000100.0,
+  1700000400.0,
+  1700000700.0,
+  1700001000.0,
+  1700001300.0,
+  1700001600.0,
+  1700001900.0,
+  1700002200.0,
+  1700002500.0,
+  1700002800.0,
+  1700003100.0,
+  1700003400.0,
+  1700003700.0,
+  1700004000.0,
+  1700004300.0,
+  1700004600.0,
+  1700004900.0,
+  1700005200.0,
+  1700005500.0,
+  1700005800.0,
+  1700006100.0,
+  1700006400.0,
+  1700006700.0,
+  1700007000.0,
+  1700007300.0,
+  1700007600.0,
+  1700007900.0,
+  1700008200.0,
+  1700008500.0,
+  1700008800.0,
+  1700009100.0,
+  1700009400.0,
+  1700009700.0,
+  1700010000.0,
+  1700010300.0,
+  1700010600.0,
+  1700010900.0,
+  1700011200.0,
+  1700011500.0,
+  1700011800.0,
+  1700012100.0,
+  1700012400.0,
+  1700012700.0,
+  1700013000.0,
+  1700013300.0,
+  1700013600.0,
+  1700013900.0,
+  1700014200.0,
+  1700014500.0
+ ],
+ "busy": [],
+ "model": null,
+ "actions": [
+  {
+   "tick": 2,
+   "act": "waiting",
+   "task": "job-c",
+   "kind": "decision"
+  }
+ ],
+ "expected": [
+  {
+   "at": 1700000100.0,
+   "text": "Digest: 1 item(s). Full list: digest/current.md\nNow:\n- [decision] job-a (alpha) \u2192 Choose a colour \u00b7 /store/payloads/m1.md \u00b7 id item-1\n"
+  },
+  {
+   "at": 1700000400.0,
+   "text": "Digest: 2 item(s). Full list: digest/current.md\nNow:\n- [blocked] job-b (beta) \u2192 Need a key \u00b7 /store/payloads/m2.md \u00b7 id item-2\n- [decision] job-c (alpha) \u2192 Choose a size \u00b7 /store/payloads/m3.md \u00b7 id item-3\n"
+  },
+  {
+   "at": 1700003700.0,
+   "text": "Digest: 2 item(s). Full list: digest/current.md\nSecond call (no answer 60 min after the first):\n- [decision] job-a (alpha) \u2192 Choose a colour \u00b7 /store/payloads/m1.md \u00b7 id item-1\nNow:\n- [answer] job-b (beta) \u2192 The key is in the vault \u00b7 /store/payloads/m4.md \u00b7 id item-4\n"
+  }
+ ]
+}

@@ -92,6 +92,29 @@ pub(crate) fn text(
     t
 }
 
+/// MSG-1: a session that starts with the row as its prompt (`delegate`) has the row: the delivery
+/// record and `delivered`, in the transaction of the caller.
+pub(crate) fn started_with(l: &Ledger, m: &Msg, lease: &leases::Lease) -> Res<()> {
+    l.conn
+        .execute(
+            "INSERT INTO message_records (message_id, record, role_key, generation, scope, at) VALUES (?1,'delivery',?2,?3,?4,?5)",
+            params![m.id, lease.role_key, lease.generation, lease.scope, l.now_text()],
+        )
+        .map_err(db)?;
+    l.conn
+        .execute(
+            "UPDATE messages SET status = 'delivered' WHERE id = ?1 AND status = 'queued'",
+            [m.id],
+        )
+        .map_err(db)?;
+    l.events.record(
+        "delivered",
+        &m.scope,
+        &format!("row {} to {}", m.id, lease.role_key),
+    );
+    Ok(())
+}
+
 /// The generation of the holder that already got a `delivered` row.
 fn delivered_to_generation(l: &Ledger, id: i64) -> Res<Option<i64>> {
     l.conn
@@ -260,7 +283,8 @@ fn run_set(
             l.conn
                 .execute(
                     "INSERT INTO message_records (message_id, record, role_key, generation, scope, at) VALUES (?1,'delivery',?2,?3,?4,?5)
-                     ON CONFLICT(message_id, record) DO UPDATE SET role_key = excluded.role_key, generation = excluded.generation, at = excluded.at",
+                     ON CONFLICT(message_id, record) DO UPDATE SET role_key = excluded.role_key, generation = excluded.generation, at = excluded.at,
+                       first_at = COALESCE(message_records.first_at, message_records.at)",
                     params![m.id, to, lease.generation, lease.scope, l.now_text()],
                 )
                 .map_err(db)?;

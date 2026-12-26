@@ -220,6 +220,13 @@ impl LeaseStore for SqlLeases<'_> {
                 ..old
             };
             self.insert(&new)?;
+            // The link that makes two generations one tenure: a respawn has none.
+            self.conn
+                .execute(
+                    "UPDATE leases SET rotated_from = ?3 WHERE role_key = ?1 AND generation = ?2",
+                    params![role_key, new.generation as i64, old.generation as i64],
+                )
+                .map_err(db)?;
             self.event(
                 "lease_rotated",
                 &new.scope,
@@ -387,7 +394,8 @@ impl MessageStore for SqlMessages<'_> {
                     "INSERT INTO message_records (message_id, record, role_key, generation, scope, at)
                      VALUES (?1, 'delivery', ?2, ?3, ?4, ?5)
                      ON CONFLICT(message_id, record) DO UPDATE SET role_key = excluded.role_key,
-                        generation = excluded.generation, scope = excluded.scope, at = excluded.at",
+                        generation = excluded.generation, scope = excluded.scope, at = excluded.at,
+                        first_at = COALESCE(message_records.first_at, message_records.at)",
                     params![m.id as i64, to.role_key, to.generation as i64, to.scope, self.now],
                 )?;
                 self.conn.execute(

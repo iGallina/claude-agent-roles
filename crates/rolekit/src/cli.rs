@@ -406,6 +406,9 @@ fn run(args: &[String]) -> Res<i32> {
     if let Some(result) = crate::receipt::cli::dispatch(cmd, rest, &home) {
         return result;
     }
+    if let Some(result) = crate::digest::cli::dispatch(cmd, rest) {
+        return result;
+    }
     if let Some(result) = crate::triage::cli::dispatch(cmd, rest, &home) {
         return result;
     }

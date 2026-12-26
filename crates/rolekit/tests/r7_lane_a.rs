@@ -64,6 +64,8 @@ fn ingest_writes_one_row_and_a_repeat_writes_none() {
     set_child(&b);
     let args = [
         "ingest",
+        "--generation",
+        "1",
         "--from-role",
         CHILD,
         "--kind",
@@ -105,7 +107,15 @@ fn ingest_is_an_operator_command() {
     let id = set_child(&b);
     let r = b.run_at(
         common::T0,
-        &["ingest", "--from-role", CHILD, "--kind", "notification"],
+        &[
+            "ingest",
+            "--from-role",
+            CHILD,
+            "--kind",
+            "notification",
+            "--generation",
+            "1",
+        ],
         &[("ROLEKIT_SESSION", &id)],
     );
     assert_eq!(r.code, 2, "{}", r.err);
@@ -115,7 +125,15 @@ fn ingest_is_an_operator_command() {
 fn ingest_refuses_an_unknown_kind() {
     let b = Box_::sandbox();
     set_child(&b);
-    let r = b.run(&["ingest", "--from-role", CHILD, "--kind", "nonsense"]);
+    let r = b.run(&[
+        "ingest",
+        "--from-role",
+        CHILD,
+        "--kind",
+        "nonsense",
+        "--generation",
+        "1",
+    ]);
     assert_eq!(r.code, 2, "{}", r.err);
 }
 
@@ -134,6 +152,8 @@ fn a_home_table_makes_a_ride_row_wait() {
     .unwrap();
     let r = b.run(&[
         "ingest",
+        "--generation",
+        "1",
         "--from-role",
         CHILD,
         "--kind",
@@ -154,9 +174,15 @@ fn state_holds_a_now_row_until_the_turn_ends() {
     let owner = agent(&b);
     let r = b.run(&["set", OWNER, &owner, "--name", "P", "--desc", "d"]);
     assert_eq!(r.code, 0, "{}", r.err);
-    assert_eq!(b.run(&["state", OWNER, "running"]).code, 0);
+    assert_eq!(
+        b.run(&["state", OWNER, "running", "--generation", "1"])
+            .code,
+        0
+    );
     let r = b.run(&[
         "ingest",
+        "--generation",
+        "1",
         "--from-role",
         CHILD,
         "--kind",
@@ -166,9 +192,16 @@ fn state_holds_a_now_row_until_the_turn_ends() {
     ]);
     assert_eq!(r.code, 0, "{}", r.err);
     assert_eq!(b.run(&["deliver"]).out.trim(), "delivered 0");
-    assert_eq!(b.run(&["state", OWNER, "idle"]).code, 0);
+    assert_eq!(
+        b.run(&["state", OWNER, "idle", "--generation", "1"]).code,
+        0
+    );
     assert_eq!(b.run(&["deliver"]).out.trim(), "delivered 1");
-    assert_eq!(b.run(&["state", OWNER, "napping"]).code, 1);
+    assert_eq!(
+        b.run(&["state", OWNER, "napping", "--generation", "1"])
+            .code,
+        1
+    );
 }
 
 #[test]
@@ -206,7 +239,15 @@ fn a_bad_home_table_is_one_alarm_and_the_neutral_table() {
     let r = b.run(&["set", OWNER, &owner, "--name", "P", "--desc", "d"]);
     assert_eq!(r.code, 0, "{}", r.err);
     std::fs::write(b.path().join("wake-table.json"), "{typo").unwrap();
-    let r = b.run(&["ingest", "--from-role", CHILD, "--kind", "notification"]);
+    let r = b.run(&[
+        "ingest",
+        "--from-role",
+        CHILD,
+        "--kind",
+        "notification",
+        "--generation",
+        "1",
+    ]);
     assert_eq!(r.code, 0, "{}", r.err);
     let r = b.run(&["deliver"]);
     assert_eq!(r.code, 0, "{}", r.err);

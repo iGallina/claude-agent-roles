@@ -1,0 +1,99 @@
+{
+ "config": {
+  "repos": {
+   "widgets": "example-org/widgets"
+  }
+ },
+ "rows": [
+  {
+   "id": "m1",
+   "at": 1700000100.0,
+   "from": "worker-a",
+   "scope": "alpha",
+   "task": "job-a",
+   "kind": "blocked",
+   "result": null,
+   "text": "Tests red",
+   "path": "/store/payloads/m1.md",
+   "from_tick": 0
+  },
+  {
+   "id": "m2",
+   "at": 1700000100.0,
+   "from": "worker-a",
+   "scope": "alpha",
+   "task": "job-a",
+   "kind": "error",
+   "result": null,
+   "text": "Runner crashed",
+   "path": "/store/payloads/m2.md",
+   "from_tick": 0
+  },
+  {
+   "id": "m3",
+   "at": 1700000160.0,
+   "from": "worker-a",
+   "scope": "beta",
+   "task": "job-b",
+   "kind": "decision",
+   "result": null,
+   "text": "Pick a name",
+   "path": "/store/payloads/m3.md",
+   "from_tick": 1
+  },
+  {
+   "id": "m4",
+   "at": 1700000220.0,
+   "from": "worker-a",
+   "scope": "beta",
+   "task": null,
+   "kind": "urgent",
+   "result": null,
+   "text": "Disk full",
+   "path": "/store/payloads/m4.md",
+   "from_tick": 1
+  }
+ ],
+ "ticks": [
+  1700000100.0,
+  1700000400.0,
+  1700000700.0,
+  1700001000.0,
+  1700001300.0,
+  1700001600.0,
+  1700001900.0,
+  1700002200.0,
+  1700002500.0,
+  1700002800.0,
+  1700003100.0,
+  1700003400.0,
+  1700003700.0,
+  1700004000.0,
+  1700004300.0,
+  1700004600.0,
+  1700004900.0,
+  1700005200.0,
+  1700005500.0
+ ],
+ "busy": [],
+ "model": "join_by_task",
+ "actions": [],
+ "expected": [
+  {
+   "at": 1700000100.0,
+   "text": "Digest: 2 item(s). Full list: digest/current.md\nNow:\n- [blocked error] job-a (alpha) \u2192 Tests red \u00b7 /store/payloads/m1.md \u00b7 /store/payloads/m2.md \u00b7 id item-1 item-2\n"
+  },
+  {
+   "at": 1700000400.0,
+   "text": "Digest: 2 item(s). Full list: digest/current.md\nNow:\n- [decision] job-b (beta) \u2192 Pick a name \u00b7 /store/payloads/m3.md \u00b7 id item-3\n- [urgent] Disk full (beta) \u2192 Disk full \u00b7 /store/payloads/m4.md \u00b7 id item-4\n"
+  },
+  {
+   "at": 1700003700.0,
+   "text": "Digest: 1 item(s). Full list: digest/current.md\nSecond call (no answer 60 min after the first):\n- [blocked] job-a (alpha) \u2192 Tests red \u00b7 /store/payloads/m1.md \u00b7 id item-1\n"
+  },
+  {
+   "at": 1700004000.0,
+   "text": "Digest: 1 item(s). Full list: digest/current.md\nSecond call (no answer 60 min after the first):\n- [decision] job-b (beta) \u2192 Pick a name \u00b7 /store/payloads/m3.md \u00b7 id item-3\n"
+  }
+ ]
+}
