@@ -178,6 +178,9 @@ class World:
             reds.append("lease: a role has two active leases")
         if self.store("PRAGMA integrity_check") != [("ok",)]:
             reds.append("store: integrity_check is not ok")
+        running = sum(r.startswith("running") for r in reds)
+        if not quiet and running:
+            self.not_judged = running
         return reds if quiet else [r for r in reds if not r.startswith("running")]
 
     def oldest(self):

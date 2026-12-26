@@ -96,6 +96,15 @@ def main(argv):
                 append(d, "receipts.jsonl", dict(rec, seq=rec["seq"] + 1))
             a["status"] = "running"
             save(d, agents)
+    elif verb == "run":
+        labels = dict(argv[i + 1].split("=", 1) for i, x in enumerate(argv) if x == "--label")
+        with locked(d):
+            agents = load(d)
+            new = f"00000000-0000-4000-9000-{len(agents):012d}"
+            agents.append({"id": new, "name": "child", "status": "idle", "labels": labels,
+                           "workspace_labelled": True})
+            save(d, agents)
+        print(json.dumps({"agentId": new}))
     elif verb in ("archive", "agent"):
         target = argv[2] if verb == "agent" else argv[-1]
         append(d, "mutations.jsonl", {"agent": target, "verb": verb})

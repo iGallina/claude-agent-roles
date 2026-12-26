@@ -31,6 +31,7 @@ def play_day(w, a, digest=False):
     step = 0.0
     w.sent = 0
     refused = 0
+    ticked, w.ticks = [0.0], []
 
     def pass_():
         nonlocal seen
@@ -41,6 +42,9 @@ def play_day(w, a, digest=False):
         times["deliver"] = max(times["deliver"], w.run("deliver")[3])
         if digest:
             w.run("digest", "tick")
+        elif a.scale == 1 and w.now - ticked[0] >= 3600:
+            ticked[0] = w.now
+            w.ticks.append(w.run("tick")[0])
         got = w.receipts()
         for r in got[seen:]:
             busy[r["agent"]] = w.now + w.rng.uniform(60, 600)
@@ -72,11 +76,13 @@ def day(a):
     n, refused, slowest = play_day(w, a)
     reds = w.judge(quiet=True)
     oldest = w.oldest()
+    if any(w.ticks):
+        reds.append(f"time: {sum(map(bool, w.ticks))} tick calls exited non-zero")
     if a.scale == 1 and oldest >= bars.OLDEST_ROW_MAX_S:
         reds.append(f"time: oldest row waited {oldest / 60:.0f} min")
     if slowest >= bars.DELIVER_MAX_S:
         reds.append("time: deliver over 60 s")
-    return reds, f"{n} messages, {refused} refused, oldest {oldest / 60:.0f} min, slowest deliver {slowest:.1f} s"
+    return reds, f"{n} messages, {refused} refused, oldest {oldest / 60:.0f} min, slowest deliver {slowest:.1f} s, {len(w.ticks)} ticks"
 
 
 def digest(a):
@@ -295,6 +301,38 @@ def all_errors(a):
     return reds, f"{into_error} of {len(w.accepted)} rows were sent to a holder in error; {changed} calls changed an agent"
 
 
+def child_in_error(a):
+    """Suspect 4 and the pool limit: a pool of 2, then one spawned child stays in `error` for 8 ticks."""
+    w = World(a, "suspect4", senders=1)
+    brief = os.path.join(w.dir, "brief.md")
+    with open(brief, "w") as f:
+        f.write("synthetic brief. done when: true\n")
+    w.must("pool", "upsert", "default", "--provider", "default", "--scope", "default", "--wip-limit", "2")
+    spawns = [w.run("spawn", "--role", f"task-worker+child{i}", "--brief", brief)[0] for i in range(3)]
+    reds = [] if spawns == [0, 0, spawns[2]] and spawns[2] else [f"pool: three spawns on a limit of 2 exited {spawns}"]
+
+    def runs():
+        return stub.lines(w.stub, "calls.jsonl").count("run")
+
+    before, most = runs(), 0
+    for _ in range(8):
+        w.now += 300
+        with stub.locked(w.stub):
+            agents = stub.load(w.stub)
+            for x in agents:
+                if x["labels"].get("role") == "task-worker+child0":
+                    x["status"] = "error"
+            stub.save(w.stub, agents)
+        w.run("tick")
+        most = max(most, w.store("SELECT count(*) FROM leases WHERE state='active' AND role_key LIKE 'task-worker+child%'")[0][0])
+    made = runs() - before
+    if most > 2:
+        reds.append(f"pool: {most} active children on a limit of 2")
+    if made > 1:
+        reds.append(f"replaced: the child in error got {made} replacements in 8 ticks, with no cap")
+    return reds, f"third spawn on a limit of 2 exited {spawns[2]}; {made} replacements in 8 ticks; at most {most} active children"
+
+
 SCENARIOS = {
     "faults": ("oracle", faults),
     "determinism": ("oracle", determinism),
@@ -310,6 +348,7 @@ SCENARIOS = {
     "agents": ("time", many_agents),
     "agents-real-latency": ("time", lambda a: many_agents(a, REAL_LATENCY, "agents-real")),
     "agents-300": ("time", lambda a: many_agents(argparse.Namespace(**dict(vars(a), agents=300)), None, "agents-300")),
+    "suspect4-child-error": ("safety", child_in_error),
     "errors-2h": ("safety", all_errors),
     "day-10x": ("safety", lambda a: day_at(a, 10)),
     "day-50x": ("safety", lambda a: day_at(a, 50)),
@@ -334,7 +373,10 @@ def main():
         bar, fn = SCENARIOS[name]
         start = time.monotonic()
         try:
+            World.not_judged = 0
             reds, info = fn(a)
+            if World.not_judged:
+                info += f" [running-turn receipts not judged here: {World.not_judged}]"
             verdict = "FAIL" if reds else "PASS"
         except Exception as e:  # a scenario that cannot run is neither green nor red
             reds, info, verdict = [], f"{type(e).__name__}: {e}", "ERROR"
