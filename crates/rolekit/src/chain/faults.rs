@@ -300,3 +300,50 @@ fn a_failed_turn_that_arrives_as_a_stall_row_still_stops_the_child() {
         crate::runner::Agent::Archived
     );
 }
+
+#[test]
+fn chain_cancel_stops_a_child_that_is_at_work() {
+    let w = World::new();
+    let who = owner(&w);
+    let busy = Busy {
+        fake: &w.fake,
+        spawned: &|_| {},
+        stuck: false,
+    };
+    let l = Ledger {
+        runner: &busy,
+        ..w.at(T0)
+    };
+    start(&l, &spec()).unwrap();
+    let child = holder(&w, "worker+c1").unwrap();
+    super::cancel::cancel(&l, "c1", &who).unwrap();
+    assert_eq!(
+        w.fake.inspect(&child).unwrap(),
+        crate::runner::Agent::Archived
+    );
+}
+
+#[test]
+fn chain_cancel_names_a_child_that_it_could_not_stop() {
+    let w = World::new();
+    let who = owner(&w);
+    let busy = Busy {
+        fake: &w.fake,
+        spawned: &|_| {},
+        stuck: true,
+    };
+    let l = Ledger {
+        runner: &busy,
+        ..w.at(T0)
+    };
+    start(&l, &spec()).unwrap();
+    let child = holder(&w, "worker+c1").unwrap();
+    let e = super::cancel::cancel(&l, "c1", &who).unwrap_err();
+    assert_ne!(e.code, 0);
+    assert!(
+        e.msg
+            .contains(&format!("the session {child} is still live")),
+        "{}",
+        e.msg
+    );
+}

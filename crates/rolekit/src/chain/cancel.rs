@@ -1,10 +1,12 @@
-//! `chain cancel`: the owner stops a chain and the child it left running. It reads the columns of
+//! `chain cancel`: the owner stops a chain and the child it left running, also in the middle of a
+//! turn. It reads the columns of
 //! the chain only, so it also works for a spec that does not parse.
 use super::chain_role;
 use super::moves::{busy, write};
-use crate::error::Res;
+use crate::error::{ERR, Fail, Res};
 use crate::leases::{self, Lease};
 use crate::ledger::{Ledger, db, refuse};
+use crate::runner::still_live;
 use rusqlite::{OptionalExtension, params};
 
 /// Retires and archives every child of chain `id`, closes their unread rows and marks the chain
@@ -55,8 +57,16 @@ pub(super) fn cancel(l: &Ledger, id: &str, who: &Lease) -> Res<()> {
         Ok(sessions)
     })?
     .ok_or_else(busy)?;
-    for session in sessions {
-        let _ = l.runner.archive(&session);
+    // A child may be in a turn: only the forced archive stops it.
+    let left: Vec<String> = sessions
+        .iter()
+        .filter_map(|session| still_live(session, l.runner.discard(session)))
+        .collect();
+    if left.is_empty() {
+        return Ok(());
     }
-    Ok(())
+    Err(Fail {
+        code: ERR,
+        msg: format!("chain {id} is cancelled, but {}", left.join("; ")),
+    })
 }
