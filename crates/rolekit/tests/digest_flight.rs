@@ -67,7 +67,11 @@ fn a_row_added_during_the_send_goes_in_the_next_digest() {
     tick(&conn, &Config::default(), T0 + 60.0, None, &mut host).unwrap();
     assert_eq!(host.sent.len(), 2, "{:?}", host.sent);
     assert!(host.sent[1].1.contains("arrived during the send"));
-    assert!(!host.sent[1].1.contains("first words"), "{}", host.sent[1].1);
+    assert!(
+        !host.sent[1].1.contains("first words"),
+        "{}",
+        host.sent[1].1
+    );
     assert_ne!(host.sent[0].0, host.sent[1].0);
 }
 
@@ -119,7 +123,14 @@ fn a_failed_send_waits_and_the_alarm_names_the_last_error_line() {
     put(&conn, dir.path(), "first", T0, "first words");
     let mut host = Down::default();
     for minute in 0..10 {
-        tick(&conn, &Config::default(), T0 + 60.0 * f64::from(minute), None, &mut host).unwrap();
+        tick(
+            &conn,
+            &Config::default(),
+            T0 + 60.0 * f64::from(minute),
+            None,
+            &mut host,
+        )
+        .unwrap();
     }
     assert_eq!(host.1, 1, "no retry inside ten minutes");
     let alarm = &host.0.iter().find(|s| s.1 == Route::Plain).unwrap().0;

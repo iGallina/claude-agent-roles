@@ -394,7 +394,10 @@ mod tests {
             [],
         )
         .unwrap();
-        assert_eq!(get_pool(&conn, "pool-a").unwrap().unwrap().active_wip, before);
+        assert_eq!(
+            get_pool(&conn, "pool-a").unwrap().unwrap().active_wip,
+            before
+        );
         assert_eq!(list_pools(&conn).unwrap()[0].active_wip, before);
     }
 
