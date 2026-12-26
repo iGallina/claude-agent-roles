@@ -1,9 +1,10 @@
 //! Lifecycle's `LeaseStore` and `MessageStore` over the ledger tables `leases` and `messages`
 //! (one store, `db.rs`). Each method is one statement or one `BEGIN IMMEDIATE` transaction.
+use crate::digest::watch::Record;
 use crate::error::Res;
 use crate::ledger::db;
 use crate::lifecycle::model::*;
-use crate::lifecycle::observe::{FileInputs, ShellDoneWhen};
+use crate::lifecycle::observe::{Failure, FileInputs, ShellDoneWhen};
 use crate::state::{Kind, Roster};
 use rusqlite::{Connection, OptionalExtension, params};
 
@@ -476,6 +477,24 @@ impl crate::lifecycle::observe::Observer for Observation<'_> {
             context_used: detail.context_size,
             can_take_turn: live && detail.turn_healthy && !failed,
         })
+    }
+
+    fn failure(&self, session: &str) -> Failure {
+        if self.runner.capabilities().adapter != "paseo" {
+            return Failure::Other;
+        }
+        // `paseo` says only `error`; the transcript of the session names a usage limit.
+        match self
+            .runner
+            .view(session)
+            .ok()
+            .flatten()
+            .and_then(|v| v.records)
+        {
+            Some(r) if r.iter().any(|x| matches!(x, Record::LimitStop)) => Failure::Limit,
+            Some(_) => Failure::Other,
+            None => Failure::Unknown,
+        }
     }
 }
 

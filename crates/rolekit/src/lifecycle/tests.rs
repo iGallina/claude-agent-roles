@@ -419,3 +419,49 @@ fn a_refused_archive_of_the_old_holder_is_reported() {
     assert!(line.contains("s-old is still live"), "{line}");
     assert!(line.contains("daemon gone"), "{line}");
 }
+
+fn tick_lines(w: &World) -> Vec<String> {
+    tick(&w.deps(), &Policy::new(1000)).unwrap().lines
+}
+
+#[test]
+fn a_usage_limit_or_an_unknown_failure_holds_the_role_with_one_alarm() {
+    use crate::lifecycle::observe::Failure;
+    for (why, told) in [
+        (Failure::Limit, "usage limit"),
+        (Failure::Unknown, "turn failed, cause unknown"),
+    ] {
+        let w = World::new();
+        let a = w.bind("pm+x", Some("am+x"), Kind::Perennial, None);
+        w.obs.cannot_take_turn(&a);
+        w.obs.set_failure(&a, why);
+        assert_eq!(tick_lines(&w), vec![format!("ALARM pm+x held ({told})")]);
+        assert!(tick_lines(&w).is_empty());
+        assert_eq!(w.leases.current("pm+x").unwrap().generation, 1);
+        // A second episode raises its own alarm.
+        w.obs.recover(&a);
+        assert!(tick_lines(&w).is_empty());
+        w.obs.cannot_take_turn(&a);
+        w.obs.set_failure(&a, why);
+        assert_eq!(tick_lines(&w).len(), 1);
+    }
+}
+
+#[test]
+fn another_failure_gets_one_replacement_and_then_the_owner_decides() {
+    let w = World::new();
+    let a = w.bind("pm+x", Some("am+x"), Kind::Perennial, None);
+    w.obs.cannot_take_turn(&a);
+    assert_eq!(
+        tick_lines(&w),
+        vec!["ROTATED pm+x generation 2 (cannot-take-turn)"]
+    );
+    let b = w.leases.current("pm+x").unwrap().holder_session_id;
+    w.obs.cannot_take_turn(&b);
+    assert_eq!(
+        tick_lines(&w),
+        vec!["ALARM pm+x held (turn failed after one replacement, the owner decides)"]
+    );
+    assert!(tick_lines(&w).is_empty());
+    assert_eq!(w.leases.current("pm+x").unwrap().generation, 2);
+}

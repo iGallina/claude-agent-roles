@@ -45,7 +45,8 @@ class World:
     """One sandbox: a home, a rolekit store, a stub paseo and the record of what was accepted."""
 
     def __init__(self, a, name, runner="paseo", listed=0, fault=None, latency=None, roles=ROLES,
-                 senders=8):
+                 senders=8, parent=None):
+        self.parent = parent
         self.bin, self.rng = a.bin, random.Random(f"{a.seed}:{name}")
         self.dir = tempfile.mkdtemp(prefix=f"{name}-", dir=a.out)
         self.stub = os.path.join(self.dir, "stub")
@@ -97,7 +98,8 @@ class World:
             stub.save(self.stub, self.agents)
 
     def set_holder(self, role, agent):
-        self.must("set", role, agent, "--name", role, "--desc", "synthetic")
+        parent = ["--parent", self.parent] if self.parent else []
+        self.must("set", role, agent, "--name", role, "--desc", "synthetic", *parent)
         self.holders.setdefault(role, []).append(
             {"agent": agent, "from_seq": len(self.receipts()), "to_seq": None})
 

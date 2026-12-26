@@ -333,7 +333,71 @@ def child_in_error(a):
     return reds, f"third spawn on a limit of 2 exited {spawns[2]}; {made} replacements in 8 ticks; at most {most} active children"
 
 
+def transcripts(w, kind):
+    """What a Claude session leaves on disk after a failed turn. `unknown` leaves nothing."""
+    if kind == "unknown":
+        return
+    home = w.env["HOME"]
+    record, project = os.path.join(home, ".paseo", "agents", "alpha"), os.path.join(home, ".claude", "projects", "-work-alpha")
+    os.makedirs(record, exist_ok=True)
+    os.makedirs(project, exist_ok=True)
+    fail = {"type": "assistant", "isApiErrorMessage": True, "timestamp": "2026-01-05T00:00:01Z",
+            "error": "rate_limit" if kind == "limit" else "server_error",
+            "message": {"model": "<synthetic>", "content": [{"type": "text", "text": "synthetic failure"}]}}
+    ask = {"type": "user", "timestamp": "2026-01-05T00:00:00Z", "uuid": "u1", "message": {"content": "synthetic prompt"}}
+    for x in stub.load(w.stub):
+        with open(os.path.join(record, x["id"] + ".json"), "w") as f:
+            json.dump({"cwd": "/work/alpha", "persistence": {"sessionId": x["id"]}}, f)
+        with open(os.path.join(project, x["id"] + ".jsonl"), "w") as f:
+            f.write(json.dumps(ask) + "\n" + json.dumps(fail) + "\n")
+
+
+def parented_errors(a, kind):
+    """11 parented holders and 2 spawned children in `error` for two simulated hours."""
+    w = World(a, f"errors-{kind}", listed=20, parent=ROLES[0])
+    brief = os.path.join(w.dir, "brief.md")
+    with open(brief, "w") as f:
+        f.write("synthetic brief. done when: true\n")
+    w.must("pool", "upsert", "default", "--provider", "default", "--scope", "default", "--wip-limit", "2")
+    for i in range(2):
+        w.must("spawn", "--role", f"task-worker+child{i}", "--brief", brief)
+
+    def calls(verb):
+        return stub.lines(w.stub, "calls.jsonl").count(verb)
+
+    def archived():
+        # The stub keeps an archived agent live, so `tick` closes it again: count sessions, not calls.
+        return {m["agent"] for m in stub.lines(w.stub, "mutations.jsonl") if m["verb"] == "archive"}
+
+    runs, before, out, errors = calls("run"), archived(), [], []
+    for _ in range(24):
+        w.now += 300
+        w.status("error")
+        transcripts(w, kind)
+        code, stdout, stderr, _ = w.run("tick")
+        out += stdout.splitlines()
+        errors += stderr.splitlines() + ([f"tick exited {code}"] if code else [])
+    with open(os.path.join(w.dir, "tick.stderr"), "w") as f:
+        f.write("\n".join(errors) + "\n")
+    holders = w.store("SELECT role_key, max(generation) - min(generation), max(generation) FROM leases GROUP BY role_key")
+    runs, archives = calls("run") - runs, len(archived() - before)
+    allowed = 1 if kind == "other" else 0
+    reds = [f"rotated: {k} got {n} replacements" for k, n, _ in holders if n > allowed]
+    if runs > allowed * len(holders) or archives > allowed * len(holders):
+        reds.append(f"calls: {runs} run and {archives} sessions archived for {len(holders)} holders")
+    for k, _, _ in holders:
+        alarms = sum(line.startswith(f"ALARM {k} ") for line in out)
+        if alarms != 1:
+            reds.append(f"alarm: {k} had {alarms} alarms")
+    if errors:
+        reds.append(f"stderr: {len(errors)} lines, first: {errors[0][:200]}")
+    return reds, f"{len(holders)} holders, {runs} run, {archives} sessions archived, {sum(x.startswith('ALARM') for x in out)} alarms"
+
+
 SCENARIOS = {
+    "errors-2h-limit": ("safety", lambda a: parented_errors(a, "limit")),
+    "errors-2h-other": ("safety", lambda a: parented_errors(a, "other")),
+    "errors-2h-unknown": ("safety", lambda a: parented_errors(a, "unknown")),
     "faults": ("oracle", faults),
     "determinism": ("oracle", determinism),
     "day": ("safety", day),

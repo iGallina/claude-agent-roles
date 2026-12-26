@@ -2,11 +2,15 @@
 use super::archive::archive_role;
 use super::archive::closer;
 use super::model::*;
-use super::observe::Policy;
+use super::observe::{Failure, Policy};
 use super::rotate::{Deps, recover, rotate_cold};
 use crate::error::Res;
 use crate::runner::Agent;
 use crate::state::Kind;
+
+/// Marks on one generation of a role: it had its one replacement, and its hold is told.
+const REPLACED: &str = "replaced";
+const HELD: &str = "held";
 
 #[derive(Debug, Default)]
 pub struct TickReport {
@@ -62,6 +66,26 @@ pub fn tick(d: &Deps, policy: &Policy) -> Res<TickReport> {
         if of_chain {
             continue;
         }
+        let generation = lease.generation;
+        // A usage limit is no reason to rotate, and an unknown cause is not guessed: hold the role
+        // with one alarm. Any other failure gets one replacement, then the owner decides.
+        if !obs.can_take_turn {
+            let why = match d.obs.failure(sid) {
+                Failure::Limit => Some("usage limit"),
+                Failure::Unknown => Some("turn failed, cause unknown"),
+                Failure::Other if d.state.mark(key, generation, REPLACED) => None,
+                Failure::Other => Some("turn failed after one replacement, the owner decides"),
+            };
+            if let Some(why) = why {
+                if d.state.mark(key, generation, HELD) {
+                    r.lines.push(format!("ALARM {key} held ({why})"));
+                }
+                continue;
+            }
+        } else if d.state.marked(key, generation, HELD) && d.obs.failure(sid) != Failure::Limit {
+            // The episode is over: the next one raises its own alarm.
+            d.state.unmark(key, generation, HELD);
+        }
         let reason = if !obs.can_take_turn {
             Some(("cannot-take-turn", false))
         } else if obs.context_used > policy.budget_for(key) {
@@ -71,9 +95,14 @@ pub fn tick(d: &Deps, policy: &Policy) -> Res<TickReport> {
         };
         if let Some((why, healthy)) = reason {
             match rotate_cold(d, key, lease.generation, healthy) {
-                Ok(n) => r
-                    .lines
-                    .push(format!("ROTATED {key} generation {} ({why})", n.generation)),
+                Ok(n) => {
+                    // The replacement of a failed holder is never replaced for failing.
+                    if !healthy {
+                        d.state.mark(key, n.generation, REPLACED);
+                    }
+                    r.lines
+                        .push(format!("ROTATED {key} generation {} ({why})", n.generation));
+                }
                 // A concurrent rotation already replaced this holder.
                 Err(e) if e.code == REFUSED => r.lines.push(format!("SKIPPED {key}: {e}")),
                 Err(e) => r.errors.push(format!("{key}: {e}")),

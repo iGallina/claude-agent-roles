@@ -11,8 +11,23 @@ pub struct Obs {
     pub can_take_turn: bool,
 }
 
+/// Why a live holder cannot take a turn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Failure {
+    /// A usage limit: a new session would hit it too.
+    Limit,
+    /// The adapter cannot say: never guess, hold the role.
+    Unknown,
+    /// Any other failed turn.
+    Other,
+}
+
 pub trait Observer {
     fn observe(&self, session: &str) -> Res<Obs>;
+    /// The cause, asked only of a holder that cannot take a turn.
+    fn failure(&self, _session: &str) -> Failure {
+        Failure::Other
+    }
 }
 
 /// Roster thresholds. Data, not code: one context budget for each role type, with a default.
@@ -56,6 +71,10 @@ pub trait RoleState {
     fn pool_labels(&self, _role_key: &str) -> Vec<String> {
         Vec::new()
     }
+    /// Set the mark `what` on one generation of a role. True only for the call that set it.
+    fn mark(&self, role_key: &str, generation: u64, what: &str) -> bool;
+    fn marked(&self, role_key: &str, generation: u64, what: &str) -> bool;
+    fn unmark(&self, role_key: &str, generation: u64, what: &str);
     /// Store the first text of a new holder as its prompt file and return the path (empty: none).
     fn write_prompt(&self, _role_key: &str, _generation: u64, _text: &str) -> String {
         String::new()
@@ -165,7 +184,43 @@ impl NoteSource for FileInputs {
     }
 }
 
+impl FileInputs {
+    fn mark_path(&self, role_key: &str, generation: u64, what: &str) -> std::path::PathBuf {
+        let role = role_key.replace(['+', '/'], "_");
+        self.home
+            .join("tick-marks")
+            .join(format!("{role}-gen{generation}.{what}"))
+    }
+}
+
 impl RoleState for FileInputs {
+    // A mark that cannot be written reads as already set: tick then holds and replaces nothing.
+    fn mark(&self, role_key: &str, generation: u64, what: &str) -> bool {
+        let path = self.mark_path(role_key, generation, what);
+        let _ = std::fs::create_dir_all(self.home.join("tick-marks"));
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+        {
+            Ok(_) => true,
+            Err(e) => {
+                if e.kind() != std::io::ErrorKind::AlreadyExists {
+                    eprintln!("rolekit: tick: mark {} not written: {e}", path.display());
+                }
+                false
+            }
+        }
+    }
+
+    fn marked(&self, role_key: &str, generation: u64, what: &str) -> bool {
+        self.mark_path(role_key, generation, what).exists()
+    }
+
+    fn unmark(&self, role_key: &str, generation: u64, what: &str) {
+        let _ = std::fs::remove_file(self.mark_path(role_key, generation, what));
+    }
+
     fn read(&self, role_key: &str) -> Option<String> {
         if !super::authority::valid_role_key(role_key) {
             return None;
@@ -237,6 +292,7 @@ impl RoleState for FileInputs {
 pub struct FakeObserver {
     turn_blocked: Mutex<HashMap<String, bool>>,
     context: Mutex<HashMap<String, u64>>,
+    failures: Mutex<HashMap<String, Failure>>,
 }
 
 impl FakeObserver {
@@ -248,6 +304,13 @@ impl FakeObserver {
             .lock()
             .unwrap()
             .insert(session.into(), true);
+    }
+    pub fn set_failure(&self, session: &str, why: Failure) {
+        self.failures.lock().unwrap().insert(session.into(), why);
+    }
+    pub fn recover(&self, session: &str) {
+        self.turn_blocked.lock().unwrap().remove(session);
+        self.failures.lock().unwrap().remove(session);
     }
     pub fn set_context(&self, session: &str, used: u64) {
         self.context.lock().unwrap().insert(session.into(), used);
@@ -275,6 +338,10 @@ impl Observer for FakeObserver {
             can_take_turn: !blocked,
         })
     }
+    fn failure(&self, session: &str) -> Failure {
+        let known = self.failures.lock().unwrap().get(session).copied();
+        known.unwrap_or(Failure::Other)
+    }
 }
 
 /// Notes and state files held in memory, keyed by role key.
@@ -282,6 +349,7 @@ impl Observer for FakeObserver {
 pub struct MemInputs {
     notes: Mutex<HashMap<String, String>>,
     state: Mutex<HashMap<String, String>>,
+    marks: Mutex<std::collections::HashSet<(String, u64, String)>>,
 }
 
 impl MemInputs {
@@ -305,6 +373,18 @@ impl NoteSource for MemInputs {
 impl RoleState for MemInputs {
     fn read(&self, role_key: &str) -> Option<String> {
         self.state.lock().unwrap().get(role_key).cloned()
+    }
+    fn mark(&self, role_key: &str, generation: u64, what: &str) -> bool {
+        let mark = (role_key.into(), generation, what.into());
+        self.marks.lock().unwrap().insert(mark)
+    }
+    fn marked(&self, role_key: &str, generation: u64, what: &str) -> bool {
+        let mark = (role_key.into(), generation, what.into());
+        self.marks.lock().unwrap().contains(&mark)
+    }
+    fn unmark(&self, role_key: &str, generation: u64, what: &str) {
+        let mark = (role_key.into(), generation, what.into());
+        self.marks.lock().unwrap().remove(&mark);
     }
 }
 
