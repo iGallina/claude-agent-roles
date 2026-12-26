@@ -253,3 +253,21 @@ fn a_tick_sends_the_corrupt_alarm_under_the_write_lock() {
     }
     assert_eq!(host.held, [true]);
 }
+
+#[test]
+fn the_list_every_digest_names_is_written_and_follows_a_close() {
+    let (dir, conn) = disk();
+    let config = Config::default();
+    let path = dir.path().join("abc-ask.md");
+    std::fs::write(&path, "Need the widget key").unwrap();
+    let mut m = msg("m1", T0, "alpha", Some("job"), "blocked", "");
+    m.path = path.display().to_string();
+    add(&conn, &config, &m).unwrap();
+    let mut host = Fake::default();
+    tick(&conn, &config, T0, None, &mut host).unwrap();
+    let list = dir.path().join(&config.list_path);
+    let read = || std::fs::read_to_string(&list).unwrap_or_default();
+    assert!(read().contains("Need the widget key"), "{}", read());
+    update(&conn, &config, |e| e.close_by_row("m1", T0).map(drop)).unwrap();
+    assert!(read().contains("0 open"), "{}", read());
+}

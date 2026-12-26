@@ -2,6 +2,7 @@
 //! heartbeat that moves only when a tick is good. Text is read from the payload files.
 use super::engine::Meta;
 use super::item::Body;
+use super::render;
 use super::watch::{self, Health};
 use super::{Config, Engine, Host, Model, Msg, Pre, Route, State};
 use crate::error::{ERR, Fail, Res};
@@ -89,6 +90,19 @@ fn locked<T>(conn: &Connection, step: impl FnOnce() -> Res<T>) -> Res<T> {
     out
 }
 
+/// Writes the list that every digest names, under the directory of the database. The write lock
+/// keeps two writers apart.
+fn publish(conn: &Connection, engine: &Engine) -> std::io::Result<()> {
+    let Some(home) = home(conn) else {
+        return Ok(());
+    };
+    let at = home.join(&engine.config.list_path);
+    std::fs::create_dir_all(at.parent().unwrap_or(&home))?;
+    let new = at.with_extension("new");
+    std::fs::write(&new, render::current(engine))?;
+    std::fs::rename(new, at)
+}
+
 /// Reads the stored state, runs `change` on it and saves it, under the write lock: a close, a
 /// waiting mark, a pull request state.
 pub fn update<T>(
@@ -101,6 +115,8 @@ pub fn update<T>(
         let mut engine = engine(conn, config, state);
         let out = change(&mut engine)?;
         save(conn, &engine.state)?;
+        // A list that cannot be written does not undo a close: the next tick writes it and logs.
+        let _ = publish(conn, &engine);
         Ok(out)
     })
 }
@@ -219,6 +235,10 @@ pub fn tick(
         let mut engine = engine(conn, config, state);
         engine.tick(now, pre, host);
         engine.beat();
-        save(conn, &engine.state)
+        save(conn, &engine.state)?;
+        if let Err(e) = publish(conn, &engine) {
+            host.log(&format!("digest: {}: {e}", engine.config.list_path));
+        }
+        Ok(())
     })
 }
