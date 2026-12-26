@@ -357,9 +357,11 @@ pub fn unanswered(seen: &mut PromptAlerts, sessions: &[Session], now: f64) -> Ve
         for r in &s.records {
             match r {
                 Record::Prompt { id, at, text } => newest = Some((id, *at, text)),
+                // A turn with no prompt before it answers a worker message, not the human.
                 Record::Answer { .. } => {
-                    newest = None;
-                    due.clear();
+                    if newest.take().is_some() {
+                        due.clear();
+                    }
                 }
                 Record::Blocked {
                     id, text, reason, ..

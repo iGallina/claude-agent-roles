@@ -249,6 +249,7 @@ fn a_blocked_prompt_answered_later_is_not_raised_and_one_id_alerts_once() {
         false,
         vec![
             Record::blocked("p1", T0, "old", "operation blocked by hook"),
+            Record::prompt("p1b", T0 + 2.0, "old, again"),
             Record::answer(T0 + 5.0),
         ],
     );
@@ -261,4 +262,17 @@ fn a_blocked_prompt_answered_later_is_not_raised_and_one_id_alerts_once() {
         ],
     );
     assert_eq!(unanswered(&mut seen, &[both], T0 + 600.0).len(), 1);
+}
+
+#[test]
+fn an_answer_to_a_worker_message_keeps_the_blocked_prompt() {
+    let mut seen = PromptAlerts::default();
+    let s = session(
+        false,
+        vec![
+            Record::blocked("p1", T0, "deploy", "operation blocked by hook"),
+            Record::answer(T0 + 40.0),
+        ],
+    );
+    assert_eq!(unanswered(&mut seen, &[s], T0 + 120.0).len(), 1);
 }
