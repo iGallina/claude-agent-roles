@@ -68,7 +68,12 @@ fn envelope(row: &Meta) -> String {
 }
 
 fn engine(conn: &Connection, config: &Config, state: State) -> Engine {
-    let mut engine = Engine::new(config.clone());
+    let mut config = config.clone();
+    // The holder reads the list from another directory, so the digest names the whole path.
+    if let Some(home) = home(conn) {
+        config.list_path = home.join(&config.list_path).display().to_string();
+    }
+    let mut engine = Engine::new(config);
     for row in &state.rows {
         let text = match row.path.as_str() {
             "" => envelope(row),

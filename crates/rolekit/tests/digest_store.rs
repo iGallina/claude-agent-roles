@@ -268,6 +268,9 @@ fn the_list_every_digest_names_is_written_and_follows_a_close() {
     let list = dir.path().join(&config.list_path);
     let read = || std::fs::read_to_string(&list).unwrap_or_default();
     assert!(read().contains("Need the widget key"), "{}", read());
+    // The reader is in another directory: the digest names the whole path.
+    let named = format!("Full list: {}", list.canonicalize().unwrap().display());
+    assert!(host.sends[0].0.contains(&named), "{}", host.sends[0].0);
     update(&conn, &config, |e| e.close_by_row("m1", T0).map(drop)).unwrap();
     assert!(read().contains("0 open"), "{}", read());
 }
