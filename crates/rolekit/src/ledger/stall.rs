@@ -84,8 +84,9 @@ pub(crate) fn excused(l: &Ledger, table: &TimingTable, lease: &Lease, first: i64
         || wake::waits_on_its_own(l, table, &lease.role_key)?)
 }
 
-/// An open `ask`, `blocked`, `decision` or `escalate` of the role. Only a newer `delegate` or
-/// `answer` to the role ends the wait.
+/// An open `ask`, `blocked`, `decision` or `escalate` of the role. A newer `delegate` or `answer`
+/// to the role ends the wait. A newer `report` or `stopped-no-report` to the role ends it too,
+/// except for an `ask`: the matter it raised can reach the role that way, with no answer to it.
 fn open_wait(l: &Ledger, role: &str, first: i64) -> Res<bool> {
     l.conn
         .query_row(
@@ -93,7 +94,9 @@ fn open_wait(l: &Ledger, role: &str, first: i64) -> Res<bool> {
                     AND m.kind IN ('ask','blocked','decision','escalate')
                     AND m.status IN ('queued','delivered','acked')
                     AND NOT EXISTS (SELECT 1 FROM messages n WHERE n.to_role = ?1 AND n.id > m.id
-                                    AND n.kind IN ('delegate','answer')))",
+                                    AND (n.kind IN ('delegate','answer')
+                                         OR (m.kind <> 'ask'
+                                             AND n.kind IN ('report','stopped-no-report')))))",
             params![role, first],
             |r| r.get(0),
         )

@@ -51,7 +51,8 @@ pub fn tick_with(l: &Ledger, table: &TimingTable) -> Res<Vec<String>> {
 /// W3: a child whose session ended, or whose turn the ledger records as idle or closed while
 /// nothing will move it (`stall`), with no `report` that covers its newest order, gets one
 /// `stopped-no-report` row to its `reply_to_role`. The idempotency key makes a repeat tick insert
-/// nothing: one alarm for each order, or for each generation of a child with no order. More new
+/// nothing: one alarm for each holder (generation) and order, so a new holder that stalls on the
+/// same order is told again. More new
 /// rows for one owner in one tick than `burst_max` fold into one alarm: the extra rows are recorded
 /// `closed`, and the payload of the alarm names every stalled child.
 fn stopped_no_report(l: &Ledger, table: &TimingTable) -> Res<()> {
@@ -76,7 +77,7 @@ fn stopped_no_report(l: &Ledger, table: &TimingTable) -> Res<()> {
             continue;
         }
         let key = match &order {
-            Some((id, _)) => format!("stopped-no-report:{role}:order-{id}"),
+            Some((id, _)) => format!("stopped-no-report:{role}:{}:order-{id}", lease.generation),
             None => format!("stopped-no-report:{role}:{}", lease.generation),
         };
         if super::verbs::find_by_idempotency_key(l, &key)?.is_some() {
