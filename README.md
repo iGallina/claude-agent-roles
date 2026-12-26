@@ -19,7 +19,7 @@ Each role is one prompt. Together they form a chain that keeps work moving and b
 | Personal Assistant | `personal-assistant` | An Account Manager for the owner's own inbox. Drafts replies in the owner's voice. Never sends without approval of the exact text. |
 | Task Worker | `task-worker` | One bounded task with a done-when. Proves it, stops with one status line, waits to be archived. |
 | Researcher | `researcher` | One question, read-only. Answers with sources, proved facts apart from inference, and ranked fixes. Writes only its report. |
-| Sub-Triage | none | The role that code runs, not a prompt: the digest of `rolekit`, with an optional model that only joins and titles. It is on the v0.2.0 branch, and no delivery path calls it yet. |
+| Sub-Triage | none | The role that code runs, not a prompt: the digest of `rolekit`. It is wired into the CLI and goes on with a `digest.json` in the rolekit home. |
 
 ## The chain
 
