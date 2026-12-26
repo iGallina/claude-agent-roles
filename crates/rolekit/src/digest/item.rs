@@ -4,7 +4,8 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 /// What a row keeps: ids, times and the envelope. Never the text.
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Meta {
     pub id: String,
     pub at: f64,
@@ -18,6 +19,7 @@ pub struct Meta {
 
 /// One group of rows: same scope, task and kind. A row with no task is its own item.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Item {
     pub id: String,
     pub kind: String,

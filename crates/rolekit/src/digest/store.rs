@@ -72,7 +72,10 @@ fn engine(conn: &Connection, config: &Config, state: State) -> Engine {
     for row in &state.rows {
         let text = match row.path.as_str() {
             "" => envelope(row),
-            path => std::fs::read_to_string(path).unwrap_or_default(),
+            // Payloads are raw bytes: one bad byte must not lose the text.
+            path => std::fs::read(path)
+                .map(|b| String::from_utf8_lossy(&b).into_owned())
+                .unwrap_or_default(),
         };
         let result = sidecar(conn, &row.id).and_then(|p| std::fs::read_to_string(p).ok());
         engine.bodies.insert(row.id.clone(), Body { text, result });

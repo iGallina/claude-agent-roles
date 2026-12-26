@@ -309,3 +309,11 @@ fn the_fallback_waits_for_a_busy_holder() {
     assert_eq!(r.host.sends.len(), 1);
     assert!(r.host.sends[0].0.contains("ALARM:"), "the alarm was kept");
 }
+
+#[test]
+fn a_prompt_that_starts_with_a_blank_line_still_shows_its_text() {
+    let mut seen = PromptAlerts::default();
+    let s = session(false, vec![Record::prompt("p1", T0, "\n  \nPlease stop")]);
+    let a = unanswered(&mut seen, &[s], T0 + 600.0);
+    assert!(a[0].text.contains("\"Please stop\""), "{}", a[0].text);
+}

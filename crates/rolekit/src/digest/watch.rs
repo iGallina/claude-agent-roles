@@ -392,7 +392,8 @@ pub fn unanswered(seen: &mut PromptAlerts, sessions: &[Session], now: f64) -> Ve
             if seen.sent.contains(&key) || out.iter().any(|a: &PromptAlert| a.key == key) {
                 continue;
             }
-            let first = cut(text.lines().next().unwrap_or(""), 120);
+            let line = text.lines().map(str::trim).find(|l| !l.is_empty());
+            let first = cut(line.unwrap_or(""), 120);
             out.push(PromptAlert {
                 text: format!("[urgent] {}: \"{first}\" has no answer: {reason}", s.title),
                 key,

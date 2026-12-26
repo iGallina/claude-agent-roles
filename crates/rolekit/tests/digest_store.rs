@@ -271,3 +271,32 @@ fn the_list_every_digest_names_is_written_and_follows_a_close() {
     update(&conn, &config, |e| e.close_by_row("m1", T0).map(drop)).unwrap();
     assert!(read().contains("0 open"), "{}", read());
 }
+
+#[test]
+fn a_payload_with_a_bad_byte_keeps_its_text() {
+    let (dir, conn) = disk();
+    let config = Config::default();
+    let path = dir.path().join("abc-log.md");
+    std::fs::write(&path, b"Build broke at step four \xff").unwrap();
+    let mut m = msg("m1", T0, "alpha", Some("job"), "blocked", "");
+    m.path = path.display().to_string();
+    add(&conn, &config, &m).unwrap();
+    let mut host = Fake::default();
+    tick(&conn, &config, T0, None, &mut host).unwrap();
+    assert!(
+        host.sends[0].0.contains("Build broke at step four"),
+        "{}",
+        host.sends[0].0
+    );
+}
+
+#[test]
+fn a_state_from_before_a_new_field_still_loads() {
+    let (_dir, conn) = disk();
+    conn.execute(
+        "INSERT INTO digest_state (id, json) VALUES (1, ?1)",
+        [r#"{"rows":[{"id":"m1"}],"items":[{"id":"i1"}]}"#],
+    )
+    .unwrap();
+    update(&conn, &Config::default(), |_| Ok(())).unwrap();
+}
