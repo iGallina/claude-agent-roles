@@ -6,17 +6,12 @@
 
 import argparse
 import collections
-import datetime
 import hashlib
 import json
 import os
-import random
 import shutil
 import signal
-import sqlite3
-import subprocess
 import sys
-import tempfile
 import time
 from concurrent.futures import ThreadPoolExecutor
 
@@ -24,193 +19,17 @@ import bars
 import shape
 import stub_paseo as stub
 from oracle import judge
-
-BASE = datetime.datetime(2026, 1, 5, 0, 0, tzinfo=datetime.timezone.utc)
-REPO = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..")
-ROLES = ["project-manager+alpha", "account-manager+alpha", "chief-of-staff"]
-REAL_LATENCY = {"logs": 0.35, "ls": 0.13, "ls-a": 0.9, "permit": 0.9}
-
-
-class Refused(Exception):
-    pass
-
-
-def check_isolation(env, out):
-    """Fail closed: every path the run can reach sits under `out`."""
-    root = os.path.realpath(out) + os.sep
-    for name in ("HOME", "PASEO_CLI", "PASEO_INBOX_CLI", "SUB_TRIAGE_BIN", "ROLEKIT_HOME",
-                 "ROLEKIT_PASEO_BIN"):
-        value = env.get(name)
-        if not value:
-            raise Refused(f"{name} is unset: the real Paseo would be the fallback")
-        if not os.path.realpath(value).startswith(root):
-            raise Refused(f"{name} points outside the output folder")
-
-
-def uid(n):
-    return f"00000000-0000-4000-8000-{n:012d}"
-
-
-class World:
-    """One sandbox: a home, a rolekit store, a stub paseo and the record of what was accepted."""
-
-    def __init__(self, a, name, runner="paseo", listed=0, fault=None, latency=None, roles=ROLES,
-                 senders=8):
-        self.bin, self.rng = a.bin, random.Random(f"{a.seed}:{name}")
-        self.dir = tempfile.mkdtemp(prefix=f"{name}-", dir=a.out)
-        self.stub = os.path.join(self.dir, "stub")
-        for sub in ("stub", "home"):
-            os.mkdir(os.path.join(self.dir, sub))
-        cli = os.path.join(self.stub, "paseo")
-        with open(cli, "w") as f:
-            f.write(f"#!{sys.executable} -S\nimport sys\nsys.path.insert(0, {os.path.dirname(os.path.abspath(__file__))!r})\n"
-                    "import stub_paseo\nsys.exit(stub_paseo.main(sys.argv[1:]))\n")
-        os.chmod(cli, 0o755)
-        self.env = {"HOME": os.path.join(self.dir, "home"), "PATH": "/usr/bin:/bin",
-                    "ROLEKIT_HOME": os.path.join(self.dir, "rk"), "ROLEKIT_RUNNER": runner,
-                    "ROLEKIT_PASEO_BIN": cli, "PASEO_CLI": cli, "PASEO_INBOX_CLI": cli,
-                    "SUB_TRIAGE_BIN": cli, "STUB_DIR": self.stub}
-        check_isolation(self.env, a.out)
-        self.config(fault, latency)
-        self.payload = os.path.join(self.dir, "payload.md")
-        with open(self.payload, "w") as f:
-            f.write("synthetic message\n")
-        self.now, self.accepted, self.holders, self.agents = 0.0, {}, {}, []
-        self.senders = [f"task-worker+w{i:02d}" for i in range(senders)]
-        for i, role in enumerate(roles + self.senders):
-            self.add_agent(uid(i + 1), role)
-        for i in range(max(0, listed - len(self.agents))):
-            self.add_agent(uid(1000 + i), None, labelled=i % 5 != 0)
-        self.must("init", "--sandbox")
-        preset = os.path.join(REPO, "presets", "six-roles.json")
-        shutil.copy(preset, os.path.join(self.env["ROLEKIT_HOME"], "roster.json"))
-        if runner == "fake":
-            with open(os.path.join(self.env["ROLEKIT_HOME"], "fake-runner.json"), "w") as f:
-                json.dump({"next": 9000, "agents": {a["id"]: {"labels": [], "archived": False}
-                                                   for a in self.agents}}, f)
-        for role in roles + self.senders:
-            self.set_holder(role, self.role_agent[role])
-
-    role_agent = None
-
-    def config(self, fault=None, latency=None):
-        with open(os.path.join(self.stub, "config.json"), "w") as f:
-            json.dump({"fault": fault, "latency": latency or {}}, f)
-
-    def add_agent(self, agent, role, labelled=True):
-        self.role_agent = self.role_agent or {}
-        if role:
-            self.role_agent[role] = agent
-        self.agents.append({"id": agent, "name": role or "bystander", "status": "idle",
-                            "labels": {"rolekit_session": agent}, "workspace_labelled": labelled})
-        with stub.locked(self.stub):
-            stub.save(self.stub, self.agents)
-
-    def set_holder(self, role, agent):
-        self.must("set", role, agent, "--name", role, "--desc", "synthetic")
-        self.holders.setdefault(role, []).append(
-            {"agent": agent, "from_seq": len(self.receipts()), "to_seq": None})
-
-    def status(self, state, only=None):
-        with stub.locked(self.stub):
-            self.agents = stub.load(self.stub)
-            for a in self.agents:
-                if only is None or a["id"] in only:
-                    a["status"] = state
-            stub.save(self.stub, self.agents)
-
-    def env_now(self):
-        at = BASE + datetime.timedelta(seconds=int(self.now))
-        return dict(self.env, ROLEKIT_NOW=at.strftime("%Y-%m-%dT%H:%M:%SZ"))
-
-    def popen(self, *args):
-        return subprocess.Popen([self.bin, *args], env=self.env_now(), cwd=self.env["HOME"],
-                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-
-    def run(self, *args, cut=None):
-        """(exit code, stdout, stderr, seconds). A call cut at `cut` seconds exits -9."""
-        start = time.monotonic()
-        p = self.popen(*args)
-        try:
-            out, err = p.communicate(timeout=cut or 600)
-        except subprocess.TimeoutExpired:
-            p.kill()
-            out, err = p.communicate()
-        return p.returncode, out, err, time.monotonic() - start
-
-    def must(self, *args):
-        code, out, err, _ = self.run(*args)
-        if code:
-            raise RuntimeError(f"setup call {args[:2]} exited {code}: {err.strip()[:300]}")
-        return out
-
-    def ingest(self, sender, to, kind="notification", key=None, cut=None):
-        args = ["ingest", "--from-role", sender, "--to-role", to, "--kind", kind,
-                "--payload", self.payload, "--generation", "1"]
-        args += ["--result", "DONE"] if kind == "report" else []
-        args += ["--key", key] if key else []
-        res = self.run(*args, cut=cut)
-        if res[0] == 0:
-            row = int(res[1].split()[1])
-            self.accepted.setdefault(row, {"to": to, "at": self.now})
-        return res
-
-    def receipts(self):
-        return stub.lines(self.stub, "receipts.jsonl")
-
-    def drain(self, passes=200):
-        quiet = 0
-        for _ in range(passes):
-            before = len(self.receipts())
-            self.now += 60
-            self.status("idle")
-            res = self.run("deliver")
-            quiet = quiet + 1 if len(self.receipts()) == before else 0
-            if quiet == 3:
-                break
-        return res
-
-    def store(self, sql):
-        db = sqlite3.connect(os.path.join(self.env["ROLEKIT_HOME"], "rolekit.db"), timeout=10)
-        try:
-            return db.execute(sql).fetchall()
-        finally:
-            db.close()
-
-    def judge(self, killed=False, accepted=None, quiet=False):
-        """`quiet=False` leaves the busy-turn bar to the day, digest and suspect 2 scenarios."""
-        reds = judge(self.accepted if accepted is None else accepted, self.receipts(),
-                     self.holders, killed)
-        leased = {h["agent"] for hs in self.holders.values() for h in hs}
-        reds += ["outside: a call changed an agent outside the leases"
-                 for m in stub.lines(self.stub, "mutations.jsonl") if m["agent"] not in leased]
-        if self.store("SELECT 1 FROM leases WHERE state='active' GROUP BY role_key HAVING count(*)>1"):
-            reds.append("lease: a role has two active leases")
-        if self.store("PRAGMA integrity_check") != [("ok",)]:
-            reds.append("store: integrity_check is not ok")
-        return reds if quiet else [r for r in reds if not r.startswith("running")]
-
-    def oldest(self):
-        first = {}
-        for r in self.receipts():
-            if r["row"] in self.accepted and r["row"] not in first:
-                at = datetime.datetime.strptime(r["now"], "%Y-%m-%dT%H:%M:%SZ")
-                first[r["row"]] = (at.replace(tzinfo=datetime.timezone.utc) - BASE).total_seconds() - self.accepted[r["row"]]["at"]
-        return max(first.values(), default=0)
-
-
-def summary(reds):
-    kinds = {}
-    for r in reds:
-        kinds[r.split(":")[0]] = kinds.get(r.split(":")[0], 0) + 1
-    return ", ".join(f"{v} {k}" for k, v in kinds.items())
+from world import REAL_LATENCY, REPO, ROLES, Refused, World, check_isolation, summary, uid  # noqa: F401
 
 
 def play_day(w, a, digest=False):
     """One synthetic day. A holder that got a row runs for 1 to 10 minutes, then is idle."""
     busy, seen, times = {}, 0, {"deliver": 0.0}
-    events = shape.day(w.rng, a.scale)
+    recorded = digest and a.scale == 1
+    events = shape.RECORDED if recorded else shape.day(w.rng, a.scale)
+    last = 0.0
     step = 0.0
+    w.sent = 0
     refused = 0
 
     def pass_():
@@ -231,12 +50,17 @@ def play_day(w, a, digest=False):
         while step + 300 < at:
             step += 300
             w.now = step
-            if digest or len({r["row"] for r in w.receipts()} & w.accepted.keys()) < len(w.accepted):
+            if (digest and (step - last < 3600 or busy)) or len({r["row"] for r in w.receipts()} & w.accepted.keys()) < len(w.accepted):
                 pass_()
-        w.now = at
+        w.now = last = at
         to = "personal-assistant" if digest else w.rng.choice(ROLES)
-        refused += w.ingest(w.rng.choice(w.senders), to, kind)[0] != 0
-        pass_()
+        mine = os.path.join(w.dir, f"message-{w.sent:05d}.md")
+        with open(mine, "w") as f:
+            f.write(f"synthetic marker-{w.sent:05d}\n")
+        w.sent += 1
+        refused += w.ingest(w.rng.choice(w.senders), to, kind, payload=mine)[0] != 0
+        if a.scale == 1:
+            pass_()
     for _ in range(36):
         w.now += 300
         pass_()
@@ -265,9 +89,17 @@ def digest(a):
     got = w.receipts()
     by_id = sum(r["row"] is not None for r in got)
     reds = [r for r in judge({}, got, w.holders) if r.startswith("running")]
+    text = "\n".join(r.get("text", "") for r in got)
+    named = sum(f"marker-{i:05d}" in text or f"message-{i:05d}.md" in text for i in range(n))
+    second = sum("Second call" in r.get("text", "") and "\nDigest:" not in r.get("text", "")
+                 and "\nNow:" not in r.get("text", "") for r in got)
+    if named < n:
+        reds.append(f"lost: {n - named} messages are in no notice")
     if a.scale == 1 and len(got) > bars.DIGEST_MAX_NOTICES:
         reds.append(f"digest: {len(got)} notices")
-    return reds, f"{n} messages, {refused} refused, {len(got)} notices ({by_id} carry a row id)"
+    return reds, (f"{n} messages, {refused} refused, {len(got)} notices ({by_id} carry a row id; "
+                  f"{named} of {n} messages matched by their marker; {second} notices are only second calls, "
+                  "since the harness holder never answers)")
 
 
 def small(a, fault=None):
@@ -439,6 +271,30 @@ def determinism(a):
     return reds, f"{len(first) - 1} calls twice, {sum(len(box) for _, box in first[-1])} texts in the fake inboxes"
 
 
+def day_at(a, scale):
+    reds, info = day(argparse.Namespace(**dict(vars(a), scale=scale)))
+    return reds, f"{scale}x = {180 * scale / 24:.0f} messages per hour; {info}"
+
+
+def all_errors(a):
+    """Every listed agent in `error` for two simulated hours (a usage limit)."""
+    w = World(a, "errors", listed=20)
+    codes, into_error = [], 0
+    for i in range(24):
+        w.now += 300
+        w.status("error")
+        w.ingest(w.senders[i % 8], w.rng.choice(ROLES))
+        before = len(w.receipts())
+        codes.append(w.run("deliver")[0])
+        into_error += sum(r["state"] == "error" for r in w.receipts()[before:])
+        if i % 4 == 3:
+            codes.append(w.run("tick")[0])
+    w.drain()
+    reds = w.judge() + ([f"recover: {sum(c != 0 for c in codes)} calls exited non-zero"] if any(codes) else [])
+    changed = len(stub.lines(w.stub, "mutations.jsonl"))
+    return reds, f"{into_error} of {len(w.accepted)} rows were sent to a holder in error; {changed} calls changed an agent"
+
+
 SCENARIOS = {
     "faults": ("oracle", faults),
     "determinism": ("oracle", determinism),
@@ -453,6 +309,10 @@ SCENARIOS = {
     "duplicate-keys": ("safety", dupkeys),
     "agents": ("time", many_agents),
     "agents-real-latency": ("time", lambda a: many_agents(a, REAL_LATENCY, "agents-real")),
+    "agents-300": ("time", lambda a: many_agents(argparse.Namespace(**dict(vars(a), agents=300)), None, "agents-300")),
+    "errors-2h": ("safety", all_errors),
+    "day-10x": ("safety", lambda a: day_at(a, 10)),
+    "day-50x": ("safety", lambda a: day_at(a, 50)),
 }
 
 

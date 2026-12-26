@@ -89,6 +89,8 @@ def main(argv):
             rec = {"agent": agent, "row": int(m.group(1)) if m else None,
                    "delivery": m.group(2) if m else None, "state": a["status"],
                    "now": os.environ.get("ROLEKIT_NOW"), "seq": len(lines(d, "receipts.jsonl"))}
+            if not m:
+                rec["text"] = text
             append(d, "receipts.jsonl", rec)
             if fault == "dup" and n == 3:
                 append(d, "receipts.jsonl", dict(rec, seq=rec["seq"] + 1))
