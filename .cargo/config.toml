@@ -1,0 +1,4 @@
+# SQLite memory accounting takes one global mutex on every allocation. Nothing here reads it, and
+# with it on, the tests that open many stores on many threads wait for each other.
+[env]
+LIBSQLITE3_FLAGS = "-DSQLITE_DEFAULT_MEMSTATUS=0"

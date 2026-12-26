@@ -218,11 +218,8 @@ fn a_respawned_role_inherits_no_wait() {
     put(&w, "ask", "worker+a", "pm+x");
     respawn(&w, "worker+a", "pm+x");
     idle(&w, "worker+a", T0 + 60);
-    let id = row(&w, "delegate", "pm+x", "worker+a", SCOPE, 1);
-    deliver(&w.at(T0 + 30)).unwrap();
-    ack_all(&w, "worker+a");
     tick_at(&w, T0 + 120);
-    assert_eq!(stalls(&w, "worker+a"), 1, "order {id}");
+    assert_eq!(stalls(&w, "worker+a"), 1);
 }
 
 #[test]

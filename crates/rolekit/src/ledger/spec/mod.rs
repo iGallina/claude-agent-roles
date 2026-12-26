@@ -8,6 +8,8 @@ mod lease;
 mod msg;
 mod nointerrupt;
 mod stall;
+mod stall_model;
+mod stall_property;
 mod status;
 mod store;
 mod verbs;
