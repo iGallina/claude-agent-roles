@@ -134,3 +134,38 @@ fn an_interrupted_prompt_and_a_usage_limit_stop_wait_for_nobody() {
     assert_eq!(got.len(), 1, "{got:?}");
     assert!(got[0].contains("Deploy"), "{got:?}");
 }
+
+#[test]
+fn the_line_of_an_ask_names_the_rows_to_answer() {
+    let mut r = Rig::new();
+    let first = r.add(Some("a"), "ask", "Which key?");
+    let second = r.add(Some("a"), "ask", "Which region?");
+    let sent = r.tick();
+    assert!(
+        sent[0].contains(&format!("rows {first}, {second}")),
+        "{}",
+        sent[0]
+    );
+    r.add(Some("b"), "blocked", "Stuck");
+    let sent = r.after(1.0);
+    assert!(!sent[0].contains("rows "), "{}", sent[0]);
+}
+
+#[test]
+fn the_wake_table_of_the_home_times_the_digest() {
+    let dir = tempfile::tempdir().unwrap();
+    let conn = rusqlite::Connection::open(dir.path().join("rolekit.db")).unwrap();
+    rolekit::db::migrate(&conn).unwrap();
+    let mut m = digest_support::msg("m1", T0, "alpha", Some("job"), "report", "done");
+    m.path = String::new();
+    std::fs::write(
+        dir.path().join("wake-table.json"),
+        r#"{"timing": {"report": "now"}}"#,
+    )
+    .unwrap();
+    let config = rolekit::digest::Config::default();
+    rolekit::digest::store::add(&conn, &config, &m).unwrap();
+    let mut host = digest_support::Fake::default();
+    rolekit::digest::store::tick(&conn, &config, T0, None, &mut host).unwrap();
+    assert_eq!(host.sends.len(), 1, "a report wakes under the home table");
+}

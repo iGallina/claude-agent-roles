@@ -8,6 +8,7 @@ use super::watch::{self, Health};
 use super::{Config, Engine, Host, Model, Msg, Pre, Route, State};
 use crate::error::{ERR, Fail, Res};
 use crate::ledger::db;
+use crate::ledger::wake::TABLE_FILE;
 use rusqlite::{Connection, OptionalExtension};
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
@@ -82,6 +83,14 @@ fn engine(conn: &Connection, config: &Config, state: State) -> Engine {
     // The holder reads the list from another directory, so the digest names the whole path.
     if let Some(home) = home(conn) {
         config.list_path = home.join(&config.list_path).display().to_string();
+    }
+    // One timing table: the home `wake-table.json` of the ledger, when there is one.
+    if config.timing.is_none()
+        && let Some(home) = home(conn)
+    {
+        config.timing = std::fs::read_to_string(home.join(TABLE_FILE))
+            .ok()
+            .and_then(|t| serde_json::from_str(&t).ok());
     }
     let mut engine = Engine::new(config);
     for row in &state.rows {

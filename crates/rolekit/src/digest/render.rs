@@ -76,8 +76,18 @@ pub fn line(members: &[&View], title: &str, ask: Option<&str>) -> String {
         true => format!("closed \u{b7} {kinds}"),
         false => kinds,
     };
+    // `answer` takes a row id, and only an ask row takes an answer.
+    let asked: Vec<&str> = members
+        .iter()
+        .filter(|m| m.kind == "ask")
+        .flat_map(|m| m.message_ids.iter().map(String::as_str))
+        .collect();
+    let rows = match asked.is_empty() {
+        true => String::new(),
+        false => format!(" \u{b7} rows {}", asked.join(", ")),
+    };
     format!(
-        "- [{tag}] {title} ({projects}) \u{2192} {ask}{tail} \u{b7} id {}",
+        "- [{tag}] {title} ({projects}) \u{2192} {ask}{tail}{rows} \u{b7} id {}",
         ids.join(" ")
     )
 }
