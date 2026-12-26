@@ -145,10 +145,13 @@ fn scenario(payload_text: &str) -> Res<(Vec<String>, Vec<String>)> {
     check(lb.generation == 2, "step 3: generation 2")?;
     steps.push("step 3 ok".into());
 
-    // 4. deliver: three sends to B, none to A.
+    // 4. deliver: three rows to B in one prompt, none to A.
     let d = deliver::deliver(&l)?;
     check(
-        d.delivered.len() == 3 && fake.inbox(&b).len() == 3 && fake.inbox(&a).is_empty(),
+        d.delivered.len() == 3
+            && fake.inbox(&b).len() == 1
+            && fake.inbox(&b)[0].matches("rolekit row ").count() == 3
+            && fake.inbox(&a).is_empty(),
         "step 4: three rows to B, none to A",
     )?;
     steps.push("step 4 ok".into());
@@ -221,6 +224,7 @@ fn scenario(payload_text: &str) -> Res<(Vec<String>, Vec<String>)> {
     let sent = |inbox: Vec<String>| {
         inbox
             .iter()
+            .flat_map(|t| t.lines())
             .filter(|t| t.starts_with(&format!("rolekit row {} ", first.id)))
             .count()
     };

@@ -219,7 +219,12 @@ fn vrb_1_lse_4_reports_reach_new_holder_only() {
         assert_eq!(r["to_role"], "pm+x");
         assert_eq!(r["status"], "delivered");
     }
-    assert_eq!(s.inbox(&b).len(), 3, "three sends to B");
+    assert_eq!(s.inbox(&b).len(), 1, "one prompt to B");
+    assert_eq!(
+        s.inbox(&b)[0].matches("rolekit row ").count(),
+        3,
+        "three rows"
+    );
     assert_eq!(s.inbox(&a).len(), 0, "no send to the retired session A");
     let gens: Vec<i64> = s
         .sql("SELECT generation FROM leases WHERE role_key = 'pm+x' ORDER BY generation")

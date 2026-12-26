@@ -3,6 +3,7 @@
 //! in `traits`, each with an in-memory fake. Code never reads payload text (GEN-7).
 pub mod addr;
 pub mod caller;
+pub(crate) mod claim;
 pub mod cli;
 pub mod deliver;
 pub mod drill;

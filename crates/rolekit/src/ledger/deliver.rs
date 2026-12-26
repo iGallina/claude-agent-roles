@@ -2,7 +2,7 @@
 //! holder keeps its rows and raises one alarm with no payload (MSG-3). A scope mismatch is refused
 //! (MSG-6). The delivered text names the row and the payload path, never the payload.
 use super::verbs::{MSG_COLS, Msg, msg_row};
-use super::{Ledger, addr, db, refuse};
+use super::{Ledger, addr, claim, db, refuse};
 use crate::digest::wire;
 use crate::error::Res;
 use crate::leases;
@@ -182,7 +182,8 @@ fn run(l: &Ledger, table: Option<&super::wake::TimingTable>) -> Res<Delivery> {
     Ok(out)
 }
 
-/// One pass over `rows`; `ok`, when given, is the set of ids the timing rules let out.
+/// One pass over `rows`; `ok`, when given, is the set of ids the timing rules let out. One send for
+/// each holder, and no adapter call under the store's write lock ([`claim`]).
 fn run_set(
     l: &Ledger,
     rows: Vec<Msg>,
@@ -190,6 +191,8 @@ fn run_set(
     digest: Option<&str>,
 ) -> Res<Delivery> {
     let mut out = Delivery::default();
+    // (role, holder generation, row ids), in the order of the oldest row of each role.
+    let mut batches: Vec<(String, i64, Vec<i64>)> = Vec::new();
     for m in rows {
         let to = m.to_role.clone().expect("query filtered");
         // A `chain` address is no session: the chain's own tick reads its rows.
@@ -241,95 +244,57 @@ fn run_set(
         if ok.as_ref().is_some_and(|ids| !ids.contains(&m.id)) || wire::takes(l.conn, digest, &m)? {
             continue;
         }
+        match batches.iter_mut().find(|b| b.0 == to) {
+            Some(b) => b.2.push(m.id),
+            None => batches.push((to, lease.generation, vec![m.id])),
+        }
+    }
+    for (to, generation, ids) in batches {
         // Test-only fault (LSE-4): a retire between the lease read and the claim.
         if crate::clock::sandbox_env("ROLEKIT_FAULT_RETIRE_BEFORE_CLAIM")
             .is_some_and(|v| v == to.as_str())
         {
             leases::retire(l.conn, &to, &l.now_text())?;
         }
-        let lease_generation = lease.generation;
-        // MSG-2: claim the row under the write lock, send, then commit. A second `deliver` waits for
-        // the lock and finds the row delivered; a crash before the commit rolls back and the
-        // restart sends the same delivery id.
-        l.conn.execute_batch("BEGIN IMMEDIATE").map_err(db)?;
-        let step = (|| -> Res<bool> {
-            // LSE-4: the holder is read again under the lock; a retire or a rebind since the first
-            // read means this pass sends nothing, and the next `deliver` finds the new holder.
-            let Some(lease) = leases::active(l.conn, &to)? else {
-                return Ok(false);
-            };
-            if lease.generation != lease_generation {
-                return Ok(false);
-            }
-            let session = lease
-                .holder_session_id
-                .as_deref()
-                .expect("an active lease has a holder");
-            let again = get_status(l, m.id)?;
-            let fresh = match again.as_str() {
-                "queued" => true,
-                "delivered" => delivered_to_generation(l, m.id)? != Some(lease.generation),
-                _ => false,
-            };
-            if !fresh {
-                return Ok(false);
-            }
-            if let Err(e) = l.runner.send_with_id(
-                session,
-                &text(
+        let Some(claim) = claim::take(l, &to, generation, &ids)? else {
+            continue;
+        };
+        // Test-only fault (MSG-2): a crash after the claim, before the adapter send.
+        if crate::clock::sandbox_env("ROLEKIT_FAULT_BEFORE_SEND").is_some() {
+            eprintln!("rolekit: injected fault before the send");
+            std::process::exit(70);
+        }
+        let body: Vec<String> = claim
+            .rows
+            .iter()
+            .map(|m| {
+                text(
                     m.id,
                     &m.kind,
                     &m.from_role,
                     m.payload_path.as_deref(),
-                    lease.generation,
-                ),
-                &delivery_id(m.id, lease.generation),
-            ) {
+                    claim.generation(),
+                )
+            })
+            .collect();
+        if let Err(e) =
+            l.runner
+                .send_with_id(&claim.session, &body.join("\n"), &claim.delivery_id())
+        {
+            for m in &claim.rows {
                 out.failed
                     .push(format!("row {}: adapter send failed: {}", m.id, e.msg));
-                return Ok(false);
             }
-            // Test-only fault (MSG-2): a crash after the adapter send, before the delivery commit.
-            if crate::clock::sandbox_env("ROLEKIT_FAULT_BEFORE_DELIVERY_COMMIT").is_some() {
-                eprintln!("rolekit: injected fault before the delivery commit");
-                std::process::exit(70);
-            }
-            l.conn
-                .execute(
-                    "INSERT INTO message_records (message_id, record, role_key, generation, scope, at) VALUES (?1,'delivery',?2,?3,?4,?5)
-                     ON CONFLICT(message_id, record) DO UPDATE SET role_key = excluded.role_key, generation = excluded.generation, at = excluded.at,
-                       first_at = COALESCE(message_records.first_at, message_records.at)",
-                    params![m.id, to, lease.generation, lease.scope, l.now_text()],
-                )
-                .map_err(db)?;
-            l.conn
-                .execute("UPDATE messages SET status = 'delivered' WHERE id = ?1 AND status IN ('queued','delivered')", [m.id])
-                .map_err(db)?;
-            l.events
-                .record("delivered", &m.scope, &format!("row {} to {to}", m.id));
-            Ok(true)
-        })();
-        match step {
-            Ok(true) => {
-                l.conn.execute_batch("COMMIT").map_err(db)?;
-                out.delivered.push(m.id);
-            }
-            Ok(false) => {
-                l.conn.execute_batch("ROLLBACK").map_err(db)?;
-            }
-            Err(e) => {
-                let _ = l.conn.execute_batch("ROLLBACK");
-                return Err(e);
-            }
+            claim.release(l)?;
+            continue;
         }
+        // Test-only fault (MSG-2): a crash after the adapter send, before the delivery commit.
+        if crate::clock::sandbox_env("ROLEKIT_FAULT_BEFORE_DELIVERY_COMMIT").is_some() {
+            eprintln!("rolekit: injected fault before the delivery commit");
+            std::process::exit(70);
+        }
+        out.delivered.extend(claim.record(l)?);
     }
+    out.delivered.sort_unstable();
     Ok(out)
-}
-
-fn get_status(l: &Ledger, id: i64) -> Res<String> {
-    l.conn
-        .query_row("SELECT status FROM messages WHERE id = ?1", [id], |r| {
-            r.get(0)
-        })
-        .map_err(db)
 }

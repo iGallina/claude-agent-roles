@@ -9,7 +9,7 @@ import sqlite3
 import sys
 import time
 
-ROW = re.compile(r"^rolekit row (\d+) delivery=(\S+)")
+ROW = re.compile(r"^rolekit row (\d+) delivery=(\S+)", re.M)
 
 
 @contextlib.contextmanager
@@ -104,16 +104,19 @@ def main(argv):
             n = len(lines(d, "inflight.jsonl"))
             if fault == "drop" and n == 3:
                 return 0
-            m = ROW.match(text)
-            rec = {"agent": agent, "row": int(m.group(1)) if m else None,
-                   "delivery": m.group(2) if m else None, "state": a["status"],
-                   "now": os.environ.get("ROLEKIT_NOW"), "seq": len(lines(d, "receipts.jsonl")),
-                   "behavior": behavior}
-            if not m:
-                rec["text"] = text
-            append(d, "receipts.jsonl", rec)
+            # One receipt for each row id in the prompt; `prompt` and `pass` (the rolekit
+            # process) group them.
+            first = len(lines(d, "receipts.jsonl"))
+            recs = [{"agent": agent, "row": int(row) if row else None, "delivery": delivery,
+                     "state": a["status"], "now": os.environ.get("ROLEKIT_NOW"), "seq": first + i,
+                     "behavior": behavior, "prompt": n, "pass": os.getppid()}
+                    for i, (row, delivery) in enumerate(ROW.findall(text) or [(None, None)])]
+            if recs[0]["row"] is None:
+                recs[0]["text"] = text
             if fault == "dup" and n == 3:
-                append(d, "receipts.jsonl", dict(rec, seq=rec["seq"] + 1))
+                recs.append(dict(recs[0], seq=first + len(recs)))
+            for rec in recs:
+                append(d, "receipts.jsonl", rec)
             a["status"] = "running"
             save(d, agents)
     elif verb == "run":

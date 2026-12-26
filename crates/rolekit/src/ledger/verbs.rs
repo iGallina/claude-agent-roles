@@ -437,7 +437,7 @@ pub fn answer(
 ) -> Res<Msg> {
     let lease = who.lease("answer")?;
     let skey = session_key(&lease.role_key, key);
-    let Some(ask) = get(l, id)? else {
+    let Some(mut ask) = get(l, id)? else {
         return Err(refuse("VRB-1", format!("no row {id}")));
     };
     // DOOR-5 (D4): the word of a session never closes a one-way ask: its way out is the approval
@@ -466,6 +466,9 @@ pub fn answer(
         ));
     }
     // An answer closes an ask that the holder received and nobody answered yet (MSG-1, DOOR-8).
+    if ask.status == "queued" && super::claim::settle(l, id, lease)? {
+        ask.status = "delivered".into();
+    }
     if ask.kind != "ask" || !["delivered", "acked"].contains(&ask.status.as_str()) {
         return Err(refuse(
             "VRB-1",
@@ -1185,7 +1188,7 @@ pub fn ack_at(l: &Ledger, lease: &Lease, id: i64) -> Res<Msg> {
             ));
         }
     }
-    let Some(m) = get(l, id)? else {
+    let Some(mut m) = get(l, id)? else {
         return Err(refuse("VRB-1", format!("no row {id}")));
     };
     if m.to_role.as_deref() != Some(lease.role_key.as_str()) {
@@ -1202,6 +1205,10 @@ pub fn ack_at(l: &Ledger, lease: &Lease, id: i64) -> Res<Msg> {
                 m.scope, lease.role_key, lease.scope
             ),
         ));
+    }
+    // The send may be under way: an ack proves that the row arrived.
+    if m.status == "queued" && super::claim::settle(l, id, lease)? {
+        m.status = "delivered".into();
     }
     if m.status == "queued" {
         return Err(refuse(

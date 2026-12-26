@@ -20,6 +20,12 @@ def judge(accepted, receipts, holders, killed=False):
                        and (h["to_seq"] is None or r["seq"] < h["to_seq"])
                        for h in holders.get(role, [])):
                 reds.append(f"wrong: row {r['row']} for {role} reached another or retired session")
+    prompts = {}
+    for r in receipts:
+        if "prompt" in r:
+            prompts.setdefault((r["pass"], r["agent"]), set()).add(r["prompt"])
+    reds += [f"grouped: one pass sent {len(n)} prompts to one holder" for n in prompts.values()
+             if len(n) > 1]
     reds += [f"lost: row {row} exited 0 and never arrived" for row in accepted if row not in by_row]
     for row, got in by_row.items():
         if len(got) > 1 and not (killed and len({g["delivery"] for g in got}) == 1):

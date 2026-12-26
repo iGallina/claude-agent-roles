@@ -80,6 +80,21 @@ class StubSend(unittest.TestCase):
     def test_queue_is_green(self):
         self.assertEqual(self.sent("--behavior", "queue"), [])
 
+    def test_every_row_of_a_prompt_is_read(self):
+        with tempfile.TemporaryDirectory() as d, mock.patch.dict(os.environ, {"STUB_DIR": d}):
+            stub_paseo.save(d, [{"id": "a1", "status": "idle", "workspace_labelled": True}])
+            with open(os.path.join(d, "config.json"), "w") as f:
+                json.dump({}, f)
+            text = "rolekit row 1 delivery=1-g1 kind=ask\nrolekit row 2 delivery=2-g1 kind=ask"
+            stub_paseo.main(["send", "--behavior", "queue", "a1", text])
+            got = stub_paseo.lines(d, "receipts.jsonl")
+        self.assertEqual([(r["row"], r["seq"], r["prompt"]) for r in got], [(1, 0, 1), (2, 1, 1)])
+
+    def test_two_prompts_to_one_holder_in_one_pass_are_red(self):
+        two = [dict(got(1), prompt=1, **{"pass": 9}), dict(got(2, seq=1), prompt=2, **{"pass": 9})]
+        accepted = {1: {"to": "r"}, 2: {"to": "r"}}
+        self.assertEqual([r.split(":")[0] for r in judge(accepted, two, Oracle.holders)], ["grouped"])
+
     def test_other_behaviour_is_red(self):
         for flags in (("--behavior", "interrupt"), ("--behavior", "steer"), ()):
             self.assertEqual([r.split(":")[0] for r in self.sent(*flags)], ["behavior"], flags)

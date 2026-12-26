@@ -1,5 +1,6 @@
 //! Requirement tests of Phase 2 (ledger lane). Module names follow the plan: `cargo test caller::...`.
 mod caller;
+mod claim;
 mod drill;
 mod envelope;
 mod ingest;

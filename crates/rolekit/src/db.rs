@@ -51,6 +51,17 @@ pub const MIGRATIONS: &[(&str, &str)] = &[
             created_at TEXT NOT NULL
         );",
     ),
+    // Delivery sends with no write lock: one claim for each holder's batch (`ledger/claim.rs`).
+    (
+        "delivery-claims",
+        "CREATE TABLE IF NOT EXISTS delivery_claims (
+            role_key   TEXT PRIMARY KEY,
+            generation INTEGER NOT NULL,
+            token      TEXT NOT NULL,
+            row_ids    TEXT NOT NULL,
+            at         TEXT NOT NULL
+        );",
+    ),
     // D8: the SHA-256 of the operator token that `rolekit operator init` made for this home.
     (
         "operator",

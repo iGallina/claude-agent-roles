@@ -94,16 +94,17 @@ def digest(a):
     n, refused, _ = play_day(w, a, digest=True)
     got = w.receipts()
     by_id = sum(r["row"] is not None for r in got)
-    reds = [r for r in judge({}, got, w.holders) if r.startswith(("running", "behavior"))]
+    reds = [r for r in judge({}, got, w.holders) if r.startswith(("running", "behavior", "grouped"))]
     text = "\n".join(r.get("text", "") for r in got)
     named = sum(f"marker-{i:05d}" in text or f"message-{i:05d}.md" in text for i in range(n))
     second = sum("Second call" in r.get("text", "") and "\nDigest:" not in r.get("text", "")
                  and "\nNow:" not in r.get("text", "") for r in got)
     if named < n:
         reds.append(f"lost: {n - named} messages are in no notice")
-    if a.scale == 1 and len(got) > bars.DIGEST_MAX_NOTICES:
-        reds.append(f"digest: {len(got)} notices")
-    return reds, (f"{n} messages, {refused} refused, {len(got)} notices ({by_id} carry a row id; "
+    notices = len({r["prompt"] for r in got})
+    if a.scale == 1 and notices > bars.DIGEST_MAX_NOTICES:
+        reds.append(f"digest: {notices} notices")
+    return reds, (f"{n} messages, {refused} refused, {notices} notices ({by_id} carry a row id; "
                   f"{named} of {n} messages matched by their marker; {second} notices are only second calls, "
                   "since the harness holder never answers)")
 
@@ -144,8 +145,12 @@ def one_holder(a):
     w.run("deliver")
     first = w.receipts()
     into_running = sum(r["state"] == "running" for r in first)
+    prompts, rows = len({r["prompt"] for r in first}), len({r["row"] for r in first})
     w.drain()
-    return w.judge(quiet=True), f"one pass sent {len(first)}, {into_running} of them into a running turn"
+    reds = w.judge(quiet=True)
+    if (prompts, rows) != (1, 40):
+        reds.append(f"grouped: one pass sent {prompts} prompts with {rows} row ids, not 1 with 40")
+    return reds, f"one pass sent {prompts} prompts with {rows} row ids, {into_running} rows into a running turn"
 
 
 def burst(a):
@@ -157,7 +162,12 @@ def burst(a):
         for i, role in enumerate(roles):
             w.ingest(w.senders[i], role)
         passes = [w.popen("deliver")]
-        time.sleep(0.3)
+        # The writers start while the first send runs: before it, `deliver` only reads.
+        limit = time.monotonic() + 60
+        while "send" not in stub.lines(w.stub, "calls.jsonl"):
+            if time.monotonic() > limit or passes[0].poll() is not None:
+                raise RuntimeError("deliver sent nothing: the burst would test nothing")
+            time.sleep(0.05)
         passes.append(w.popen("tick"))
         with ThreadPoolExecutor(6) as pool:
             # even senders are the bridge (cut at 2 s), odd senders wait as long as rolekit does
@@ -190,6 +200,30 @@ def lock_free(a):
     if not {"ls-a", "send"} <= {p["verb"] for p in probes} or any(codes):
         reds.append(f"blind: probes {len(probes)}, exit codes {codes}")
     return reds, f"{len(probes)} probes, {sum(held.values())} under the write lock"
+
+
+def kill_points(a):
+    """`deliver` dies after the claim and before the send, and after the send and before the
+    record: the next pass gives each row once, under the same delivery id."""
+    reds, info = [], []
+    for fault in ("ROLEKIT_FAULT_BEFORE_SEND", "ROLEKIT_FAULT_BEFORE_DELIVERY_COMMIT"):
+        w = World(a, fault[14:].lower().replace("_", "-"))
+        for i in range(5):
+            w.ingest(w.senders[i], ROLES[0])
+        w.env[fault] = "1"
+        died = w.run("deliver")[0]
+        del w.env[fault]
+        early = len(w.receipts())
+        w.status("idle")  # a holder that got the prompt runs; the next pass waits for its turn
+        code = w.run("deliver")[0]
+        got = w.receipts()
+        open_rows = w.store("SELECT count(*) FROM messages WHERE status != 'delivered'")[0][0]
+        ids = sorted({r["delivery"] for r in got})
+        if (died, code, open_rows) != (70, 0, 0) or ids != sorted(f"{row}-g1" for row in w.accepted):
+            reds.append(f"recover: {fault}: exits {died} and {code}, {open_rows} rows open, ids {ids}")
+        reds += w.judge()
+        info.append(f"{fault[14:]}: {early} rows sent before the death, {len(got)} in all")
+    return reds, "; ".join(info)
 
 
 def kill(a, victim):
@@ -439,6 +473,7 @@ SCENARIOS = {
     "lock-free-send": ("overload", lock_free),
     "kill-sender": ("time", lambda a: kill(a, "sender")),
     "kill-deliver": ("time", lambda a: kill(a, "deliver")),
+    "kill-points": ("time", kill_points),
     "kill-tick": ("time", lambda a: kill(a, "tick")),
     "rotate": ("safety", rotate),
     "duplicate-keys": ("safety", dupkeys),
