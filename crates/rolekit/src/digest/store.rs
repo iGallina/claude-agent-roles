@@ -6,10 +6,27 @@ use super::{Config, Engine, Host, Model, Msg, Pre, Route, State};
 use crate::error::{ERR, Fail, Res};
 use crate::ledger::db;
 use rusqlite::{Connection, OptionalExtension};
-use std::path::Path;
+use sha2::{Digest, Sha256};
+use std::path::{Path, PathBuf};
 
 fn fail(msg: String) -> Fail {
     Fail { code: ERR, msg }
+}
+
+/// The directory of the database file, where the digest keeps its files; `None` in memory.
+fn home(conn: &Connection) -> Option<PathBuf> {
+    let db = conn.path().filter(|p| !p.is_empty())?;
+    Path::new(db).parent().map(Path::to_path_buf)
+}
+
+/// Where the result of one row lives: by row id, because payload files are content-addressed and
+/// two rows can share one.
+fn sidecar(conn: &Connection, id: &str) -> Option<PathBuf> {
+    let name: String = Sha256::digest(id.as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    Some(home(conn)?.join("digest/results").join(name))
 }
 
 /// `None`: the stored state does not parse.
@@ -37,11 +54,11 @@ fn save(conn: &Connection, state: &State) -> Res<()> {
     Ok(())
 }
 
-fn engine(config: &Config, state: State) -> Engine {
+fn engine(conn: &Connection, config: &Config, state: State) -> Engine {
     let mut engine = Engine::new(config.clone());
     for row in &state.rows {
         let text = std::fs::read_to_string(&row.path).unwrap_or_default();
-        let result = std::fs::read_to_string(format!("{}.result", row.path)).ok();
+        let result = sidecar(conn, &row.id).and_then(|p| std::fs::read_to_string(p).ok());
         engine.bodies.insert(row.id.clone(), Body { text, result });
     }
     engine.state = state;
@@ -66,7 +83,7 @@ pub fn update<T>(
 ) -> Res<T> {
     locked(conn, || {
         let state = load(conn)?.ok_or_else(|| fail("digest state is corrupt".into()))?;
-        let mut engine = engine(config, state);
+        let mut engine = engine(conn, config, state);
         let out = change(&mut engine)?;
         save(conn, &engine.state)?;
         Ok(out)
@@ -89,18 +106,27 @@ pub fn fallback(
         .ok()
         .and_then(|t| serde_json::from_str(&t).ok())
         .unwrap_or_default();
-    watch::fallback(&mut engine(config, state), &mut seen, now, host);
+    watch::fallback(&mut engine(conn, config, state), &mut seen, now, host);
     let out = serde_json::to_string(&seen).map_err(|e| fail(format!("digest health: {e}")))?;
     std::fs::write(health, out).map_err(|e| fail(format!("{}: {e}", health.display())))
 }
 
-/// Stores one row. The payload file at `m.path` holds the text; a result goes beside it.
+/// Stores one row. The payload file at `m.path` holds the text; a result goes in a file of the row,
+/// under the directory of the database. A row already stored is left as it is.
 pub fn add(conn: &Connection, config: &Config, m: &Msg) -> Res<()> {
-    if let Some(result) = &m.result {
-        std::fs::write(format!("{}.result", m.path), result)
-            .map_err(|e| fail(format!("{}.result: {e}", m.path)))?;
-    }
     update(conn, config, |engine| {
+        if engine.row(&m.id).is_some() {
+            return Ok(());
+        }
+        if let Some(result) = &m.result {
+            let at = sidecar(conn, &m.id)
+                .ok_or_else(|| fail("a result needs a database file".into()))?;
+            let write = || {
+                std::fs::create_dir_all(at.parent().unwrap_or(&at))?;
+                std::fs::write(&at, result)
+            };
+            write().map_err(|e| fail(format!("{}: {e}", at.display())))?;
+        }
         engine.add(m.clone());
         Ok(())
     })
@@ -144,7 +170,7 @@ pub fn tick(
     };
     let batch = model
         .is_some()
-        .then(|| engine(config, state).plan(now))
+        .then(|| engine(conn, config, state).plan(now))
         .flatten()
         .filter(|_| host.free());
     let pre = match (model, batch) {
@@ -155,7 +181,7 @@ pub fn tick(
     };
     locked(conn, || {
         let state = load(conn)?.ok_or_else(|| fail("digest state is corrupt".into()))?;
-        let mut engine = engine(config, state);
+        let mut engine = engine(conn, config, state);
         engine.tick(now, pre, host);
         engine.beat();
         save(conn, &engine.state)

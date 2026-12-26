@@ -112,3 +112,39 @@ fn a_close_and_the_stale_tick_reach_the_stored_state() {
             .is_empty()
     );
 }
+
+fn disk() -> (tempfile::TempDir, Connection) {
+    let dir = tempfile::tempdir().unwrap();
+    let conn = Connection::open(dir.path().join("rolekit.db")).unwrap();
+    rolekit::db::migrate(&conn).unwrap();
+    (dir, conn)
+}
+
+#[test]
+fn rows_that_share_a_payload_keep_their_own_results() {
+    let (dir, conn) = disk();
+    let config = Config::default();
+    let shared = dir.path().join("abc-note.md").display().to_string();
+    std::fs::write(&shared, "same words").unwrap();
+    for (id, result) in [
+        ("m1", Some("Need key A")),
+        ("m2", Some("Need key B")),
+        ("m3", None),
+    ] {
+        let mut m = msg(id, T0, "alpha", Some(id), "blocked", "same words");
+        m.path = shared.clone();
+        m.result = result.map(Into::into);
+        add(&conn, &config, &m).unwrap();
+    }
+    // A repeated id changes nothing, the result included.
+    let mut again = msg("m1", T0, "alpha", Some("m1"), "blocked", "same words");
+    again.path = shared.clone();
+    again.result = Some("Changed".into());
+    add(&conn, &config, &again).unwrap();
+    let mut host = Fake::default();
+    tick(&conn, &config, T0, None, &mut host).unwrap();
+    let d = &host.sends[0].0;
+    assert!(d.contains("Need key A") && d.contains("Need key B"), "{d}");
+    assert_eq!(d.matches("Need key B").count(), 1, "{d}");
+    assert!(!d.contains("Changed"), "{d}");
+}
