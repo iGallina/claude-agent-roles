@@ -276,3 +276,19 @@ fn an_answer_to_a_worker_message_keeps_the_blocked_prompt() {
     );
     assert_eq!(unanswered(&mut seen, &[s], T0 + 120.0).len(), 1);
 }
+
+#[test]
+fn a_blocked_prompt_with_its_own_record_id_alerts_once() {
+    let mut seen = PromptAlerts::default();
+    let s = session(
+        false,
+        vec![
+            Record::prompt("u1", T0, "deploy"),
+            Record::blocked("sys1", T0, "deploy", "operation blocked by hook"),
+        ],
+    );
+    let a = unanswered(&mut seen, std::slice::from_ref(&s), T0 + 5.0);
+    assert_eq!(a.len(), 1);
+    seen.sent(&a[0].key);
+    assert!(unanswered(&mut seen, &[s], T0 + 200.0).is_empty());
+}

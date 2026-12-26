@@ -363,9 +363,14 @@ pub fn unanswered(seen: &mut PromptAlerts, sessions: &[Session], now: f64) -> Ve
                         due.clear();
                     }
                 }
+                // The newest attempt, and it alerts now: the prompt record beside it, which can
+                // carry another id, must not alert again.
                 Record::Blocked {
                     id, text, reason, ..
-                } => due.push((id, text, reason)),
+                } => {
+                    newest = None;
+                    due.push((id, text, reason));
+                }
             }
         }
         if let Some((id, at, text)) = newest
