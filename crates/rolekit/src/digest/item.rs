@@ -62,9 +62,34 @@ pub struct State {
     pub second: Vec<String>,
     pub reviewed: Vec<String>,
     pub send_alarm: bool,
+    /// The last digest send failed: no model call, and no try before `send_retry_at`.
+    pub send_failed: bool,
+    pub send_retry_at: f64,
+    /// A digest that was reserved and not yet settled.
+    pub flight: Option<Flight>,
     /// Good ticks so far: the heartbeat of the stale-tick fallback.
     pub beat: u64,
     pub prs: BTreeMap<String, PrState>,
+}
+
+/// One reserved digest: what it prints, as it stood when its text was rendered.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Flight {
+    /// The delivery id.
+    pub id: String,
+    pub at: f64,
+    pub second: Vec<String>,
+    pub printed: Vec<Printed>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Printed {
+    pub item: String,
+    pub review: bool,
+    pub closed: bool,
+    pub messages: Vec<String>,
 }
 
 #[derive(Clone, Default)]

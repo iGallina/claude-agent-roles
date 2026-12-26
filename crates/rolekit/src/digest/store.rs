@@ -1,6 +1,6 @@
 //! The entry point with a store: state in `digest_state`, the model called before any lock, and a
 //! heartbeat that moves only when a tick is good. Text is read from the payload files.
-use super::engine::Meta;
+use super::engine::{Flight, Meta};
 use super::item::Body;
 use super::render;
 use super::watch::{self, Health};
@@ -45,6 +45,12 @@ fn load(conn: &Connection) -> Res<Option<State>> {
     })
 }
 
+/// Set by the fallback when it raised the alarm of a corrupt state: it writes nothing to the
+/// database, so the tick learns it from this file.
+fn marker(conn: &Connection) -> Option<PathBuf> {
+    Some(home(conn)?.join("digest/corrupt-alarmed"))
+}
+
 fn save(conn: &Connection, state: &State) -> Res<()> {
     let json = serde_json::to_string(state).map_err(|e| fail(format!("digest state: {e}")))?;
     conn.execute(
@@ -53,6 +59,9 @@ fn save(conn: &Connection, state: &State) -> Res<()> {
         [json],
     )
     .map_err(db)?;
+    if let Some(at) = marker(conn) {
+        let _ = std::fs::remove_file(at); // a state that parses ends the corrupt episode
+    }
     Ok(())
 }
 
@@ -145,12 +154,24 @@ pub fn fallback(
     match load(conn)? {
         Some(state) => {
             seen.corrupt = false;
+            if let Some(at) = marker(conn) {
+                let _ = std::fs::remove_file(at);
+            }
             watch::fallback(&mut engine(conn, config, state), &mut seen, now, host);
         }
         None => {
             host.log(CORRUPT_LOG);
             if !seen.corrupt && !alarmed(conn)? && host.free() {
                 seen.corrupt = host.send(&corrupt_text(config), Route::Plain).is_ok();
+                if let Some(at) = marker(conn).filter(|_| seen.corrupt) {
+                    let write = || {
+                        std::fs::create_dir_all(at.parent().unwrap_or(&at))?;
+                        std::fs::write(&at, "")
+                    };
+                    if let Err(e) = write() {
+                        host.log(&format!("digest: {}: {e}", at.display()));
+                    }
+                }
             }
         }
     }
@@ -204,7 +225,7 @@ fn alarmed(conn: &Connection) -> Res<bool> {
 fn corrupt(conn: &Connection, config: &Config, host: &mut dyn Host) -> Res<()> {
     host.log(CORRUPT_LOG);
     locked(conn, || {
-        if alarmed(conn)? || !host.free() {
+        if alarmed(conn)? || marker(conn).is_some_and(|at| at.exists()) || !host.free() {
             return Ok(());
         }
         if host.send(&corrupt_text(config), Route::Plain).is_ok() {
@@ -215,8 +236,75 @@ fn corrupt(conn: &Connection, config: &Config, host: &mut dyn Host) -> Res<()> {
     })
 }
 
-/// One tick. The model answer is fetched on a plan of the tick, with no lock held; the tick then
-/// checks it against the rows it finds under the lock.
+/// A send that is not settled after this long is taken for dead: longer than the 150 s limit of a
+/// send.
+const FLIGHT_SECONDS: f64 = 180.0;
+
+/// The text of the reserved digest, kept for a repeat. It holds message text, so it is a file and
+/// not a column (STO-4).
+fn flight_file(conn: &Connection) -> Option<PathBuf> {
+    Some(home(conn)?.join("digest/flight"))
+}
+
+/// Loads the state and its engine under the lock, runs `step`, saves and publishes.
+fn stored<T>(
+    conn: &Connection,
+    config: &Config,
+    host: &mut dyn Host,
+    step: impl FnOnce(&mut Engine, &mut dyn Host) -> Res<T>,
+) -> Res<T> {
+    locked(conn, || {
+        let state = load(conn)?.ok_or_else(|| fail("digest state is corrupt".into()))?;
+        let mut engine = engine(conn, config, state);
+        let out = step(&mut engine, host)?;
+        save(conn, &engine.state)?;
+        if let Err(e) = publish(conn, &engine) {
+            host.log(&format!("digest: {}: {e}", engine.config.list_path));
+        }
+        Ok(out)
+    })
+}
+
+/// The digest to send now: the unsettled one of a dead tick, under its old id, or a new one.
+fn reserve(
+    conn: &Connection,
+    engine: &mut Engine,
+    now: f64,
+    pre: Option<Pre>,
+    host: &mut dyn Host,
+) -> Res<Option<(Flight, String)>> {
+    let file = flight_file(conn);
+    if let Some(flight) = engine.state.flight.clone() {
+        if now - flight.at < FLIGHT_SECONDS {
+            return Ok(None); // another tick is sending it
+        }
+        if let Some(text) = file.as_ref().and_then(|p| std::fs::read_to_string(p).ok()) {
+            if !host.free() {
+                return Ok(None);
+            }
+            let flight = Flight { at: now, ..flight };
+            engine.state.flight = Some(flight.clone());
+            return Ok(Some((flight, text)));
+        }
+        engine.state.flight = None;
+    }
+    let out = engine.draft(now, pre, host);
+    if let Some((flight, text)) = &out {
+        if let Some(at) = &file {
+            let write = || {
+                std::fs::create_dir_all(at.parent().unwrap_or(at))?;
+                std::fs::write(at, text)
+            };
+            write().map_err(|e| fail(format!("{}: {e}", at.display())))?;
+        }
+        engine.state.flight = Some(flight.clone());
+    }
+    Ok(out)
+}
+
+/// One tick: reserve under the lock, send with no lock held, commit under the lock. The model
+/// answer is fetched on a plan of the tick, before any lock; the tick then checks it against the
+/// rows it finds under the lock.
 pub fn tick(
     conn: &Connection,
     config: &Config,
@@ -238,15 +326,29 @@ pub fn tick(
         }),
         _ => None,
     };
-    locked(conn, || {
-        let state = load(conn)?.ok_or_else(|| fail("digest state is corrupt".into()))?;
-        let mut engine = engine(conn, config, state);
-        engine.tick(now, pre, host);
+    let due = stored(conn, config, host, |engine, host| {
+        let due = reserve(conn, engine, now, pre, host)?;
         engine.beat();
-        save(conn, &engine.state)?;
-        if let Err(e) = publish(conn, &engine) {
-            host.log(&format!("digest: {}: {e}", engine.config.list_path));
+        Ok(due)
+    })?;
+    let Some((flight, text)) = due else {
+        return Ok(());
+    };
+    let sent = host.send_digest(&flight.id, &text, Route::Inline);
+    let alarm = stored(conn, config, host, |engine, host| {
+        if engine.state.flight.as_ref().map(|f| &f.id) != Some(&flight.id) {
+            return Ok(None);
         }
-        Ok(())
-    })
+        engine.state.flight = None;
+        Ok(engine.settle(&flight, sent, host))
+    })?;
+    if let Some(alarm) = alarm
+        && host.send(&alarm, Route::Plain).is_ok()
+    {
+        update(conn, config, |engine| {
+            engine.state.send_alarm = true;
+            Ok(())
+        })?;
+    }
+    Ok(())
 }

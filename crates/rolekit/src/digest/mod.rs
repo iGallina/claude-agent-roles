@@ -88,6 +88,8 @@ pub struct Config {
     pub second_call_min: i64,
     pub held_min: i64,
     pub stale_days: i64,
+    /// Minutes between tries after a failed send.
+    pub retry_minutes: i64,
     pub hours: Option<Hours>,
     /// Task reference name (`widgets` in `widgets#7`) to `owner/repo`.
     pub repos: BTreeMap<String, String>,
@@ -102,6 +104,7 @@ impl Default for Config {
             second_call_min: 60,
             held_min: 60,
             stale_days: 7,
+            retry_minutes: 10,
             hours: None,
             repos: BTreeMap::new(),
         }
@@ -160,6 +163,11 @@ pub trait Host {
         true
     }
     fn send(&mut self, text: &str, route: Route) -> Result<(), String>;
+    /// A digest, under an id that stays the same when the same digest is sent again (after a
+    /// crash between send and commit): a live host drops the repeat by it.
+    fn send_digest(&mut self, _id: &str, text: &str, route: Route) -> Result<(), String> {
+        self.send(text, route)
+    }
     /// `false`: not raised, so it is tried again.
     fn alert(&mut self, alert: &Alert) -> bool;
     fn log(&mut self, line: &str);

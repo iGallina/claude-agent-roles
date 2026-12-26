@@ -229,7 +229,8 @@ fn a_failed_send_alarms_once_and_keeps_the_items() {
     assert_eq!(r.host.sends.len(), 1, "one alarm on the plain route");
     assert!(r.host.sends[0].0.starts_with("ALARM:"));
     r.host.fail_send = false;
-    assert!(r.after(1.0)[0].contains("Stuck"));
+    assert!(r.after(1.0).is_empty(), "no retry inside retry_minutes");
+    assert!(r.after(10.0)[0].contains("Stuck"));
 }
 
 #[test]
