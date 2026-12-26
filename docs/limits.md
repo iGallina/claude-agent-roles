@@ -52,3 +52,5 @@ Each limit fails closed or gives no authority inside `rolekit`. The release acce
 - **No rotation for a chain child.** The lifecycle never rotates it, for a failed turn or for the context budget: a new session would have no brief and the roster model.
 - **A spawn that was lost.** A step is never started twice. When the process dies during a spawn, the owner is woken at the step deadline, and the session that started can stay live with no lease.
 - **A full or closed pool** in the middle of a chain keeps the step `pending`. `tick` tries again until the step deadline.
+- **A held key or a provider outside the roster list refuses the start.** No session starts. A spawn reserves the key and the pool slot until it is bound.
+- **A forced stop can fail.** `chain cancel` then exits non-zero and names the session that is still live; the chain is cancelled, so stop that session by hand. A child that started but was not bound is stopped, and the step waits; when the stop fails, the chain ends with a wake that names the session, and a cancelled or ended chain sends an alarm row instead.

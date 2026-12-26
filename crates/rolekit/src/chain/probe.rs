@@ -64,7 +64,8 @@ pub trait Probe {
 
 /// The probe of production: the rows that the child of the open step sent to the chain role. A
 /// `report` carries the status, `stopped-no-report` is an error, and any other kind (`ask`,
-/// `escalate`, ...) means the child waits for somebody. The probe only reads: the move that acts on the
+/// `escalate`, ...) means the child waits for somebody. A stall row is read last: a `report` that
+/// came after it says more. The probe only reads: the move that acts on the
 /// row closes it, in the same transaction.
 pub struct LedgerProbe;
 
@@ -75,7 +76,8 @@ impl Probe for LedgerProbe {
             .conn
             .query_row(
                 "SELECT id, kind, report_state, payload_path FROM messages
-                 WHERE to_role = ?1 AND from_role = ?2 AND status = 'queued' ORDER BY id LIMIT 1",
+                 WHERE to_role = ?1 AND from_role = ?2 AND status = 'queued'
+                 ORDER BY kind = 'stopped-no-report', id LIMIT 1",
                 [&chain_role(&step.chain), &step.role_key],
                 |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
             )

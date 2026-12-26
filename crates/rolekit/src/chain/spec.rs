@@ -476,4 +476,63 @@ fn the_ledger_probe_reads_the_report_of_a_child() {
     assert_eq!(w.wakes(), 1);
 }
 
+/// The stand-in runner of a child that is at work: every spawned session is in a turn. `spawned`
+/// runs while the spawn is still in flight; `stuck` makes the forced archive fail too.
+pub struct Busy<'a> {
+    pub fake: &'a Fake,
+    pub spawned: &'a dyn Fn(&str),
+    pub stuck: bool,
+}
+
+impl Runner for Busy<'_> {
+    fn spawn(&self, labels: &[String]) -> Res<String> {
+        let id = self.fake.spawn(labels)?;
+        self.fake.set_running(&id, true)?;
+        (self.spawned)(&id);
+        Ok(id)
+    }
+    fn send(&self, id: &str, text: &str) -> Res<()> {
+        self.fake.send(id, text)
+    }
+    fn list(&self, labels: &[String]) -> Res<Vec<String>> {
+        self.fake.list(labels)
+    }
+    fn archive(&self, id: &str) -> Res<()> {
+        self.fake.archive(id)
+    }
+    fn discard(&self, id: &str) -> Res<()> {
+        if self.stuck {
+            return Err(crate::error::Fail {
+                code: 1,
+                msg: "no answer".into(),
+            });
+        }
+        self.fake.discard(id)
+    }
+    fn inspect(&self, id: &str) -> Res<crate::runner::Agent> {
+        self.fake.inspect(id)
+    }
+    fn labels(&self, id: &str, labels: &[String]) -> Res<()> {
+        self.fake.labels(id, labels)
+    }
+}
+
+/// The lease of the owner of the chains.
+pub fn owner(w: &World) -> crate::leases::Lease {
+    crate::leases::bind(
+        &w.conn,
+        &crate::leases::Bind {
+            role_key: "pm+x",
+            session_id: "owner-session",
+            spawned_by_role: None,
+            reply_to_role: None,
+            scope: "s",
+        },
+        "2026-01-31T12:00:00Z",
+    )
+    .unwrap()
+}
+
 mod flow;
+mod providers;
+mod unbound;

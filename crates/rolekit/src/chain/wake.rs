@@ -1,6 +1,6 @@
 //! The one row that wakes the owner of a chain.
 use super::probe::Raw;
-use super::{Kind, chain_role};
+use super::{Kind, Spec, chain_role};
 use crate::error::Res;
 use crate::ledger::verbs::{NewMsg, enqueue};
 use crate::ledger::{Ledger, db};
@@ -104,4 +104,32 @@ pub(super) fn wake_owner(l: &Ledger, t: &Target, w: Wake) -> Res<String> {
         &format!("chain {} {}", t.id, w.why),
     );
     Ok(format!("CHAIN {} {}", t.id, w.why))
+}
+
+/// A child that could not be stopped, of a chain or step that had already ended: the wake of the
+/// chain may be written or the chain cancelled, so this row has its own key and moves no state.
+/// The caller holds the write transaction.
+pub(super) fn tell_of_orphan(l: &Ledger, s: &Spec, session: &str, left: &str) -> Res<()> {
+    let file = super::open::side_file(s, "orphan");
+    let text = format!("chain: {}\nreason: orphan-child\ndetail: {left}\n", s.id);
+    let payload = std::fs::write(&file, text)
+        .ok()
+        .map(|()| file.to_string_lossy().into_owned());
+    enqueue(
+        l,
+        NewMsg {
+            kind: "alarm",
+            from_role: &chain_role(&s.id),
+            to_role: Some(&s.owner),
+            reply_to_role: Some(&s.owner),
+            scope: &s.scope,
+            generation: 1,
+            status: "queued",
+            task: Some(&s.id),
+            payload_path: payload.as_deref(),
+            idempotency_key: Some(&format!("chain:{}:orphan:{session}", s.id)),
+            ..NewMsg::default()
+        },
+    )?;
+    Ok(())
 }

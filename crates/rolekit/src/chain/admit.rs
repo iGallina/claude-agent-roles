@@ -6,7 +6,7 @@ use super::{Kind, Spec, StepCfg, child_key};
 use crate::error::Res;
 use crate::ledger::verbs::pool_for_role;
 use crate::ledger::verbs::{ChildAsk, check_child};
-use crate::ledger::{Ledger, refuse};
+use crate::ledger::{Ledger, addr, refuse};
 use crate::pools::{Pool, get_pool, list_pools};
 use crate::spawn::spec::SpawnRoster;
 
@@ -31,9 +31,26 @@ pub(super) fn admit(l: &Ledger, roster: &SpawnRoster, s: &Spec) -> Res<()> {
             preset: &cfg.preset,
         };
         check_child(l.conn, roster, &s.owner, &key, &ask)?;
+        check_provider(roster, &key, &cfg.provider)?;
         check_pool_fits(l, s, cfg)?;
     }
     Ok(())
+}
+
+/// SPN-4: a role with a provider list takes no other provider. With an empty list the provider is
+/// the value of the step.
+fn check_provider(roster: &SpawnRoster, key: &str, provider: &str) -> Res<()> {
+    let allowed = roster
+        .roles
+        .get(addr::role_type(key))
+        .map_or(&[][..], |r| &r.allowed_providers);
+    if allowed.is_empty() || allowed.iter().any(|p| p == provider) {
+        return Ok(());
+    }
+    Err(refuse(
+        "SPN-4",
+        format!("the roster does not allow provider {provider:?} for {key}. valid: {allowed:?}"),
+    ))
 }
 
 /// The facts of a pool that time does not change: it exists, serves the provider of the step and
