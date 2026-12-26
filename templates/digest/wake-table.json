@@ -1,0 +1,19 @@
+{
+  "timing": {
+    "report": { "max_wait": "30m" },
+    "notification": { "max_wait": "30m" },
+    "answer": { "max_wait": "30m" },
+    "ask": "now",
+    "escalate": "now",
+    "delegate": "now",
+    "stopped-no-report": "now",
+    "alarm": "now",
+    "blocked": "now",
+    "decision": "now",
+    "error": "now",
+    "urgent": "now"
+  },
+  "burst_max": 3,
+  "hold_max": "2h",
+  "wait_excuse": "30m"
+}

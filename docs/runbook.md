@@ -81,3 +81,50 @@ A rule that sends fewer desk items to the owner needs an owner approval bound to
 2. Push a tag `v<version>`. `release.yml` runs the gate, builds the static binaries, and creates a draft release (`gh release create --draft`).
 3. The repository owner reviews the draft release and approves publishing it on the GitHub Releases page (click Publish release). `release.yml` uses no GitHub Actions deployment environment; if a fork adds one, configure required reviewers in repository Settings -> Environments first.
 4. Install the tagged binary. Run one drill on the installed copy. Only then is the phase done.
+
+## 8. The digest
+
+The digest sends the rows of one role as one grouped message, when a timing rule says so. It is off
+until the home has a `digest.json`. Files to install are in [`templates/digest/`](../templates/digest).
+
+What changes while it is on:
+
+- `deliver` and a cold rotation leave the queued rows of that role to the digest job. A reply that the
+  role awaits, and an open ask that a new holder has not seen, still go by `deliver`.
+- A row is `delivered` when a digest that printed it left, and `closed` when its item closed first.
+- The plain stop of a coordinator that reports to the role becomes one `report` row.
+- A turn of the holder keeps digests back for at most `hold_max` of the wake table.
+- `answer` by the holder closes the digest item of the ask. `--keep-open` keeps it, `--closes IDS`
+  closes other items.
+
+The timing is the home `wake-table.json`, the same one `deliver` reads. The three `max_wait` rows
+(`report`, `notification`, `answer`) therefore make those kinds ride for every role.
+
+### Install
+
+1. Check the store: `rolekit status`. The role must have a holder, and its scope must be the scope of
+   the rows: a row of another scope is refused, as by `deliver`.
+2. Copy `wake-table.json` to `$ROLEKIT_HOME/`. If the home has one, add the three `max_wait` rows to it.
+3. Copy `digest.json` to `$ROLEKIT_HOME/`. Set `role` to the role key, and `repos` to the task names
+   that stand for a repository.
+4. In both `.plist` files replace `@ROLEKIT_BIN@`, `@ROLEKIT_HOME@` and `@PATH@` (the directories of
+   `paseo` and `gh`). Copy them to `$HOME/Library/LaunchAgents/`.
+5. `mkdir -p "$ROLEKIT_HOME/digest"`
+6. Run each job once by hand with `ROLEKIT_RUNNER=paseo`: `rolekit digest tick`, then
+   `rolekit digest fallback`. Both must exit 0.
+7. `launchctl bootstrap gui/$(id -u) "$HOME/Library/LaunchAgents/rolekit-digest-tick.plist"`, and the same
+   for the fallback file.
+
+### Undo
+
+1. `launchctl bootout gui/$(id -u)/rolekit.digest.tick`, and the same for `rolekit.digest.fallback`.
+2. Remove `$ROLEKIT_HOME/digest.json`. The next `deliver` sends every row that is still `queued`.
+3. Put the old `wake-table.json` back.
+
+### Limits
+
+- A `paseo send` that passes its time limit (150 s) is repeated under the same id, and the holder can
+  get that digest twice. `paseo logs` shows no incoming message, so the job cannot check first.
+- Only Claude transcripts are read. A session of another provider raises no open-call and no
+  unanswered-prompt alert, and its stops do not reach the digest.
+- The job calls no model: items are grouped by code.
