@@ -6,13 +6,12 @@
 use super::admit::pool_now;
 use super::moves::{busy, write};
 use super::wake::tell_of_orphan;
-use super::{Kind, Spec, Step, StepCfg, chain_role, child_key, final_verdict_path};
+use super::{Kind, Spec, Step, StepCfg, chain_role, child_key, final_verdict_path, stop};
 use crate::adapters::SpawnSpec;
 use crate::error::{ERR, Fail, NONE, Res};
 use crate::leases::{self, Bind};
 use crate::ledger::{Ledger, db, refuse};
 use crate::pools::Pool;
-use crate::runner::still_live;
 use crate::spawn::reserve;
 use rusqlite::{OptionalExtension, params};
 use std::path::PathBuf;
@@ -133,7 +132,7 @@ pub(super) fn open(l: &Ledger, s: &Spec, step: &Step) -> Res<Option<Fail>> {
     }
     // No lease names this child, so nothing else will ever stop it.
     reserve::release(l.conn, &step.role_key, &token);
-    let left = still_live(&session, l.runner.discard(&session));
+    let left = stop(l, &session);
     let fail = |why: String| {
         let msg = match &left {
             Some(left) => format!("{why}; {left}"),

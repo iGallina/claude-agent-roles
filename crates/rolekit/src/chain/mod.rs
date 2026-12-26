@@ -192,6 +192,18 @@ fn check(l: &Ledger, s: &Spec) -> Res<()> {
     Ok(())
 }
 
+/// Stops a child, also in a turn. `Some`: what to tell, because it is still live. A session that
+/// is gone already is stopped, whatever the runner answered.
+fn stop(l: &Ledger, session: &str) -> Option<String> {
+    let left = crate::runner::still_live(session, l.runner.discard(session));
+    left.filter(|_| {
+        !matches!(
+            l.runner.inspect(session),
+            Ok(crate::runner::Agent::Archived | crate::runner::Agent::NotFound)
+        )
+    })
+}
+
 /// Every key that a child of the chain can take, over all fix rounds.
 fn child_keys(s: &Spec) -> Vec<String> {
     let mut keys = vec![child_key(s, Kind::Worker, 0)];

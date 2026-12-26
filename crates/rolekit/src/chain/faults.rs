@@ -382,3 +382,23 @@ fn an_error_that_meets_a_busy_store_is_still_printed() {
     other.execute_batch("COMMIT").unwrap();
     assert_eq!(lines, ["ALARM chain c1: no head"]);
 }
+
+#[test]
+fn chain_cancel_does_not_call_a_session_live_that_is_gone() {
+    let w = World::new();
+    let who = owner(&w);
+    let busy = Busy {
+        fake: &w.fake,
+        spawned: &|_| {},
+        stuck: true,
+    };
+    let l = Ledger {
+        runner: &busy,
+        ..w.at(T0)
+    };
+    start(&l, &spec()).unwrap();
+    let child = holder(&w, "worker+c1").unwrap();
+    // the owner stopped it by hand, and the runner refuses to stop it twice
+    w.fake.discard(&child).unwrap();
+    super::cancel::cancel(&l, "c1", &who).unwrap();
+}
