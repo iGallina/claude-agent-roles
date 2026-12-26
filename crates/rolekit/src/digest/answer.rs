@@ -29,8 +29,16 @@ pub fn check(
     ask: &Msg,
     closing: &Closing,
 ) -> Res<Option<Config>> {
-    let config =
-        wire::load(home)?.filter(|c| c.role.as_deref() == Some(caller) && ask.from_role != caller);
+    // A file that does not load says nothing of the digest role: only a closing flag needs it.
+    let config = match wire::load(home) {
+        Ok(config) => config,
+        Err(e) if closing.asked() => return Err(e),
+        Err(e) => {
+            eprintln!("ALARM digest-config {}", e.msg);
+            None
+        }
+    };
+    let config = config.filter(|c| c.role.as_deref() == Some(caller) && ask.from_role != caller);
     let Some(config) = config else {
         if closing.asked() {
             return Err(refuse(
