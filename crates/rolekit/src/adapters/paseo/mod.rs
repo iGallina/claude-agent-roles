@@ -1023,10 +1023,9 @@ impl Daemon for ShellDaemon {
     }
 
     fn turn_states(&self) -> Res<Vec<(String, Busy)>> {
-        let text = self.sh(&["ls", "-g", "--json"])?;
-        let v: serde_json::Value =
-            serde_json::from_str(&text).or_else(|e| fail(DRIFT, format!("paseo ls: {e}")))?;
-        let rows = v.as_array().cloned().unwrap_or_default();
+        // `-a` also lists background agents. It lists archived ones too: they hold no turn.
+        let mut rows = self.all_agents()?;
+        rows.retain(|r| r.get("archivedAt").is_none_or(|a| a.is_null()));
         let prompts = self.pending_prompts().unwrap_or_default();
         Ok(rows
             .iter()

@@ -372,3 +372,32 @@ fn f57_a_fresh_rotating_lease_is_not_touched() {
     s.ok(&["tick"]);
     assert_eq!(s.lease_state("pm+x", 1), "rotating");
 }
+
+// A rotation gives the wrapper the pool and the account of the slot that the role holds.
+#[test]
+fn a_rotation_carries_the_pool_and_account_labels() {
+    let s = Sb::new();
+    s.bind("pm+x", None);
+    s.ok(&[
+        "pool",
+        "upsert",
+        "pool-b",
+        "--provider",
+        "provider-b",
+        "--account",
+        "acct-2",
+        "--scope",
+        "sandbox",
+        "--allowed-scopes",
+        "sandbox",
+        "--wip-limit",
+        "2",
+    ]);
+    s.exec("INSERT INTO pool_leases(role_key,pool,scope) VALUES('pm+x','pool-b','sandbox')");
+    s.ok(&["rotate", "--role", "pm+x"]);
+    let labelled = s
+        .fake()
+        .list(&["pool=pool-b".into(), "account=acct-2".into()])
+        .unwrap();
+    assert_eq!(labelled, [holder(&s, "pm+x")]);
+}

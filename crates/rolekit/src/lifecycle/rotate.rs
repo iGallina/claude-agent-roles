@@ -92,6 +92,7 @@ pub fn rotate_cold(d: &Deps, role_key: &str, generation: u64, healthy: bool) -> 
         labels.push(format!("spawned_by_role={p}"));
     }
     labels.push(format!("scope={}", old.scope));
+    labels.extend(d.state.pool_labels(role_key));
     // F-63a: the new holder starts with the spec of its role and the cold-start text as prompt.
     let next = Lease {
         generation: old.generation + 1,

@@ -32,7 +32,8 @@ fn world() -> World {
     std::fs::write(
         &bin,
         format!(
-            "#!/bin/sh\ncase \"$1\" in\n--version) echo 0.22.2;;\nls) cat '{d}/agents.json';;\n\
+            "#!/bin/sh\ncase \"$1\" in\n--version) echo 0.22.2;;\nls) case \"$*\" in *' -a '*) cat '{d}/all.json' 2>/dev/null || cat '{d}/agents.json';;\n\
+             *) cat '{d}/agents.json';; esac;;\n\
              permit) cat '{d}/permits.json' 2>/dev/null || echo '[]';;\n\
              inspect) echo '{{\"Status\":\"idle\"}}';;\n*) echo '{{}}';;\nesac\n",
             d = b.path().display()
@@ -209,4 +210,35 @@ fn a_permission_prompt_row_comes_from_the_permit_list_not_from_waiting_on() {
     w.prompt_open("a-child");
     d.poll(1500).unwrap();
     assert_eq!(prompted(&d), 1);
+}
+
+/// The feed lists background agents too (`-a`), and reads nothing from an archived row.
+#[test]
+fn an_archived_row_says_nothing_about_the_turn() {
+    let w = world();
+    w.status("idle", "idle");
+    let path = w.b.path().join("agents.json");
+    let text = std::fs::read_to_string(&path).unwrap();
+    std::fs::write(
+        path,
+        text.replace(
+            r#""id":"a-child","#,
+            r#""id":"a-child","archivedAt":"2026-01-01T00:00:00Z","#,
+        ),
+    )
+    .unwrap();
+    w.run(&["tick"], None);
+    assert_eq!(w.rows("kind = 'stopped-no-report'"), 0);
+}
+
+/// A holder in a background workspace is listed with `-a` only.
+#[test]
+fn a_background_holder_feeds_the_turn_state() {
+    let w = world();
+    w.status("idle", "idle");
+    let dir = w.b.path();
+    std::fs::rename(dir.join("agents.json"), dir.join("all.json")).unwrap();
+    std::fs::write(dir.join("agents.json"), "[]").unwrap();
+    w.run(&["tick"], None);
+    assert_eq!(w.rows("kind = 'stopped-no-report'"), 1);
 }

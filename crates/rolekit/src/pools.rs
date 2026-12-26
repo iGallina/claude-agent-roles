@@ -249,6 +249,17 @@ pub fn reopen_pool(conn: &Connection, name: &str, now: &str) -> Res<()> {
     Ok(())
 }
 
+/// The pool that `role_key` holds a slot of.
+pub fn bound_pool(conn: &Connection, role_key: &str) -> Res<Option<String>> {
+    conn.query_row(
+        "SELECT pool FROM pool_leases WHERE role_key = ?1",
+        params![role_key],
+        |r| r.get(0),
+    )
+    .optional()
+    .or_else(|e| fail(ERR, format!("bound_pool failed: {e}")))
+}
+
 /// Records that `role_key` runs on `pool` (replaces an earlier pool of the same key).
 pub fn bind_pool(conn: &Connection, role_key: &str, pool: &str, scope: &str) -> Res<()> {
     conn.execute(

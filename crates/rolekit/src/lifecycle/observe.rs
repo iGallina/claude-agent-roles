@@ -52,6 +52,10 @@ pub trait RoleState {
     fn spawn_spec(&self, _role_key: &str) -> crate::adapters::SpawnSpec {
         crate::adapters::SpawnSpec::default()
     }
+    /// The `pool` and `account` labels of the pool slot that `role_key` holds. Empty: no slot.
+    fn pool_labels(&self, _role_key: &str) -> Vec<String> {
+        Vec::new()
+    }
     /// Store the first text of a new holder as its prompt file and return the path (empty: none).
     fn write_prompt(&self, _role_key: &str, _generation: u64, _text: &str) -> String {
         String::new()
@@ -193,6 +197,23 @@ impl RoleState for FileInputs {
                 .collect(),
             preset: role.permission_preset.clone().unwrap_or_default(),
             ..Default::default()
+        }
+    }
+
+    fn pool_labels(&self, role_key: &str) -> Vec<String> {
+        let found = || -> crate::error::Res<Option<crate::pools::Pool>> {
+            let conn = crate::ledger::open(&self.home)?;
+            match crate::pools::bound_pool(&conn, role_key)? {
+                Some(name) => crate::pools::get_pool(&conn, &name),
+                None => Ok(None),
+            }
+        };
+        match found() {
+            Ok(pool) => pool.map(|p| p.labels()).unwrap_or_default(),
+            Err(e) => {
+                eprintln!("rolekit: rotate: no pool labels for {role_key}: {}", e.msg);
+                Vec::new()
+            }
         }
     }
 
