@@ -7,6 +7,7 @@ Each role is one prompt. Together they form a chain that keeps work moving and b
 - Two formats from one source: Claude Code agents in `.claude/agents/`, and optional Paseo agent profiles in `paseo/`.
 - The shared rules live once, in [PROTOCOL.md](PROTOCOL.md). A role prompt points there and never repeats a rule.
 - A code-controlled CLI, `rolekit`, enforces the chain's rules in code. See [rolekit](#rolekit), the spec in [SPEC.md](SPEC.md), and the build phases in [plans/README.md](plans/README.md).
+- `rolekit` has its own page, with each feature and prompts to adapt it: [iGallina/rolekit](https://github.com/iGallina/rolekit).
 
 ## The roles
 
@@ -18,6 +19,7 @@ Each role is one prompt. Together they form a chain that keeps work moving and b
 | Personal Assistant | `personal-assistant` | An Account Manager for the owner's own inbox. Drafts replies in the owner's voice. Never sends without approval of the exact text. |
 | Task Worker | `task-worker` | One bounded task with a done-when. Proves it, stops with one status line, waits to be archived. |
 | Researcher | `researcher` | One question, read-only. Answers with sources, proved facts apart from inference, and ranked fixes. Writes only its report. |
+| Sub-Triage | none | The role that code runs, not a prompt: the digest of `rolekit`, with an optional model that only joins and titles. It is on the v0.2.0 branch, and no delivery path calls it yet. |
 
 ## The chain
 
