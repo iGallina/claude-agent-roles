@@ -180,3 +180,37 @@ fn a_merge_seen_after_an_open_sighting_closes_the_row() {
     assert_eq!(status, "closed");
     assert!(w.inbox(&desk).is_empty());
 }
+
+#[test]
+fn a_pull_request_that_cannot_be_read_does_not_starve_the_others() {
+    let w = W::new();
+    w.hold(DESK, None);
+    let dir = tempfile::tempdir().unwrap();
+    let gh = dir.path().join("gh");
+    let log = dir.path().join("log");
+    let script = format!("#!/bin/sh\necho \"$3\" >> {}\nexit 1\n", log.display());
+    std::fs::write(&gh, script).unwrap();
+    std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let env = [("ROLEKIT_GH_BIN", gh.to_str().unwrap())];
+    for n in 1..=11 {
+        let payload = w.b.path().join(format!("p{n}.md"));
+        std::fs::write(
+            &payload,
+            format!("https://github.com/example-org/widgets/pull/{n}"),
+        )
+        .unwrap();
+        w.b.db()
+            .execute(
+                "INSERT INTO messages (kind, from_role, to_role, scope, generation, status, payload_path, created_at)
+                 VALUES ('report', ?1, ?2, 'alpha', 1, 'queued', ?3, ?4)",
+                rusqlite::params![WORKER, DESK, payload.display().to_string(), T0],
+            )
+            .unwrap();
+    }
+    w.job(0, &env);
+    w.job(1, &env);
+    w.job(2, &env);
+    let seen = std::fs::read_to_string(&log).unwrap();
+    let distinct: std::collections::BTreeSet<&str> = seen.lines().collect();
+    assert_eq!(distinct.len(), 11, "{seen}");
+}

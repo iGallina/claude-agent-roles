@@ -2,7 +2,7 @@
 //! watch rules, and the state of the pull requests of the open items.
 use super::prompts::{Record, Session};
 use super::stops::Under;
-use super::watch::Coordinator;
+use super::watch::{Coordinator, SessionView};
 use super::{Config, PrState, store};
 use crate::error::Res;
 use crate::leases;
@@ -88,6 +88,7 @@ pub(super) fn look(
                 && above.as_deref() == Some(desk)
                 && let Some(v) = &view
                 && let Some(turn) = &v.turn
+                && !limit_stopped(v)
             {
                 feed.under.push(Under {
                     role: role.clone(),
@@ -129,6 +130,14 @@ pub(super) fn look(
     Ok(feed)
 }
 
+/// A turn that a usage limit cut is not a stop to report.
+fn limit_stopped(view: &SessionView) -> bool {
+    view.records
+        .iter()
+        .flatten()
+        .any(|r| matches!(r, Record::LimitStop))
+}
+
 /// The state that `gh` reports; `None`: it could not say.
 fn pr_state(reference: &str) -> Option<String> {
     let (slug, number) = reference.split_once('#')?;
@@ -151,17 +160,23 @@ pub(super) fn pull_requests(conn: &Connection, config: &Config, now: f64) -> Res
     let mut due = store::open_prs(conn, config)?;
     due.retain(|(_, seen)| seen.is_none_or(|at| now - at >= PR_EVERY));
     due.sort_by(|a, b| a.1.unwrap_or(0.0).total_cmp(&b.1.unwrap_or(0.0)));
-    let found: Vec<(String, String)> = due
+    let looked: Vec<(String, Option<String>)> = due
         .into_iter()
         .take(PR_AT_ONCE)
-        .filter_map(|(r, _)| pr_state(&r).map(|state| (r, state)))
+        .map(|(r, _)| {
+            let state = pr_state(&r);
+            (r, state)
+        })
         .collect();
-    if found.is_empty() {
+    if looked.is_empty() {
         return Ok(());
     }
     store::update(conn, config, |engine| {
-        for (reference, state) in &found {
-            engine.set_pr(reference, PrState::new(state, now));
+        for (reference, state) in &looked {
+            engine.tried_pr(reference, now);
+            if let Some(state) = state {
+                engine.set_pr(reference, PrState::new(state, now));
+            }
         }
         Ok(())
     })

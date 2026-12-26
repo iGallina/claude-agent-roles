@@ -80,7 +80,7 @@ impl W {
     fn rows(&self) -> Vec<(String, String, String)> {
         let conn = self.b.db();
         let mut st = conn
-            .prepare("SELECT kind, from_role, payload_path FROM messages ORDER BY id")
+            .prepare("SELECT kind, from_role, COALESCE(payload_path, '') FROM messages ORDER BY id")
             .unwrap();
         st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
             .unwrap()
@@ -309,4 +309,74 @@ fn only_the_digest_holder_closes() {
     let r = answer(&w, &lead, id, &["--closes", "c-anything"]);
     assert_eq!(r.code, 2, "{} {}", r.out, r.err);
     assert!(r.err.contains("digest"), "{}", r.err);
+}
+
+/// A lead with an order from the desk, idle, that never reported.
+#[test]
+fn a_stall_on_an_order_is_told_once_and_by_the_stall_rule() {
+    let w = W::new();
+    let desk = w.hold(DESK);
+    let lead = w.hold(LEAD);
+    w.b.db()
+        .execute(
+            "UPDATE leases SET reply_to_role = ?1 WHERE role_key = ?2",
+            [DESK, LEAD],
+        )
+        .unwrap();
+    w.stop(&lead, "t0", 0, 0);
+    w.job(0);
+    let payload = w.b.path().join("o.md");
+    std::fs::write(&payload, "build the widget").unwrap();
+    let r = w.b.run(&[
+        "send",
+        "--to-role",
+        LEAD,
+        "--payload",
+        payload.to_str().unwrap(),
+    ]);
+    assert_eq!(r.code, 0, "{} {}", r.out, r.err);
+    w.b.db()
+        .execute("UPDATE messages SET kind = 'delegate', scope = 'alpha'", [])
+        .unwrap();
+    assert_eq!(w.b.run(&["deliver"]).code, 0);
+    w.stop(&lead, "t1", 1, 0);
+    w.job(1);
+    let generation = "1";
+    let r = w.b.run_at(
+        &rolekit::clock::rfc3339(secs(1)),
+        &["state", LEAD, "idle", "--generation", generation],
+        &[],
+    );
+    assert_eq!(r.code, 0, "{} {}", r.out, r.err);
+    let r =
+        w.b.run_at(&rolekit::clock::rfc3339(secs(2)), &["tick"], &[]);
+    assert_eq!(r.code, 0, "{} {}", r.out, r.err);
+    let kinds: Vec<String> = w.rows().into_iter().map(|r| r.0).collect();
+    assert_eq!(
+        kinds,
+        ["delegate", "stopped-no-report"],
+        "{:?}",
+        w.fake().inbox(&desk)
+    );
+}
+
+#[test]
+fn a_usage_limit_stop_is_not_told() {
+    let w = W::new();
+    w.hold(DESK);
+    let lead = w.hold(LEAD);
+    w.stop(&lead, "t0", 0, 0);
+    w.job(0);
+    let view = SessionView {
+        turn: Some(Turn {
+            id: "t1".into(),
+            started: secs(1) as f64,
+            said: "half way".into(),
+        }),
+        records: Some(vec![rolekit::digest::watch::Record::LimitStop]),
+        ..SessionView::default()
+    };
+    w.fake().set_view(&lead, view).unwrap();
+    w.job(1);
+    assert!(w.rows().is_empty());
 }

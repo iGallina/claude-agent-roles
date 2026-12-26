@@ -97,3 +97,27 @@ fn an_unknown_agent_and_an_unreadable_permit_list_say_nothing() {
     assert!(daemon.view("s9").unwrap().is_none());
     assert!(daemon.view("s1").unwrap().unwrap().permissions.is_none());
 }
+
+#[test]
+fn a_sent_text_is_found_in_the_session_after_its_time() {
+    let queued = r#"{"type":"attachment","timestamp":"2026-01-31T11:05:00Z","attachment":{"type":"queued_command","prompt":"Digest: 1 item(s).\n- a line"}}"#;
+    let quoted = r#"{"type":"assistant","timestamp":"2026-01-31T11:06:00Z","message":{"content":[{"type":"text","text":"Digest: 2 item(s)."}]}}"#;
+    let home = home("idle", &[queued, quoted]);
+    let dir = tempfile::tempdir().unwrap();
+    let daemon = ShellDaemon::new(&paseo(dir.path(), "[]")).with_user_home(home.path());
+    let at = |s: &str| rolekit::clock::parse_rfc3339(s).unwrap() as f64;
+    let before = at("2026-01-31T11:00:00Z");
+    let text = "Digest: 1 item(s).\n- a line\n";
+    assert_eq!(daemon.landed("s1", text, before).unwrap(), Some(true));
+    assert_eq!(
+        daemon
+            .landed("s1", text, at("2026-01-31T11:30:00Z"))
+            .unwrap(),
+        Some(false)
+    );
+    assert_eq!(
+        daemon.landed("s1", "Digest: 2 item(s).", before).unwrap(),
+        Some(false)
+    );
+    assert_eq!(daemon.landed("s9", text, before).unwrap(), None);
+}

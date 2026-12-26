@@ -185,6 +185,9 @@ struct Episode {
     last_seen: f64,
     seen_ticks: u32,
     alerted_at: Option<f64>,
+    /// The awake time of a tool call, as far as it was watched.
+    #[serde(default)]
+    elapsed: f64,
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -222,8 +225,8 @@ pub fn stuck(state: &mut Stuck, coordinators: &[Coordinator], now: f64) -> Vec<S
     let mut old = std::mem::take(&mut state.episodes);
     let mut out = Vec::new();
     for c in coordinators {
-        // (key, start, limit, what)
-        let mut found: Vec<(String, Option<f64>, f64, String)> = Vec::new();
+        // (key, start, limit, what, may alert)
+        let mut found: Vec<(String, Option<f64>, f64, String, bool)> = Vec::new();
         // What could not be read keeps its episodes, and so their clocks.
         let (perm, tool) = (format!("perm:{}:", c.id), format!("tool:{}:", c.id));
         let mut keep = |prefix: &str| {
@@ -249,11 +252,11 @@ pub fn stuck(state: &mut Stuck, coordinators: &[Coordinator], now: f64) -> Vec<S
         for p in permissions {
             if !QUESTION_TOOLS.contains(&p.tool.as_str()) {
                 let key = format!("perm:{}:{}", c.id, p.id);
-                found.push((key, p.since, STUCK_PERMISSION, p.tool.clone()));
+                found.push((key, p.since, STUCK_PERMISSION, p.tool.clone(), true));
             }
         }
         if permissions.is_empty() && c.running {
-            let call = c
+            let mut calls: Vec<_> = c
                 .open_calls
                 .iter()
                 .flatten()
@@ -261,37 +264,41 @@ pub fn stuck(state: &mut Stuck, coordinators: &[Coordinator], now: f64) -> Vec<S
                     !SUBAGENT_TOOLS.contains(&o.tool.as_str())
                         && !QUESTION_TOOLS.contains(&o.tool.as_str())
                 })
-                .min_by(|a, b| a.since.total_cmp(&b.since));
-            if let Some(o) = call {
+                .collect();
+            calls.sort_by(|a, b| a.since.total_cmp(&b.since));
+            // Every open call has its clock; only the oldest one alerts.
+            for (i, o) in calls.into_iter().enumerate() {
                 let what = format!("{}: {}", o.tool, cut(&o.detail, 120));
                 found.push((
                     format!("tool:{}:{}", c.id, o.id),
                     Some(o.since),
                     STUCK_TOOL,
                     what,
+                    i == 0,
                 ));
             }
         }
-        for (key, start, limit, what) in found {
+        for (key, start, limit, what, alertable) in found {
             let mut e = old.remove(&key).unwrap_or(Episode {
                 first_seen: now,
                 last_seen: now,
                 ..Episode::default()
             });
-            let gap = now - e.last_seen > TICK_GAP;
+            let since = (now - e.last_seen).max(0.0);
+            let gap = since > TICK_GAP;
             e.seen_ticks = if gap { 1 } else { e.seen_ticks + 1 };
             e.last_seen = now;
             let tool = key.starts_with("tool:");
-            // A tool call keeps its own clock: not the approval wait, not a host sleep.
-            if tool && gap {
-                e.first_seen = now;
+            // A tool call counts awake time: not the approval wait, not a host sleep.
+            if tool && !gap {
+                e.elapsed += since;
             }
             let age = if tool {
-                now - e.first_seen
+                e.elapsed
             } else {
                 now - start.unwrap_or(e.first_seen).min(e.first_seen)
             };
-            let due = age >= limit && e.seen_ticks >= 2 && e.alerted_at.is_none();
+            let due = alertable && age >= limit && e.seen_ticks >= 2 && e.alerted_at.is_none();
             if due {
                 let who = format!("{} ({})", c.title, c.id.chars().take(8).collect::<String>());
                 let minutes = age as i64 / 60;

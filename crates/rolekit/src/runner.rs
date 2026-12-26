@@ -57,6 +57,11 @@ pub trait Runner {
         let _ = id;
         Ok(None)
     }
+    /// Whether `text` reached the session at or after `since`; `None`: this runner cannot say.
+    fn landed(&self, id: &str, text: &str, since: f64) -> Res<Option<bool>> {
+        let _ = (id, text, since);
+        Ok(None)
+    }
     /// State of one session.
     fn inspect(&self, id: &str) -> Res<Agent>;
     /// Detailed session state: context size, turn health, open prompt age, labels (SPEC Section 13 call 4).
@@ -536,6 +541,10 @@ impl<A: crate::adapters::Adapter> AdapterRunner<A> {
 impl<A: crate::adapters::Adapter> Runner for AdapterRunner<A> {
     fn view(&self, id: &str) -> Res<Option<SessionView>> {
         self.inner.view(id)
+    }
+
+    fn landed(&self, id: &str, text: &str, since: f64) -> Res<Option<bool>> {
+        self.inner.landed(id, text, since)
     }
 
     fn spawn(&self, labels: &[String]) -> Res<String> {

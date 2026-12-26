@@ -234,10 +234,24 @@ pub(super) fn open_prs(conn: &Connection, config: &Config) -> Res<Vec<(String, O
         .open_prs()
         .into_iter()
         .map(|r| {
-            let seen = engine.state.prs.get(&r).map(|p| p.checked);
+            let checked = engine.state.prs.get(&r).map(|p| p.checked);
+            let tried = engine.state.pr_tried.get(&r).copied();
+            let seen = checked.into_iter().chain(tried).reduce(f64::max);
             (r, seen)
         })
         .collect())
+}
+
+/// Whether the digest holds the row and every item with it is closed.
+pub(super) fn closed_row(conn: &Connection, id: i64) -> Res<bool> {
+    let id = id.to_string();
+    Ok(load(conn)?.is_some_and(|s| {
+        s.rows.iter().any(|r| r.id == id)
+            && !s
+                .items
+                .iter()
+                .any(|i| !i.closed && i.messages.contains(&id))
+    }))
 }
 
 /// The ids of the open items, as the next tick will group them.

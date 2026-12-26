@@ -123,8 +123,12 @@ The timing is the home `wake-table.json`, the same one `deliver` reads. The thre
 
 ### Limits
 
-- A `paseo send` that passes its time limit (150 s) is repeated under the same id, and the holder can
-  get that digest twice. `paseo logs` shows no incoming message, so the job cannot check first.
+- A `paseo send` that passes its time limit (150 s) is repeated under the same id. The job first
+  looks for the text in the transcript of the holder. The holder can still get that digest twice when
+  it has no Claude transcript, or when `paseo` still holds the message for the end of a turn.
+- An alarm for the owner is only printed, into the log of the job, and counts as raised. Read that
+  log, or send it to a channel that reaches the owner.
+- The digest role holds one scope. A row of another scope is refused.
 - Only Claude transcripts are read. A session of another provider raises no open-call and no
   unanswered-prompt alert, and its stops do not reach the digest.
 - The job calls no model: items are grouped by code.

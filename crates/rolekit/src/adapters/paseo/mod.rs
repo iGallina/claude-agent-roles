@@ -175,6 +175,11 @@ pub trait Daemon {
         let _ = id;
         Ok(None)
     }
+    /// Whether `text` reached the session at or after `since`; `None`: this daemon cannot say.
+    fn landed(&self, id: &str, text: &str, since: f64) -> Res<Option<bool>> {
+        let _ = (id, text, since);
+        Ok(None)
+    }
     fn archive(&self, id: &str) -> Res<()>;
     /// Archive a session that a failed spawn or rotation just started: it may be running.
     fn discard(&self, id: &str) -> Res<()> {
@@ -452,6 +457,8 @@ pub struct ShellDaemon {
     user_home: Option<PathBuf>,
 }
 
+/// The longest a command that only reads for `view` may take.
+const VIEW_LIMIT: std::time::Duration = std::time::Duration::from_secs(20);
 /// The default time limit of a send: under the 180 s after which the digest takes a send for dead.
 pub const SEND_LIMIT: std::time::Duration = std::time::Duration::from_secs(150);
 
@@ -1034,22 +1041,38 @@ impl Daemon for ShellDaemon {
         let Some(home) = &self.user_home else {
             return Ok(None);
         };
-        let agent = self.agent_id(id)?;
-        let permits = self.sh(&["permit", "ls", "--json"]).ok();
-        // An `ls` row counts the background work; a row that says nothing has none.
-        let background = self
-            .sh(&["ls", "-g", "-a", "--json"])
-            .ok()
+        let ask = |args: &[&str]| match spawn_command::timed(&self.bin, args, VIEW_LIMIT) {
+            Ok(Some((status, out, _))) if status.success() => {
+                Some(String::from_utf8_lossy(&out).into_owned())
+            }
+            _ => None,
+        };
+        let Some(rows) = ask(&["ls", "-g", "-a", "--json"])
             .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
-            .and_then(|v| {
-                v.as_array()?
-                    .iter()
-                    .find(|r| r.get("id").and_then(|i| i.as_str()) == Some(agent.as_str()))?
-                    .pointer("/backgroundWork/count")?
-                    .as_u64()
-            })
+        else {
+            return fail(ERR, format!("{} ls: no answer", self.bin));
+        };
+        let want = format!("{SESSION_LABEL}={id}");
+        let text = |r: &serde_json::Value| r.get("id").and_then(|i| i.as_str()).map(String::from);
+        let row = rows.as_array().and_then(|rows| {
+            rows.iter()
+                .find(|r| parse_labels(r.get("labels")).contains(&want))
+                .or_else(|| rows.iter().find(|r| text(r).as_deref() == Some(id)))
+        });
+        let agent = row.and_then(text).unwrap_or_else(|| id.to_string());
+        let permits = ask(&["permit", "ls", "--json"]);
+        // An `ls` row counts the background work; a row that says nothing has none.
+        let background = row
+            .and_then(|r| r.pointer("/backgroundWork/count")?.as_u64())
             .unwrap_or(0);
         Ok(view::view(home, &agent, permits.as_deref(), background))
+    }
+
+    fn landed(&self, id: &str, text: &str, since: f64) -> Res<Option<bool>> {
+        let Some(home) = &self.user_home else {
+            return Ok(None);
+        };
+        Ok(view::landed(home, &self.agent_id(id)?, text, since))
     }
 
     fn message(&self, id: &str, text: &str) -> Res<()> {
@@ -1578,6 +1601,10 @@ impl<D: Daemon> Adapter for PaseoAdapter<D> {
 
     fn view(&self, id: &str) -> Res<Option<SessionView>> {
         self.daemon.view(id)
+    }
+
+    fn landed(&self, id: &str, text: &str, since: f64) -> Res<Option<bool>> {
+        self.daemon.landed(id, text, since)
     }
 
     fn archive(&self, id: &str) -> Res<()> {

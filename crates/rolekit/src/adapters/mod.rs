@@ -175,6 +175,11 @@ pub trait Adapter {
         let _ = id;
         Ok(None)
     }
+    /// Whether `text` reached the session at or after `since`; `None`: this adapter cannot say.
+    fn landed(&self, id: &str, text: &str, since: f64) -> Res<Option<bool>> {
+        let _ = (id, text, since);
+        Ok(None)
+    }
     /// Archiving an archived session is not an error.
     fn archive(&self, id: &str) -> Res<()>;
     /// Archive a session that a failed spawn or rotation just started: it may be running.

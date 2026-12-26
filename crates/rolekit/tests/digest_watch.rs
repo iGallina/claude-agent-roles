@@ -317,3 +317,35 @@ fn a_prompt_that_starts_with_a_blank_line_still_shows_its_text() {
     let a = unanswered(&mut seen, &[s], T0 + 600.0);
     assert!(a[0].text.contains("\"Please stop\""), "{}", a[0].text);
 }
+
+#[test]
+fn every_open_call_keeps_its_own_clock_and_a_gap_adds_nothing() {
+    let open = |id: &str, since: f64| OpenCall {
+        id: id.into(),
+        since,
+        ..call("Bash")
+    };
+    // Two calls. The oldest closes after 10 minutes; the second kept its own clock.
+    let mut s = Stuck::default();
+    let mut alerts = vec![];
+    for i in 0..=8 {
+        let mut c = pm(None, vec![]);
+        c.open_calls = Some(if i <= 5 {
+            vec![open("new", T0 + 1.0), open("old", T0)]
+        } else {
+            vec![open("new", T0 + 1.0)]
+        });
+        alerts.extend(stuck(&mut s, &[c], T0 + f64::from(i) * 2.0 * MIN));
+    }
+    let keys: Vec<&str> = alerts.iter().map(|a| a.key.as_str()).collect();
+    assert_eq!(keys, ["tool:pm-1:new"], "16 minutes of the second call");
+
+    // 10 minutes watched, a 10 minute sleep, 6 more minutes watched.
+    let mut s = Stuck::default();
+    let mut alerts = vec![];
+    for m in [0, 2, 4, 6, 8, 10, 20, 22, 24, 26] {
+        let c = pm(Some(call("Bash")), vec![]);
+        alerts.extend(stuck(&mut s, &[c], T0 + f64::from(m) * MIN));
+    }
+    assert_eq!(alerts.len(), 1, "16 minutes awake");
+}

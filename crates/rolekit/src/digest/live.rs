@@ -20,6 +20,8 @@ struct LiveHost<'a> {
     table: TimingTable,
     role: &'a str,
     now: i64,
+    /// The digest whose send got no answer: its id and the time of the first try.
+    unsure: PathBuf,
     /// Printed by the job: alarms, cards and log lines.
     lines: Vec<String>,
 }
@@ -56,12 +58,34 @@ impl Host for LiveHost<'_> {
 
     fn send_digest(&mut self, id: &str, text: &str, _route: Route) -> Result<(), SendError> {
         let session = self.to_holder().map_err(SendError::Failed)?;
-        self.runner
-            .send_with_id(&session, text, id)
-            .map_err(|e| match e.msg.contains(TIMED_OUT) {
+        let before = std::fs::read_to_string(&self.unsure)
+            .ok()
+            .and_then(|t| serde_json::from_str::<(String, i64)>(&t).ok())
+            .filter(|(of, _)| of == id);
+        let at = match before {
+            Some((_, at)) => {
+                if let Ok(Some(true)) = self.runner.landed(&session, text, at as f64) {
+                    let _ = std::fs::remove_file(&self.unsure);
+                    return Ok(());
+                }
+                at
+            }
+            None => self.now,
+        };
+        // Written before the send: a run that dies inside it leaves the mark too.
+        if let Ok(mark) = serde_json::to_string(&(id, at)) {
+            let _ = std::fs::write(&self.unsure, mark);
+        }
+        let sent = self.runner.send_with_id(&session, text, id).map_err(|e| {
+            match e.msg.contains(TIMED_OUT) {
                 true => SendError::Unknown(e.msg),
                 false => SendError::Failed(e.msg),
-            })
+            }
+        });
+        if !matches!(sent, Err(SendError::Unknown(_))) {
+            let _ = std::fs::remove_file(&self.unsure);
+        }
+        sent
     }
 
     fn alert(&mut self, alert: &Alert) -> bool {
@@ -134,15 +158,14 @@ struct Run<'a> {
 
 impl Run<'_> {
     fn host(&self) -> LiveHost<'_> {
+        let home = Path::new(self.conn.path().unwrap_or_default())
+            .parent()
+            .unwrap_or(Path::new("."));
         LiveHost {
             conn: &self.conn,
             runner: self.runner,
-            table: TimingTable::load_or_neutral(
-                Path::new(self.conn.path().unwrap_or_default())
-                    .parent()
-                    .unwrap_or(Path::new(".")),
-            )
-            .0,
+            table: TimingTable::load_or_neutral(home).0,
+            unsure: home.join("digest/unsure.json"),
             role: &self.role,
             now: self.now,
             lines: Vec::new(),
@@ -183,8 +206,17 @@ pub fn tick(home: &Path, runner: &dyn Runner, now: i64) -> Res<Vec<String>> {
         return Ok(Vec::new());
     };
     wake::feed_states_at(&run.conn, runner, now)?;
-    let feed = feed::look(&run.conn, home, runner, &run.role, now as f64)?;
-    door(&run, home, &feed.under)?;
+    // A look that fails is a log line: the digest still goes out.
+    let mut failed = Vec::new();
+    let mut noted = |what: &str, e: Fail| failed.push(format!("digest: {what}: {}", e.msg));
+    let feed = feed::look(&run.conn, home, runner, &run.role, now as f64)
+        .map_err(|e| noted("feed", e))
+        .ok();
+    if let Some(feed) = &feed
+        && let Err(e) = door(&run, home, &feed.under)
+    {
+        noted("door", e);
+    }
     if leases::active(&run.conn, &run.role)?.is_some() {
         let rows = unstored(&run.conn, &run.role)?;
         if !rows.is_empty() {
@@ -192,10 +224,13 @@ pub fn tick(home: &Path, runner: &dyn Runner, now: i64) -> Res<Vec<String>> {
         }
     }
     record_fallback(&run, home)?;
-    feed::pull_requests(&run.conn, &run.config, now as f64)?;
+    if let Err(e) = feed::pull_requests(&run.conn, &run.config, now as f64) {
+        noted("pull requests", e);
+    }
     let mut host = run.host();
+    host.lines = failed;
     store::tick(&run.conn, &run.config, now as f64, None, &mut host)?;
-    watch(&run, home, &feed, &mut host)?;
+    watch(&run, home, feed.as_ref(), &mut host)?;
     Ok(host.lines)
 }
 
@@ -216,13 +251,13 @@ fn door(run: &Run, home: &Path, under: &[stops::Under]) -> Res<()> {
 
 /// The two watch rules over the lease holders. A line for the digest holder waits while that
 /// holder is busy; a line for another session is queued by the adapter and cuts no turn.
-fn watch(run: &Run, home: &Path, feed: &feed::Feed, host: &mut LiveHost) -> Res<()> {
+fn watch(run: &Run, home: &Path, feed: Option<&feed::Feed>, host: &mut LiveHost) -> Res<()> {
     let now = run.now as f64;
     let own = host.holder();
     watch_pass(
         home,
-        Some(&feed.coordinators),
-        Some(&feed.sessions),
+        feed.map(|f| f.coordinators.as_slice()),
+        feed.map(|f| f.sessions.as_slice()),
         own.as_deref(),
         now,
         &mut |to, text| {

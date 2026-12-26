@@ -4,7 +4,7 @@
 use super::watch::Turn;
 use crate::error::{ERR, Fail, Res};
 use crate::leases;
-use crate::ledger::db;
+use crate::ledger::{db, stall};
 use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -108,6 +108,15 @@ fn say(
     };
     if to.scope != from.scope {
         return Ok(());
+    }
+    // A delegated role with an order that nothing covers: the stall rule tells it.
+    if from.reply_to_role.is_some() {
+        let first = stall::tenure(conn, role, from.generation)?;
+        let order = stall::newest_order(conn, role, &from.scope, first)?;
+        if order.is_some() && !stall::covered(conn, role, first, order.as_ref(), true)? {
+            seen.held = None;
+            return Ok(());
+        }
     }
     let since = crate::clock::rfc3339(held.started as i64);
     let told: bool = conn

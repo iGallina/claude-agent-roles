@@ -315,6 +315,38 @@ fn transcript(user_home: &Path, record: &Value) -> Option<PathBuf> {
         .find(|p| p.is_file())
 }
 
+/// The words that reached a session in one entry: a prompt, or a message held for its turn end.
+/// A tool result and the session's own words are not arrivals.
+fn arrival(e: &Value) -> Option<String> {
+    match text_of(e, "type")? {
+        "user" => prompt_text(e),
+        "queue-operation" => text_of(e, "content").map(String::from),
+        "attachment" => {
+            let prompt = e.pointer("/attachment/prompt")?;
+            match prompt.as_str() {
+                Some(s) => Some(s.to_string()),
+                None => Some(
+                    prompt
+                        .as_array()?
+                        .iter()
+                        .filter_map(|b| text_of(b, "text"))
+                        .collect(),
+                ),
+            }
+        }
+        _ => None,
+    }
+}
+
+/// `None`: the session has no transcript that can be read.
+pub(super) fn landed(user_home: &Path, agent: &str, text: &str, since: f64) -> Option<bool> {
+    let entries = tail(&transcript(user_home, &record(user_home, agent)?)?)?;
+    Some(entries.iter().any(|e| {
+        seconds(text_of(e, "timestamp")).is_some_and(|at| at >= since)
+            && arrival(e).is_some_and(|said| said.contains(text.trim()))
+    }))
+}
+
 /// `permits`: the output of `paseo permit ls --json`; `None` when it could not be read. `None` as
 /// a result: `paseo` keeps no record of the agent.
 pub(super) fn view(

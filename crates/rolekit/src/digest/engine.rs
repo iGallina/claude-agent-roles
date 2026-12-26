@@ -91,6 +91,10 @@ impl Engine {
         out
     }
 
+    pub fn tried_pr(&mut self, reference: &str, now: f64) {
+        self.state.pr_tried.insert(reference.to_string(), now);
+    }
+
     /// Drops the pending list: the next tick derives it from the items again.
     pub fn forget_pending(&mut self) {
         self.state.pending.clear();

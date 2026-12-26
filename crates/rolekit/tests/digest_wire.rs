@@ -299,6 +299,7 @@ fn the_fallback_sends_under_a_held_write_lock_and_the_next_tick_records_it() {
 
 /// Delivers, then says it does not know: a send past its time limit.
 struct Late {
+    home: std::path::PathBuf,
     fake: Fake,
     late: Cell<bool>,
     sent: Mutex<Vec<String>>,
@@ -313,7 +314,8 @@ impl Runner for Late {
     }
     fn send_with_id(&self, id: &str, text: &str, delivery: &str) -> rolekit::error::Res<()> {
         self.sent.lock().unwrap().push(delivery.to_string());
-        self.fake.send_with_id(id, text, delivery)?;
+        // Like a send that keeps no id of a repeat: the text arrives again.
+        self.fake.send(id, text)?;
         if self.late.replace(false) {
             return Err(rolekit::error::Fail {
                 code: rolekit::error::ERR,
@@ -321,6 +323,10 @@ impl Runner for Late {
             });
         }
         Ok(())
+    }
+    fn landed(&self, id: &str, text: &str, _since: f64) -> rolekit::error::Res<Option<bool>> {
+        let inbox = Fake::persisted(&self.home)?.inbox(id);
+        Ok(Some(inbox.iter().any(|m| m == text)))
     }
     fn list(&self, labels: &[String]) -> rolekit::error::Res<Vec<String>> {
         self.fake.list(labels)
@@ -342,6 +348,7 @@ fn a_send_that_lands_and_then_times_out_gives_one_message() {
     let desk = w.hold(ROLE, "alpha");
     let id = w.row("ask", ROLE, "which widget?");
     let late = Late {
+        home: w.b.path().to_path_buf(),
         fake: w.fake(),
         late: Cell::new(true),
         sent: Mutex::new(Vec::new()),
@@ -351,8 +358,7 @@ fn a_send_that_lands_and_then_times_out_gives_one_message() {
     assert_eq!(w.status(id), "queued");
     live::tick(w.b.path(), &late, t0 + 11 * 60).unwrap();
     let sent = late.sent.lock().unwrap().clone();
-    assert_eq!(sent.len(), 2);
-    assert_eq!(sent[0], sent[1], "the repeat keeps its id");
+    assert_eq!(sent.len(), 1, "found in the session, not sent again");
     // The other line is the alarm of a send that did not say it left.
     let digests = w.inbox(&desk);
     let digests = digests.iter().filter(|m| m.starts_with("Digest:")).count();
@@ -445,4 +451,34 @@ fn a_rotation_leaves_the_digests_rows_to_the_digest() {
         "{rows:?}"
     );
     assert_eq!(w.status(report), "queued");
+}
+
+#[test]
+fn a_closed_blocked_row_is_not_sent_to_a_new_holder() {
+    let w = W::new();
+    w.hold(ROLE, "alpha");
+    let done = w.row("blocked", ROLE, "the widget is stuck");
+    let open = w.row("decision", ROLE, "blue or red?");
+    w.job("tick", 0);
+    let conn = rolekit::ledger::open(w.b.path()).unwrap();
+    let config = rolekit::digest::wire::load(w.b.path()).unwrap().unwrap();
+    rolekit::digest::store::update(&conn, &config, |engine| {
+        let ids: Vec<String> = engine
+            .open_items()
+            .into_iter()
+            .filter(|i| i.1.contains("stuck"))
+            .map(|i| i.0)
+            .collect();
+        engine.close(&ids).map(|_| ())
+    })
+    .unwrap();
+    let next = w.hold(ROLE, "alpha");
+    w.deliver(1);
+    let inbox = w.inbox(&next);
+    assert_eq!(inbox.len(), 1, "{inbox:?}");
+    assert!(
+        inbox[0].starts_with(&format!("rolekit row {open} ")),
+        "{inbox:?}"
+    );
+    assert!(!inbox[0].contains(&format!("row {done} ")));
 }

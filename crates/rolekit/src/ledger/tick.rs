@@ -63,7 +63,7 @@ fn stopped_no_report(l: &Ledger, table: &TimingTable) -> Res<()> {
             .as_deref()
             .expect("an active lease has a holder");
         let role = lease.role_key.as_str();
-        let first = stall::tenure(l, role, lease.generation)?;
+        let first = stall::tenure(l.conn, role, lease.generation)?;
         let ended = !matches!(l.runner.inspect(session)?, Agent::Live)
             || (matches!(
                 wake::recorded(l, role)?,
@@ -72,8 +72,8 @@ fn stopped_no_report(l: &Ledger, table: &TimingTable) -> Res<()> {
         if !ended {
             continue;
         }
-        let order = stall::newest_order(l, role, &lease.scope, first)?;
-        if stall::covered(l, role, first, order.as_ref(), false)? {
+        let order = stall::newest_order(l.conn, role, &lease.scope, first)?;
+        if stall::covered(l.conn, role, first, order.as_ref(), false)? {
             continue;
         }
         let key = match &order {

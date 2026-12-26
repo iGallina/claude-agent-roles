@@ -73,6 +73,8 @@ pub struct State {
     /// Good ticks so far: the heartbeat of the stale-tick fallback.
     pub beat: u64,
     pub prs: BTreeMap<String, PrState>,
+    /// When a pull request was last looked at, also with no answer.
+    pub pr_tried: BTreeMap<String, f64>,
 }
 
 /// One reserved digest: what it prints, as it stood when its text was rendered.

@@ -49,14 +49,14 @@ pub(crate) fn role_or_alarm(conn: &Connection) -> (Option<String>, Option<String
 }
 
 /// Whether the row is the digest's to send. Two kinds stay with `deliver`: a reply its target
-/// awaits (it passes a busy turn), and an ask that a holder already got, so that a new holder gets
-/// it once.
+/// awaits (it passes a busy turn), and an ask that a holder already got and whose item is still
+/// open, so that a new holder gets it once.
 pub(crate) fn takes(conn: &Connection, role: Option<&str>, m: &Msg) -> Res<bool> {
     if role.is_none() || role != m.to_role.as_deref() {
         return Ok(false);
     }
     if m.status == "delivered" && ASKS.contains(&m.kind.as_str()) {
-        return Ok(false);
+        return super::store::closed_row(conn, m.id);
     }
     Ok(!wake::awaited_in(conn, m)?)
 }

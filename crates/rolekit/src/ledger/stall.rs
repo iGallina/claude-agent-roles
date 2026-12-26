@@ -9,13 +9,12 @@ use super::{Ledger, db};
 use crate::clock;
 use crate::error::Res;
 use crate::leases::Lease;
-use rusqlite::{OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, params};
 
 /// The first generation of the tenure that `generation` belongs to.
-pub(crate) fn tenure(l: &Ledger, role: &str, generation: i64) -> Res<i64> {
+pub(crate) fn tenure(conn: &Connection, role: &str, generation: i64) -> Res<i64> {
     let mut first = generation;
-    while let Some(Some(from)) = l
-        .conn
+    while let Some(Some(from)) = conn
         .query_row(
             "SELECT rotated_from FROM leases WHERE role_key = ?1 AND generation = ?2",
             params![role, first],
@@ -34,8 +33,13 @@ pub(crate) type Order = (i64, Option<String>);
 
 /// The newest order of the tenure that started at `first`: queued, or delivered to one of its
 /// holders.
-pub(crate) fn newest_order(l: &Ledger, role: &str, scope: &str, first: i64) -> Res<Option<Order>> {
-    l.conn
+pub(crate) fn newest_order(
+    conn: &Connection,
+    role: &str,
+    scope: &str,
+    first: i64,
+) -> Res<Option<Order>> {
+    conn
         .query_row(
             "SELECT m.id, COALESCE(d.first_at, d.at) FROM messages m
              LEFT JOIN message_records d ON d.message_id = m.id AND d.record = 'delivery' AND d.generation >= ?2
@@ -49,11 +53,11 @@ pub(crate) fn newest_order(l: &Ledger, role: &str, scope: &str, first: i64) -> R
         .map_err(db)
 }
 
-/// A `report` of the tenure that covers the order: newer than the order, and not made before the
+/// A `report` of the tenure, not one of the `[watch]` door, that covers the order: newer than the order, and not made before the
 /// order first reached the role (a held order arrives after the report of the earlier task).
 /// With `or_stopped`, a `stopped-no-report` row of the role covers it too: its owner was told.
 pub(crate) fn covered(
-    l: &Ledger,
+    conn: &Connection,
     role: &str,
     first: i64,
     order: Option<&Order>,
@@ -65,14 +69,14 @@ pub(crate) fn covered(
     } else {
         "report"
     };
-    l.conn
-        .query_row(
-            "SELECT EXISTS (SELECT 1 FROM messages WHERE kind IN ('report', ?5) AND from_role = ?1
-                    AND generation >= ?2 AND id > ?3 AND (?4 IS NULL OR created_at >= ?4))",
-            params![role, first, id, arrived, other],
-            |r| r.get(0),
-        )
-        .map_err(db)
+    conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM messages WHERE kind IN ('report', ?5) AND from_role = ?1
+                    AND generation >= ?2 AND id > ?3 AND (?4 IS NULL OR created_at >= ?4)
+                    AND (idempotency_key IS NULL OR idempotency_key NOT LIKE 'watch:%'))",
+        params![role, first, id, arrived, other],
+        |r| r.get(0),
+    )
+    .map_err(db)
 }
 
 /// Something will move this idle child, so it is not stalled.
@@ -156,9 +160,9 @@ fn active_child(l: &Ledger, role: &str) -> Res<bool> {
         if wake::recorded(l, &child)?.is_some_and(wake::Busy::is_busy) {
             return Ok(true);
         }
-        let first = tenure(l, &child, generation)?;
-        if let Some(order) = newest_order(l, &child, &scope, first)?
-            && !covered(l, &child, first, Some(&order), true)?
+        let first = tenure(l.conn, &child, generation)?;
+        if let Some(order) = newest_order(l.conn, &child, &scope, first)?
+            && !covered(l.conn, &child, first, Some(&order), true)?
             && !open_wait(l, &child, first)?
         {
             return Ok(true);
