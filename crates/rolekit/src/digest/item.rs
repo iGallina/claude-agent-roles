@@ -15,6 +15,9 @@ pub struct Meta {
     pub kind: Option<String>,
     pub path: String,
     pub delivered: bool,
+    /// A digest printed this row and left: the lease generation that got it. `delivered` with no
+    /// generation is a row closed before its send.
+    pub printed: Option<i64>,
 }
 
 /// One group of rows: same scope, task and kind. A row with no task is its own item.
@@ -79,6 +82,8 @@ pub struct Flight {
     /// The delivery id.
     pub id: String,
     pub at: f64,
+    /// The lease generation it goes to; 0 with no role.
+    pub generation: i64,
     pub second: Vec<String>,
     pub printed: Vec<Printed>,
 }

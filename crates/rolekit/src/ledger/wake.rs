@@ -201,12 +201,21 @@ pub fn set_state(l: &Ledger, role: &str, state: Busy) -> Res<()> {
 /// that is not active: the next holder of the role does not inherit it. `false` when dropped. The
 /// operator verb `state` and `feed_states` call it.
 pub fn set_state_of(l: &Ledger, role: &str, state: Busy, generation: i64) -> Res<bool> {
+    write_state(l.conn, l.now, role, state, generation)
+}
+
+fn write_state(
+    conn: &rusqlite::Connection,
+    now: i64,
+    role: &str,
+    state: Busy,
+    generation: i64,
+) -> Res<bool> {
     // `since` and the ceiling alarm live as long as the holder stays busy, or stays not busy.
     let same = "agent_state.generation = excluded.generation
                 AND (agent_state.state IN ('running','tool')) = (excluded.state IN ('running','tool'))
                 AND (agent_state.state = excluded.state OR excluded.state IN ('running','tool'))";
-    let written = l
-        .conn
+    let written = conn
         .execute(
             &format!(
                 "INSERT INTO agent_state (role_key, state, since, generation, waiting)
@@ -219,7 +228,7 @@ pub fn set_state_of(l: &Ledger, role: &str, state: Busy, generation: i64) -> Res
             params![
                 role,
                 state.name(),
-                l.now_text(),
+                clock::rfc3339(now),
                 generation,
                 state == Busy::Waiting
             ],
@@ -231,11 +240,19 @@ pub fn set_state_of(l: &Ledger, role: &str, state: Busy, generation: i64) -> Res
 /// Records what the runner sees of each lease holder's turn, so the busy hold and W3 read the
 /// present. A runner that cannot be read leaves the recorded states: it must not stop delivery.
 pub fn feed_states(l: &Ledger) -> Res<()> {
-    let Ok(seen) = l.runner.turn_states() else {
+    feed_states_at(l.conn, l.runner, l.now)
+}
+
+/// `feed_states` for a caller that has no [`Ledger`].
+pub(crate) fn feed_states_at(
+    conn: &rusqlite::Connection,
+    runner: &dyn crate::runner::Runner,
+    now: i64,
+) -> Res<()> {
+    let Ok(seen) = runner.turn_states() else {
         return Ok(());
     };
-    let mut st = l
-        .conn
+    let mut st = conn
         .prepare("SELECT role_key, holder_session_id, generation FROM leases WHERE state = 'active' AND holder_session_id IS NOT NULL")
         .map_err(db)?;
     let holders: Vec<(String, String, i64)> = st
@@ -246,7 +263,7 @@ pub fn feed_states(l: &Ledger) -> Res<()> {
     for (role, session, generation) in holders {
         if let Some((_, state)) = seen.iter().find(|(s, _)| *s == session) {
             // The generation of the session that was seen: a rotation since then drops the word.
-            set_state_of(l, &role, *state, generation)?;
+            write_state(conn, now, &role, *state, generation)?;
         }
     }
     Ok(())
@@ -284,7 +301,11 @@ pub(crate) fn waits_on_its_own(l: &Ledger, table: &TimingTable, role: &str) -> R
 
 /// The state, its start and whether the ceiling alarm was raised, of the role's holder.
 pub(crate) fn entry(l: &Ledger, role: &str) -> Res<Option<(Busy, String, bool)>> {
-    Ok(l.conn
+    entry_of(l.conn, role)
+}
+
+fn entry_of(conn: &rusqlite::Connection, role: &str) -> Res<Option<(Busy, String, bool)>> {
+    Ok(conn
         .query_row(
             &format!(
                 "SELECT state, since, hold_alarm_at IS NOT NULL FROM agent_state
@@ -306,8 +327,18 @@ pub(crate) fn entry(l: &Ledger, role: &str) -> Res<Option<(Busy, String, bool)>>
 
 /// A4: whether the holder's turn holds rows now. A busy stretch past `hold_max` holds nothing.
 pub fn holds(l: &Ledger, table: &TimingTable, role: &str) -> Res<bool> {
-    Ok(entry(l, role)?.is_some_and(|(b, since, _)| {
-        b.is_busy() && clock::parse_rfc3339(&since).is_some_and(|s| l.now - s < table.hold_max)
+    holds_at(l.conn, l.now, table, role)
+}
+
+/// `holds` for a caller that has no [`Ledger`]: it only reads.
+pub(crate) fn holds_at(
+    conn: &rusqlite::Connection,
+    now: i64,
+    table: &TimingTable,
+    role: &str,
+) -> Res<bool> {
+    Ok(entry_of(conn, role)?.is_some_and(|(b, since, _)| {
+        b.is_busy() && clock::parse_rfc3339(&since).is_some_and(|s| now - s < table.hold_max)
     }))
 }
 
@@ -331,11 +362,14 @@ pub(crate) fn ceiling_alarm(l: &Ledger, table: &TimingTable, role: &str) -> Res<
 /// A1: the row answers an ask (or a blocked) that its target sent: the target awaits it. The link
 /// is `parent_id`, set by code; the sender's word does not count.
 pub fn awaited(l: &Ledger, m: &Msg) -> Res<bool> {
+    awaited_in(l.conn, m)
+}
+
+pub(crate) fn awaited_in(conn: &rusqlite::Connection, m: &Msg) -> Res<bool> {
     let (Some(pid), Some(to)) = (m.parent_id, m.to_role.as_deref()) else {
         return Ok(false);
     };
-    l.conn
-        .query_row(
+    conn.query_row(
             "SELECT EXISTS (SELECT 1 FROM messages WHERE id = ?1 AND from_role = ?2 AND kind IN ('ask','blocked'))",
             params![pid, to],
             |r| r.get(0),

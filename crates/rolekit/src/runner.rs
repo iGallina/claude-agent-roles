@@ -10,6 +10,8 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Mutex;
 
+/// In the message of a send that passed its time limit: the text may have arrived.
+pub const TIMED_OUT: &str = "send timed out";
 pub const RUNNER_VAR: &str = "ROLEKIT_RUNNER";
 const FAKE_FILE: &str = "fake-runner.json";
 

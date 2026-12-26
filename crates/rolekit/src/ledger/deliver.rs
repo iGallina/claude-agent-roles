@@ -3,6 +3,7 @@
 //! (MSG-6). The delivered text names the row and the payload path, never the payload.
 use super::verbs::{MSG_COLS, Msg, msg_row};
 use super::{Ledger, addr, db, refuse};
+use crate::digest::wire;
 use crate::error::Res;
 use crate::leases;
 use rusqlite::{OptionalExtension, params};
@@ -145,15 +146,26 @@ pub fn deliver_only(l: &Ledger, ids: &std::collections::BTreeSet<i64>) -> Res<De
         .into_iter()
         .filter(|m| ids.contains(&m.id))
         .collect();
-    run_set(l, rows, None)
+    run_set(l, rows, None, None)
 }
 
 fn run(l: &Ledger, table: Option<&super::wake::TimingTable>) -> Res<Delivery> {
+    // The rows of the digest role are its job's; a config that does not load strands none.
+    let (digest, bad_digest) = wire::role_or_alarm(l.conn);
+    let digest = digest.as_deref();
     let Some(t) = table else {
-        return run_set(l, candidates(l)?, None);
+        let mut out = run_set(l, candidates(l)?, None, digest)?;
+        out.alarms.extend(bad_digest);
+        return Ok(out);
     };
     let rows = sendable(l, candidates(l)?)?;
-    let ok = super::wake::allowed(l, t, &rows)?;
+    let mut own = Vec::new();
+    for m in &rows {
+        if !wire::takes(l.conn, digest, m)? {
+            own.push(m.clone());
+        }
+    }
+    let ok = super::wake::allowed(l, t, &own)?;
     // A4: a row waits for a holder that has been busy past the ceiling: one alarm for the stretch.
     let mut ceiling = Vec::new();
     for m in rows.iter().filter(|m| m.status == "queued") {
@@ -164,8 +176,9 @@ fn run(l: &Ledger, table: Option<&super::wake::TimingTable>) -> Res<Delivery> {
                 .record("alarm_raised", &m.scope, &format!("hold-ceiling {to}"));
         }
     }
-    let mut out = run_set(l, candidates(l)?, Some(ok))?;
+    let mut out = run_set(l, candidates(l)?, Some(ok), digest)?;
     out.alarms.extend(ceiling);
+    out.alarms.extend(bad_digest);
     Ok(out)
 }
 
@@ -174,6 +187,7 @@ fn run_set(
     l: &Ledger,
     rows: Vec<Msg>,
     ok: Option<std::collections::BTreeSet<i64>>,
+    digest: Option<&str>,
 ) -> Res<Delivery> {
     let mut out = Delivery::default();
     for m in rows {
@@ -224,7 +238,7 @@ fn run_set(
             out.refused.push(f.msg);
             continue;
         }
-        if ok.as_ref().is_some_and(|ids| !ids.contains(&m.id)) {
+        if ok.as_ref().is_some_and(|ids| !ids.contains(&m.id)) || wire::takes(l.conn, digest, &m)? {
             continue;
         }
         // Test-only fault (LSE-4): a retire between the lease read and the claim.

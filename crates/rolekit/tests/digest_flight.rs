@@ -156,7 +156,7 @@ fn one_corrupt_episode_alarms_once_across_fallback_and_tick() {
     };
     corrupt();
     let mut host = Fake::default();
-    fallback(&conn, &config, &health, T0, &mut host).unwrap();
+    fallback(&conn, &config, &health, &[], T0, &mut host).unwrap();
     tick(&conn, &config, T0, None, &mut host).unwrap();
     assert_eq!(host.sends.len(), 1);
     // Repaired, a good tick, corrupt again: a new episode.

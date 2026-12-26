@@ -438,7 +438,12 @@ pub struct ShellDaemon {
     spawn_setting_error: Option<String>,
     /// Does the session or agent id hold a lease? None: there is no store to ask.
     held: Option<LeaseLookup>,
+    /// The longest a `paseo send` may run.
+    send_timeout: std::time::Duration,
 }
+
+/// The default time limit of a send: under the 180 s after which the digest takes a send for dead.
+pub const SEND_LIMIT: std::time::Duration = std::time::Duration::from_secs(150);
 
 /// Answers whether an id is the holder of a lease.
 pub type LeaseLookup = Box<dyn Fn(&str) -> bool + Send + Sync>;
@@ -512,6 +517,7 @@ impl ShellDaemon {
             state: None,
             spawn_command: Vec::new(),
             spawn_timeout: spawn_command::DEFAULT_LIMIT,
+            send_timeout: SEND_LIMIT,
             spawn_setting_error: None,
             held: None,
         }
@@ -522,6 +528,12 @@ impl ShellDaemon {
     /// refuses the spawn with a non-zero exit. An empty list leaves the setting unset.
     pub fn with_spawn_command(mut self, argv: Vec<String>) -> ShellDaemon {
         self.spawn_command = argv;
+        self
+    }
+
+    /// The longest a send may run.
+    pub fn with_send_timeout(mut self, limit: std::time::Duration) -> ShellDaemon {
+        self.send_timeout = limit;
         self
     }
 
@@ -550,6 +562,7 @@ impl ShellDaemon {
             state: Some(dir.to_path_buf()),
             spawn_command: Vec::new(),
             spawn_timeout: spawn_command::DEFAULT_LIMIT,
+            send_timeout: SEND_LIMIT,
             spawn_setting_error: None,
             held: None,
         }
@@ -1003,8 +1016,25 @@ impl Daemon for ShellDaemon {
         let agent = self.agent_id(id)?;
         // `queue` waits for a running turn to end. The default for a person is `interrupt`, which
         // breaks the turn.
-        self.sh(&["send", "--no-wait", "--behavior", "queue", &agent, text])
-            .map(|_| ())
+        let args = ["send", "--no-wait", "--behavior", "queue", &agent, text];
+        let ran = spawn_command::timed(&self.bin, &args, self.send_timeout)
+            .or_else(|e| fail(ERR, format!("{}: {e}", self.bin)))?;
+        // Neither error carries the text of the message: it goes to logs and alarms.
+        match ran {
+            None => fail(
+                ERR,
+                format!("{} send: {}", self.bin, crate::runner::TIMED_OUT),
+            ),
+            Some((status, _, err)) if !status.success() => fail(
+                ERR,
+                format!(
+                    "{} send: {}",
+                    self.bin,
+                    String::from_utf8_lossy(&err).trim()
+                ),
+            ),
+            Some(_) => Ok(()),
+        }
     }
 
     fn agents(&self) -> Res<Vec<Listed>> {

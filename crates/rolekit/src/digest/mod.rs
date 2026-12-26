@@ -12,6 +12,7 @@ pub mod engine;
 mod flight;
 mod held;
 pub mod item;
+pub mod live;
 pub mod model;
 mod prompts;
 pub mod render;
@@ -20,6 +21,7 @@ pub mod store;
 pub mod text;
 mod view;
 pub mod watch;
+pub mod wire;
 
 pub use engine::{Engine, State};
 pub use model::{Answer, AnswerItem, BatchRow, Model, Pre};
@@ -91,6 +93,8 @@ impl Hours {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
+    /// The role key whose ledger rows go through the digest; `None`: no ledger rows.
+    pub role: Option<String>,
     /// The first word of a digest.
     pub name: String,
     /// Where the full list is, as the digest names it.
@@ -110,6 +114,7 @@ pub struct Config {
 impl Default for Config {
     fn default() -> Config {
         Config {
+            role: None,
             name: "Digest".into(),
             list_path: "digest/current.md".into(),
             timing: None,

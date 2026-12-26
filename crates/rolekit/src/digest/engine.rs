@@ -68,6 +68,7 @@ impl Engine {
             kind: m.kind,
             path: m.path,
             delivered: false,
+            printed: None,
         });
     }
 

@@ -83,6 +83,7 @@ impl Engine {
         Flight {
             id: format!("d-{hex}"),
             at: now,
+            generation: 0,
             second: s.second,
             printed,
         }
@@ -145,5 +146,10 @@ impl Engine {
             }
         }
         self.mark_rows(&printed);
+        for row in &mut self.state.rows {
+            if printed.contains(&row.id) {
+                row.printed = Some(flight.generation);
+            }
+        }
     }
 }

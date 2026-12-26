@@ -376,6 +376,16 @@ impl MessageStore for SqlMessages<'_> {
         self.query("id = ?1", &(id as i64)).pop()
     }
 
+    fn of_the_digest(&self, m: &Message) -> bool {
+        let digest = crate::digest::wire::role_or_alarm(self.conn).0;
+        crate::digest::wire::row(self.conn, m.id as i64)
+            .ok()
+            .flatten()
+            .is_some_and(|row| {
+                crate::digest::wire::takes(self.conn, digest.as_deref(), &row).unwrap_or(false)
+            })
+    }
+
     fn open_for(&self, to_role: &str) -> Vec<Message> {
         self.query(
             "to_role = ?1 AND status IN ('queued','delivered') ORDER BY id",

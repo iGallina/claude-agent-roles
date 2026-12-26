@@ -5,6 +5,7 @@ use super::item::Body;
 use super::item::Flight;
 use super::render;
 use super::watch::{self, Health};
+use super::wire;
 use super::{Config, Engine, Host, Model, Msg, Pre, Route, SendError, State};
 use crate::error::{ERR, Fail, Res};
 use crate::ledger::db;
@@ -154,6 +155,7 @@ pub fn fallback(
     conn: &Connection,
     config: &Config,
     health: &Path,
+    unstored: &[Msg],
     now: f64,
     host: &mut dyn Host,
 ) -> Res<()> {
@@ -167,7 +169,12 @@ pub fn fallback(
             if let Some(at) = marker(conn) {
                 let _ = std::fs::remove_file(at);
             }
-            watch::fallback(&mut engine(conn, config, state), &mut seen, now, host);
+            let mut engine = engine(conn, config, state);
+            // A hung tick stores no row: they join in memory only.
+            for m in unstored {
+                engine.add(m.clone());
+            }
+            watch::fallback(&mut engine, &mut seen, now, host);
         }
         None => {
             host.log(CORRUPT_LOG);
@@ -192,22 +199,34 @@ pub fn fallback(
 /// Stores one row. The payload file at `m.path` holds the text; a result goes in a file of the row,
 /// under the directory of the database. A row already stored is left as it is.
 pub fn add(conn: &Connection, config: &Config, m: &Msg) -> Res<()> {
+    add_all(conn, config, std::slice::from_ref(m))
+}
+
+/// `add` for several rows in one transaction.
+pub fn add_all(conn: &Connection, config: &Config, rows: &[Msg]) -> Res<()> {
     update(conn, config, |engine| {
-        if engine.row(&m.id).is_some() {
-            return Ok(());
+        for m in rows {
+            if engine.row(&m.id).is_some() {
+                continue;
+            }
+            if let Some(result) = &m.result {
+                let at = sidecar(conn, &m.id)
+                    .ok_or_else(|| fail("a result needs a database file".into()))?;
+                let write = || {
+                    std::fs::create_dir_all(at.parent().unwrap_or(&at))?;
+                    std::fs::write(&at, result)
+                };
+                write().map_err(|e| fail(format!("{}: {e}", at.display())))?;
+            }
+            engine.add(m.clone());
         }
-        if let Some(result) = &m.result {
-            let at = sidecar(conn, &m.id)
-                .ok_or_else(|| fail("a result needs a database file".into()))?;
-            let write = || {
-                std::fs::create_dir_all(at.parent().unwrap_or(&at))?;
-                std::fs::write(&at, result)
-            };
-            write().map_err(|e| fail(format!("{}: {e}", at.display())))?;
-        }
-        engine.add(m.clone());
         Ok(())
     })
+}
+
+/// The stored rows; `None`: the state does not parse.
+pub(super) fn stored_rows(conn: &Connection) -> Res<Option<Vec<Meta>>> {
+    Ok(load(conn)?.map(|s| s.rows))
 }
 
 const CORRUPT_LOG: &str =
@@ -268,6 +287,8 @@ fn stored<T>(
         let mut engine = engine(conn, config, state);
         let out = step(&mut engine, host)?;
         save(conn, &engine.state)?;
+        // In the transaction of the digest commit: a printed row is delivered, or neither is.
+        wire::settle(conn, config, &engine.state.rows)?;
         if let Err(e) = publish(conn, &engine) {
             host.log(&format!("digest: {}: {e}", engine.config.list_path));
         }
@@ -303,14 +324,19 @@ fn reserve(
                 engine.held_alert(now, &news, host);
                 return Ok(None);
             }
-            let flight = Flight { at: now, ..flight };
+            let flight = Flight {
+                at: now,
+                generation: wire::generation(conn, &engine.config)?,
+                ..flight
+            };
             engine.state.flight = Some(flight.clone());
             return Ok(Some((flight, text)));
         }
         engine.state.flight = None;
     }
-    let out = engine.draft(now, pre, host);
-    if let Some((flight, text)) = &out {
+    let mut out = engine.draft(now, pre, host);
+    if let Some((flight, text)) = &mut out {
+        flight.generation = wire::generation(conn, &engine.config)?;
         if let Some(at) = &file {
             let write = || {
                 std::fs::create_dir_all(at.parent().unwrap_or(at))?;

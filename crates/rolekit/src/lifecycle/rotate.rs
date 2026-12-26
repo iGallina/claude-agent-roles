@@ -58,7 +58,7 @@ fn open_rows(d: &Deps, lease: &Lease) -> Vec<Message> {
     d.msgs
         .open_for(&lease.role_key)
         .into_iter()
-        .filter(|m| m.scope == lease.scope)
+        .filter(|m| m.scope == lease.scope && !d.msgs.of_the_digest(m))
         .collect()
 }
 

@@ -171,6 +171,13 @@ pub struct StuckAlert {
     pub text: String,
 }
 
+impl Health {
+    /// The ids of the rows the fallback sent.
+    pub(super) fn sent(&self) -> &[String] {
+        &self.sent
+    }
+}
+
 impl Stuck {
     /// The alert of `key` left: its episode says nothing more.
     pub fn sent(&mut self, key: &str, now: f64) {

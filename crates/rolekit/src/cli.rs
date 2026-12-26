@@ -247,6 +247,8 @@ fn needs_proof(cmd: &str, rest: &[String]) -> bool {
     match cmd {
         "doctor" | "beat" | "check" | "drill" | "operator" | "init" | "presets" | "preset" => false,
         "tick" => operator_verb(cmd, rest),
+        // The scheduled jobs, like `tick`.
+        "digest" => !matches!(rest.first().map(String::as_str), Some("tick" | "fallback")),
         _ => true,
     }
 }
@@ -406,7 +408,7 @@ fn run(args: &[String]) -> Res<i32> {
     if let Some(result) = crate::receipt::cli::dispatch(cmd, rest, &home) {
         return result;
     }
-    if let Some(result) = crate::digest::cli::dispatch(cmd, rest) {
+    if let Some(result) = crate::digest::cli::dispatch(cmd, rest, &home) {
         return result;
     }
     if let Some(result) = crate::triage::cli::dispatch(cmd, rest, &home) {

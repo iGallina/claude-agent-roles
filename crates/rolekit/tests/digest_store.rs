@@ -95,6 +95,7 @@ fn a_close_and_the_stale_tick_reach_the_stored_state() {
             &conn,
             &config,
             &health,
+            &[],
             T0 + f64::from(i) * 120.0,
             &mut host,
         )
@@ -162,7 +163,7 @@ fn a_row_with_no_payload_file_renders_from_its_envelope() {
     let health = dir.path().join("digest-health.json");
     for i in 0..10 {
         let at = T0 + f64::from(i) * 120.0;
-        fallback(&conn, &config, &health, at, &mut host).unwrap();
+        fallback(&conn, &config, &health, &[], at, &mut host).unwrap();
     }
     tick(&conn, &config, T0 + 1200.0, None, &mut host).unwrap();
     tick(&conn, &config, T0 + 1200.0 + 3600.0, None, &mut host).unwrap();
@@ -193,7 +194,7 @@ fn the_fallback_alarms_a_corrupt_state_once_under_a_held_lock() {
     let other = Connection::open(dir.path().join("rolekit.db")).unwrap();
     other.execute_batch("BEGIN IMMEDIATE").unwrap();
     for _ in 0..3 {
-        fallback(&conn, &config, &health, T0, &mut host).unwrap();
+        fallback(&conn, &config, &health, &[], T0, &mut host).unwrap();
     }
     assert_eq!(
         host.sends.len(),
@@ -203,10 +204,10 @@ fn the_fallback_alarms_a_corrupt_state_once_under_a_held_lock() {
     other.execute_batch("ROLLBACK").unwrap();
     // Repaired, then corrupt again: a new episode, one new alarm.
     put("{}");
-    fallback(&conn, &config, &health, T0, &mut host).unwrap();
+    fallback(&conn, &config, &health, &[], T0, &mut host).unwrap();
     put("not json");
     for _ in 0..2 {
-        fallback(&conn, &config, &health, T0, &mut host).unwrap();
+        fallback(&conn, &config, &health, &[], T0, &mut host).unwrap();
     }
     assert_eq!(host.sends.len(), 2);
 }
