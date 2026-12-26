@@ -169,6 +169,26 @@ pub(super) fn open(l: &Ledger, s: &Spec, step: &Step) -> Res<Option<Fail>> {
     }
 }
 
+/// A key with a holder, or a spawn in progress, takes no child (LSE-1).
+pub(super) fn free(l: &Ledger, key: &str) -> Res<()> {
+    let held: bool = l
+        .conn
+        .query_row(
+            "SELECT EXISTS (SELECT 1 FROM leases WHERE role_key = ?1
+             AND state IN ('active','rotating'))",
+            [key],
+            |r| r.get(0),
+        )
+        .map_err(db)?;
+    if held || reserve::active(l.conn, key, l.now)?.is_some() {
+        return Err(refuse(
+            "LSE-1",
+            format!("{key} is held by another session or spawn. valid: rolekit status"),
+        ));
+    }
+    Ok(())
+}
+
 /// Takes the step, its key and a pool slot, before anything starts.
 fn claim(l: &Ledger, s: &Spec, step: &Step, token: &str) -> Res<Claim> {
     let pool = match pool_now(l, s, cfg(s, step.kind)) {
@@ -181,6 +201,7 @@ fn claim(l: &Ledger, s: &Spec, step: &Step, token: &str) -> Res<Claim> {
     }
     let name = pool.as_ref().map(|p| p.name.as_str());
     let key = &step.role_key;
+    free(l, key)?;
     if !reserve::insert(
         l.conn,
         key,

@@ -176,3 +176,68 @@ fn a_child_of_a_cancelled_chain_that_stays_live_is_named_to_the_owner() {
         1
     );
 }
+
+fn hold(w: &World, key: &str) {
+    crate::leases::bind(
+        &w.conn,
+        &crate::leases::Bind {
+            role_key: key,
+            session_id: "somebody",
+            spawned_by_role: None,
+            reply_to_role: None,
+            scope: "s",
+        },
+        "2026-01-31T12:00:00Z",
+    )
+    .unwrap();
+}
+
+/// How many sessions `start` made, and its refusal.
+fn start_refused(w: &World, s: &Spec) -> (u64, String) {
+    let e = start(&w.at(T0), s).unwrap_err();
+    (w.fake.wakes(), e.msg)
+}
+
+#[test]
+fn a_key_that_any_step_can_use_and_is_held_refuses_the_start() {
+    let keys = [
+        "worker+c1",
+        "reviewer+c1-r0",
+        "reviewer+c1-r3",
+        "reviewer+c1-final0",
+        "worker+c1-fix3",
+    ];
+    for key in keys {
+        let w = World::new();
+        let mut s = spec();
+        s.final_reviewer = Some(model("model-f"));
+        hold(&w, key);
+        let (sessions, why) = start_refused(&w, &s);
+        assert_eq!(sessions, 0, "{key}: {why}");
+        assert!(why.contains(key), "{why}");
+        assert_eq!(w.n("SELECT COUNT(*) FROM chains"), 0);
+    }
+}
+
+#[test]
+fn a_reserved_key_refuses_the_start() {
+    let w = World::new();
+    crate::spawn::reserve::insert(&w.conn, "worker+c1-fix1", None, "s", "other", T0, 60).unwrap();
+    let (sessions, why) = start_refused(&w, &spec());
+    assert_eq!(sessions, 0, "{why}");
+}
+
+#[test]
+fn a_key_that_was_taken_after_the_start_starts_no_second_session() {
+    let w = World::new();
+    start(&w.at(T0), &spec()).unwrap();
+    hold(&w, "reviewer+c1-r0");
+    tick(
+        &w.at(T0 + 5),
+        &Script::of(vec![good("DONE")]),
+        &Head::at("h"),
+    )
+    .unwrap();
+    assert_eq!(w.fake.wakes(), 1, "only the worker was started");
+    assert_eq!((w.wakes(), w.n(PENDING), w.n(RESERVED)), (1, 0, 0));
+}

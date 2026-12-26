@@ -192,12 +192,30 @@ fn check(l: &Ledger, s: &Spec) -> Res<()> {
     Ok(())
 }
 
+/// Every key that a child of the chain can take, over all fix rounds.
+fn child_keys(s: &Spec) -> Vec<String> {
+    let mut keys = vec![child_key(s, Kind::Worker, 0)];
+    for round in 0..=MAX_FIX_ROUNDS {
+        keys.push(child_key(s, Kind::Reviewer, round));
+        if s.final_reviewer.is_some() {
+            keys.push(child_key(s, Kind::Final, round));
+        }
+        if round > 0 {
+            keys.push(child_key(s, Kind::Fix, round));
+        }
+    }
+    keys
+}
+
 /// Starts a chain: the row of the chain and its first step, the worker. A refused start leaves
 /// nothing behind.
 pub fn start(l: &Ledger, s: &Spec) -> Res<()> {
     check(l, s)?;
     let json = serde_json::to_string(s).expect("a spec serializes");
     let step = moves::write(l, || {
+        for key in child_keys(s) {
+            open::free(l, &key)?;
+        }
         l.conn
             .execute(
                 "INSERT INTO chains (id, owner, scope, spec_json, state, moved_at, created_at)
