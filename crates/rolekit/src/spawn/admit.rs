@@ -1,14 +1,17 @@
 //! Spawn admission engine (SPN-1..8, ORG-1/2, LSE-1..3, STO-2..4).
 use crate::clock;
-use crate::error::{ERR, Res, fail};
+use crate::error::{ERR, Fail, Res, fail};
 use crate::pools::{Pool, append_event, bind_pool, get_pool, list_pools};
+use crate::runner::still_live;
 use crate::runner::{Runner, SpawnSpec};
+use crate::spawn::reserve;
 use crate::spawn::spec::{
     LeaseRow, Origin, SpawnRoster, get_active_lease_by_session, get_live_lease_by_role,
     insert_active_lease, latest_origin_for_role, next_generation, spawn_chain_depth,
     validate_role_key,
 };
 use rusqlite::{Connection, params};
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::PathBuf;
 
@@ -25,6 +28,8 @@ pub struct SpawnRequest {
     pub operator_origin: Option<Origin>,
     /// `--re <ROW>`: the order this spawn serves; its origin is the one the child carries (ORG-2).
     pub re: Option<i64>,
+    /// `--reply-to <ROLE_KEY>`: the live parent an operator spawn reports to (#36).
+    pub reply_to: Option<String>,
     pub now_secs: i64,
     pub briefs_dir: PathBuf,
 }
@@ -60,7 +65,7 @@ pub struct SpawnAccepted {
     pub origin: Option<Origin>,
 }
 
-fn refuse(
+fn refuse<T>(
     conn: &Connection,
     scope_for_event: &str,
     actor: &str,
@@ -68,7 +73,7 @@ fn refuse(
     requirement: &str,
     reason: String,
     valid_command: &str,
-) -> Res<Result<SpawnAccepted, SpawnRefusal>> {
+) -> Res<Result<T, SpawnRefusal>> {
     let ev_scope = if scope_for_event.trim().is_empty() {
         "default"
     } else {
@@ -254,33 +259,125 @@ fn render_brief(origin: Option<&Origin>, brief_text: &str) -> String {
     out
 }
 
-/// One admission, one transaction: the lease check, the runner call, the lease insert and the pool
-/// count commit together or not at all, so two spawns of one key leave one session and one lease
-/// (SPN-6, LSE-1). A refusal commits its event row; an error rolls everything back.
+struct ReservedSpawn {
+    role_key: String,
+    generation: i64,
+    caller_role: String,
+    reply_to_role: String,
+    sender_generation: i64,
+    scope: String,
+    pool: Pool,
+    origin: Option<Origin>,
+    now_str: String,
+    preset: String,
+    model: String,
+    options: BTreeMap<String, serde_json::Value>,
+    token: String,
+}
+
+/// Reserve, run, commit: Phase 1 validates every gate and reserves the role key and pool slot in
+/// one short write transaction; Phase 2 writes the brief and runs the runner wrapper with no write
+/// transaction held; Phase 3 claims the reservation and commits the lease and brief row (SPN-6,
+/// LSE-1). A crash between reserve and commit leaves a reservation that expires.
 pub fn admit_spawn(
     conn: &Connection,
     runner: &dyn Runner,
     roster: &SpawnRoster,
     req: &SpawnRequest,
 ) -> Res<Result<SpawnAccepted, SpawnRefusal>> {
-    if !conn.is_autocommit() {
-        return admit_inner(conn, runner, roster, req);
+    let manage_tx = conn.is_autocommit();
+    // Phase 1: reserve.
+    if manage_tx {
+        conn.execute_batch("BEGIN IMMEDIATE")
+            .or_else(|e| fail(ERR, format!("spawn transaction failed to start: {e}")))?;
     }
-    conn.execute_batch("BEGIN IMMEDIATE")
-        .or_else(|e| fail(ERR, format!("spawn transaction failed to start: {e}")))?;
-    let out = admit_inner(conn, runner, roster, req);
-    let end = if out.is_ok() { "COMMIT" } else { "ROLLBACK" };
-    conn.execute_batch(end)
-        .or_else(|e| fail(ERR, format!("spawn transaction {end} failed: {e}")))?;
-    out
+    let reserved = reserve_inner(conn, roster, req);
+    if manage_tx {
+        let end = if reserved.is_ok() {
+            "COMMIT"
+        } else {
+            "ROLLBACK"
+        };
+        conn.execute_batch(end)
+            .or_else(|e| fail(ERR, format!("spawn transaction {end} failed: {e}")))?;
+    }
+    let reserved = match reserved? {
+        Ok(r) => r,
+        Err(refusal) => return Ok(Err(refusal)),
+    };
+
+    // Phase 2: run outside any store write transaction.
+    let (session_id, brief_path, labels) = match run_reserved(&reserved, runner, req) {
+        Ok(ran) => ran,
+        Err(e) => {
+            reserve::release(conn, &reserved.role_key, &reserved.token);
+            return Err(e);
+        }
+    };
+
+    // Phase 3: commit.
+    let archive_id = session_id.clone();
+    if manage_tx
+        && let Err(e) = conn.execute_batch("BEGIN IMMEDIATE").or_else(|e| {
+            fail(
+                ERR,
+                format!("spawn commit transaction failed to start: {e}"),
+            )
+        })
+    {
+        reserve::release(conn, &reserved.role_key, &reserved.token);
+        return Err(with_cleanup(e, runner, &archive_id));
+    }
+    let committed = commit_inner(conn, reserved.clone(), session_id, brief_path, labels);
+    if manage_tx {
+        let end = if committed.is_ok() {
+            "COMMIT"
+        } else {
+            "ROLLBACK"
+        };
+        if let Err(e) = conn
+            .execute_batch(end)
+            .or_else(|e| fail(ERR, format!("spawn commit transaction {end} failed: {e}")))
+        {
+            reserve::release(conn, &reserved.role_key, &reserved.token);
+            return Err(with_cleanup(e, runner, &archive_id));
+        }
+    }
+    match committed {
+        Ok(acc) => Ok(Ok(acc)),
+        Err(e) => {
+            reserve::release(conn, &reserved.role_key, &reserved.token);
+            Err(with_cleanup(e, runner, &archive_id))
+        }
+    }
 }
 
-fn admit_inner(
+impl Clone for ReservedSpawn {
+    fn clone(&self) -> Self {
+        Self {
+            role_key: self.role_key.clone(),
+            generation: self.generation,
+            caller_role: self.caller_role.clone(),
+            reply_to_role: self.reply_to_role.clone(),
+            sender_generation: self.sender_generation,
+            scope: self.scope.clone(),
+            pool: self.pool.clone(),
+            origin: self.origin.clone(),
+            now_str: self.now_str.clone(),
+            preset: self.preset.clone(),
+            model: self.model.clone(),
+            options: self.options.clone(),
+            token: self.token.clone(),
+        }
+    }
+}
+
+fn reserve_inner(
     conn: &Connection,
-    runner: &dyn Runner,
     roster: &SpawnRoster,
     req: &SpawnRequest,
-) -> Res<Result<SpawnAccepted, SpawnRefusal>> {
+) -> Res<Result<ReservedSpawn, SpawnRefusal>> {
+    reserve::purge_expired(conn, req.now_secs)?;
     let now_str = clock::rfc3339(req.now_secs);
     let fallback_scope = req.scope.as_deref().unwrap_or("default");
 
@@ -560,7 +657,7 @@ fn admit_inner(
         }
     };
 
-    // 6. LSE-1: At most one active lease per role key.
+    // 6. LSE-1: At most one active lease or in-flight spawn per role key.
     // A key in `rotating` still has a holder: a spawn now would make a second one (F-64).
     if get_live_lease_by_role(conn, &parsed_target.raw)?.is_some() {
         return refuse(
@@ -576,20 +673,88 @@ fn admit_inner(
             "rolekit list",
         );
     }
+    if let Some(until) = reserve::active(conn, &parsed_target.raw, req.now_secs)? {
+        return refuse(
+            conn,
+            &scope,
+            &caller_role,
+            &now_str,
+            "LSE-1",
+            format!(
+                "role key {:?} already has a spawn in progress (reserved until {until})",
+                parsed_target.raw
+            ),
+            "rolekit list",
+        );
+    }
 
-    // 7. SPN-7: Write child brief (with verbatim origin + fixed report line), attach labels, spawn.
+    // #36: decide where the reports go before anything is written or started.
+    let reply_to_role = match reply_target(conn, roster, req, &caller_role, target_spec, &scope)? {
+        Ok(r) => r,
+        Err((why, valid)) => {
+            return refuse(conn, &scope, &caller_role, &now_str, "SPN-7", why, &valid);
+        }
+    };
+
     let generation = next_generation(conn, &parsed_target.raw)?;
+    let token = reserve::next_token();
+    if !reserve::insert(
+        conn,
+        &parsed_target.raw,
+        Some(&pool.name),
+        &scope,
+        &token,
+        req.now_secs,
+        reserve::ttl_secs(),
+    )? {
+        return refuse(
+            conn,
+            &scope,
+            &caller_role,
+            &now_str,
+            "LSE-1",
+            format!(
+                "role key {:?} already has a spawn in progress",
+                parsed_target.raw
+            ),
+            "rolekit list",
+        );
+    }
+
+    Ok(Ok(ReservedSpawn {
+        role_key: parsed_target.raw,
+        generation,
+        caller_role,
+        reply_to_role,
+        sender_generation,
+        scope,
+        pool,
+        origin,
+        now_str,
+        preset,
+        model: target_spec.model.clone(),
+        options: target_spec.options.clone(),
+        token,
+    }))
+}
+
+/// Phase 2 (SPN-7): writes the child brief and runs the runner outside the store's write lock.
+fn run_reserved(
+    r: &ReservedSpawn,
+    runner: &dyn Runner,
+    req: &SpawnRequest,
+) -> Res<(String, PathBuf, Vec<String>)> {
     fs::create_dir_all(&req.briefs_dir).or_else(|e| {
         fail(
             ERR,
             format!("cannot create briefs dir {}: {e}", req.briefs_dir.display()),
         )
     })?;
-    let safe_name = parsed_target.raw.replace('+', "_");
+    let safe_name = r.role_key.replace('+', "_");
     let brief_path = req
         .briefs_dir
-        .join(format!("{safe_name}-gen{generation}.md"));
-    let brief_body = render_brief(origin.as_ref(), &req.brief_text);
+        .join(format!("{safe_name}-gen{}.md", r.generation));
+    let brief_body = render_brief(r.origin.as_ref(), &req.brief_text);
     fs::write(&brief_path, &brief_body).or_else(|e| {
         fail(
             ERR,
@@ -597,16 +762,17 @@ fn admit_inner(
         )
     })?;
 
-    let labels = vec![
-        format!("role={}", parsed_target.raw),
-        format!("spawned_by_role={caller_role}"),
-        format!("scope={scope}"),
+    let mut labels = vec![
+        format!("role={}", r.role_key),
+        format!("spawned_by_role={}", r.caller_role),
+        format!("scope={}", r.scope),
     ];
+    labels.extend(r.pool.labels());
     let spec = SpawnSpec {
-        role: parsed_target.raw.clone(),
-        provider: pool.provider.clone(),
-        model: target_spec.model.clone(),
-        options: target_spec
+        role: r.role_key.clone(),
+        provider: r.pool.provider.clone(),
+        model: r.model.clone(),
+        options: r
             .options
             .iter()
             .map(|(k, v)| {
@@ -617,102 +783,221 @@ fn admit_inner(
                 (k.clone(), text)
             })
             .collect(),
-        preset: preset.clone(),
+        preset: r.preset.clone(),
         labels: labels.clone(),
         prompt_path: brief_path.display().to_string(),
     };
     let session_id = runner.spawn_spec(&spec)?;
-    let archive_id = session_id.clone();
     // MSG-2: a delivery id makes a retry of this brief a no-op.
-    let delivery_id = format!("spawn-{}-gen{generation}", parsed_target.raw);
+    let delivery_id = format!("spawn-{}-gen{}", r.role_key, r.generation);
     if let Err(e) = runner.send_with_id(&session_id, &brief_body, &delivery_id) {
-        let _ = runner.archive(&session_id);
-        return Err(e);
+        return Err(with_cleanup(e, runner, &session_id));
     }
+    Ok((session_id, brief_path, labels))
+}
 
-    // F-64: a store error after the adapter call leaves a live session with no lease: archive it.
-    let store_part = || -> Res<Result<SpawnAccepted, SpawnRefusal>> {
-        insert_active_lease(
-            conn,
-            &LeaseRow {
-                role_key: parsed_target.raw.clone(),
-                generation,
-                state: "active".into(),
-                holder_session_id: Some(session_id.clone()),
-                spawned_by_role: caller_role.clone(),
-                reply_to_role: caller_role.clone(),
-                scope: scope.clone(),
-            },
-        )?;
-
-        let origin_json = origin
-            .as_ref()
-            .map(serde_json::to_string)
-            .transpose()
-            .or_else(|e| fail(ERR, format!("serialize origin failed: {e}")))?;
-        let brief_path_str = brief_path.display().to_string();
-        conn.execute(
-            "INSERT INTO messages (
-                idempotency_key, kind, from_role, to_role, reply_to_role, spawned_by_role,
-                scope, generation, origin, door, decided, status, payload_path, due_at, created_at
-             ) VALUES (NULL, 'delegate', ?1, ?2, ?1, ?1, ?3, ?4, ?5, NULL, NULL, 'delivered', ?6, NULL, ?7)",
-            params![
-                caller_role,
-                parsed_target.raw,
-                scope,
-                sender_generation,
-                origin_json,
-                brief_path_str,
-                now_str,
-            ],
-        )
-        .or_else(|e| fail(ERR, format!("insert delegate envelope failed: {e}")))?;
-        // MSG-1: the brief reached the child, so the row carries its delivery record.
-        conn.execute(
-            "INSERT INTO message_records (message_id, record, role_key, generation, scope, at)
-             VALUES (?1, 'delivery', ?2, ?3, ?4, ?5)",
-            params![
-                conn.last_insert_rowid(),
-                parsed_target.raw,
-                generation,
-                scope,
-                now_str
-            ],
-        )
-        .or_else(|e| fail(ERR, format!("insert delivery record failed: {e}")))?;
-
-        bind_pool(conn, &parsed_target.raw, &pool.name, &scope)?;
-        append_event(
-            conn,
-            &scope,
-            "spawned",
-            &caller_role,
-            &format!(
-                "SPN-7: {} on pool {} (gen {})",
-                parsed_target.raw, pool.name, generation
+/// Phase 3: claims the reservation and writes the lease, delegate row, delivery record and pool.
+fn commit_inner(
+    conn: &Connection,
+    r: ReservedSpawn,
+    session_id: String,
+    brief_path: PathBuf,
+    labels: Vec<String>,
+) -> Res<SpawnAccepted> {
+    if !reserve::claim(conn, &r.role_key, &r.token)?
+        || get_live_lease_by_role(conn, &r.role_key)?.is_some()
+    {
+        return fail(
+            ERR,
+            format!(
+                "LSE-1: spawn reservation for {:?} expired or was replaced before commit",
+                r.role_key
             ),
-            &now_str,
-        )?;
-
-        Ok(Ok(SpawnAccepted {
-            role_key: parsed_target.raw,
-            session_id,
-            generation,
-            spawned_by_role: caller_role.clone(),
-            reply_to_role: caller_role,
-            scope,
-            pool_name: pool.name,
-            provider: pool.provider,
-            brief_path,
-            labels,
-            origin,
-        }))
-    };
-    match store_part() {
-        Err(e) => {
-            let _ = runner.archive(&archive_id);
-            Err(e)
-        }
-        ok => ok,
+        );
     }
+
+    insert_active_lease(
+        conn,
+        &LeaseRow {
+            role_key: r.role_key.clone(),
+            generation: r.generation,
+            state: "active".into(),
+            holder_session_id: Some(session_id.clone()),
+            spawned_by_role: r.caller_role.clone(),
+            reply_to_role: r.reply_to_role.clone(),
+            scope: r.scope.clone(),
+        },
+    )?;
+    // Bound when the spawn began: the child got its brief before this commit, and the digest
+    // door tells a new role only of a turn that started after its lease.
+    conn.execute(
+        "UPDATE leases SET updated_at = ?2 WHERE role_key = ?1 AND state = 'active'",
+        rusqlite::params![r.role_key, r.now_str],
+    )
+    .or_else(|e| fail(ERR, format!("stamp of the lease failed: {e}")))?;
+
+    let origin_json = r
+        .origin
+        .as_ref()
+        .map(serde_json::to_string)
+        .transpose()
+        .or_else(|e| fail(ERR, format!("serialize origin failed: {e}")))?;
+    let brief_path_str = brief_path.display().to_string();
+    conn.execute(
+        "INSERT INTO messages (
+            idempotency_key, kind, from_role, to_role, reply_to_role, spawned_by_role,
+            scope, generation, origin, door, decided, status, payload_path, due_at, created_at
+         ) VALUES (NULL, 'delegate', ?1, ?2, ?1, ?1, ?3, ?4, ?5, NULL, NULL, 'delivered', ?6, NULL, ?7)",
+        params![
+            r.caller_role,
+            r.role_key,
+            r.scope,
+            r.sender_generation,
+            origin_json,
+            brief_path_str,
+            r.now_str,
+        ],
+    )
+    .or_else(|e| fail(ERR, format!("insert delegate envelope failed: {e}")))?;
+    // MSG-1: the brief reached the child, so the row carries its delivery record.
+    conn.execute(
+        "INSERT INTO message_records (message_id, record, role_key, generation, scope, at)
+         VALUES (?1, 'delivery', ?2, ?3, ?4, ?5)",
+        params![
+            conn.last_insert_rowid(),
+            r.role_key,
+            r.generation,
+            r.scope,
+            r.now_str
+        ],
+    )
+    .or_else(|e| fail(ERR, format!("insert delivery record failed: {e}")))?;
+
+    bind_pool(conn, &r.role_key, &r.pool.name, &r.scope)?;
+    append_event(
+        conn,
+        &r.scope,
+        "spawned",
+        &r.caller_role,
+        &format!(
+            "SPN-7: {} on pool {} (gen {})",
+            r.role_key, r.pool.name, r.generation
+        ),
+        &r.now_str,
+    )?;
+
+    Ok(SpawnAccepted {
+        role_key: r.role_key,
+        session_id,
+        generation: r.generation,
+        spawned_by_role: r.caller_role,
+        reply_to_role: r.reply_to_role,
+        scope: r.scope,
+        pool_name: r.pool.name,
+        provider: r.pool.provider,
+        brief_path,
+        labels,
+        origin: r.origin,
+    })
+}
+
+/// Archives the session of a failed spawn; a refused archive is added to the reason.
+fn with_cleanup(mut e: Fail, runner: &dyn Runner, session: &str) -> Fail {
+    if let Some(left) = still_live(session, runner.discard(session)) {
+        e.msg = format!("{}; {left}", e.msg);
+    }
+    e
+}
+
+/// #36: where the reports of a new session go. A session caller is the parent. An operator spawn
+/// follows the roster `parent`: the one live key of that role type in `scope`, or the key that
+/// `--reply-to` names. With no live holder, the type name is the key only when the parent takes a
+/// bare key: its reports wait until a holder exists. No roster parent keeps the operator.
+/// `Err` is the reason and the valid command.
+fn reply_target(
+    conn: &Connection,
+    roster: &SpawnRoster,
+    req: &SpawnRequest,
+    caller_role: &str,
+    target_spec: &crate::spawn::spec::RoleSpec,
+    scope: &str,
+) -> Res<Result<String, (String, String)>> {
+    let child = &req.role_key;
+    if caller_role != "operator" {
+        return Ok(match req.reply_to {
+            None => Ok(caller_role.to_string()),
+            Some(_) => Err((
+                "--reply-to is an operator flag; a session is the parent of its children".into(),
+                format!("rolekit spawn --role {child}"),
+            )),
+        });
+    }
+    let Some(parent) = target_spec
+        .parent
+        .as_deref()
+        .filter(|p| !p.trim().is_empty())
+    else {
+        return Ok(match req.reply_to {
+            None => Ok(caller_role.to_string()),
+            Some(_) => Err((
+                format!("the role of {child:?} has no roster parent, so --reply-to has no use"),
+                format!("rolekit spawn --role {child} --scope {scope}"),
+            )),
+        });
+    };
+    let mut stmt = conn
+        .prepare(
+            "SELECT DISTINCT role_key FROM leases
+             WHERE scope = ?1 AND state IN ('active','rotating') ORDER BY role_key",
+        )
+        .or_else(|e| fail(ERR, format!("query parent lease failed: {e}")))?;
+    let live = stmt
+        .query_map(params![scope], |r| r.get::<_, String>(0))
+        .or_else(|e| fail(ERR, format!("query parent lease failed: {e}")))?
+        .collect::<Result<Vec<String>, _>>()
+        .or_else(|e| fail(ERR, format!("read parent lease failed: {e}")))?
+        .into_iter()
+        .filter(|k| k.split('+').next() == Some(parent))
+        .collect::<Vec<_>>();
+    let choose = format!("rolekit spawn --role {child} --scope {scope} --reply-to <ROLE_KEY>");
+    if let Some(named) = &req.reply_to {
+        return Ok(if live.contains(named) {
+            Ok(named.clone())
+        } else {
+            Err((
+                format!(
+                    "{named:?} is not a live {parent} in scope {scope:?} (live: {})",
+                    if live.is_empty() {
+                        "none".to_string()
+                    } else {
+                        live.join(", ")
+                    }
+                ),
+                choose,
+            ))
+        });
+    }
+    Ok(match live.as_slice() {
+        [one] => Ok(one.clone()),
+        [] => {
+            let bare_fits = validate_role_key(parent).is_ok_and(|k| roster.check_shape(&k).is_ok());
+            if bare_fits {
+                Ok(parent.to_string())
+            } else {
+                Err((
+                    format!(
+                        "no live {parent} in scope {scope:?} to take the reports; spawn the parent first"
+                    ),
+                    format!("rolekit spawn --role {parent}+<area> --scope {scope}"),
+                ))
+            }
+        }
+        many => Err((
+            format!(
+                "several live {parent} in scope {scope:?}: {}",
+                many.join(", ")
+            ),
+            choose,
+        )),
+    })
 }

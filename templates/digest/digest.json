@@ -1,0 +1,5 @@
+{
+  "role": "owner-desk",
+  "name": "Digest",
+  "repos": { "widgets": "example-org/widgets" }
+}

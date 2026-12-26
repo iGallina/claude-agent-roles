@@ -271,6 +271,7 @@ fn h03_admit_spawn_refuses_a_whitespace_only_session() {
         brief_text: String::new(),
         operator_origin: None,
         re: None,
+        reply_to: None,
         now_secs: rolekit::clock::parse_rfc3339(T).unwrap(),
         briefs_dir: b.path().join("briefs"),
     };

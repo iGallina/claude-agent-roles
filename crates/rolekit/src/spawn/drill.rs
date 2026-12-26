@@ -75,6 +75,7 @@ pub fn run_drill_spawn_gates(home: &Path) -> Res<Vec<String>> {
             scope: Some("client-a".into()),
             max_depth: None,
             pool: None,
+            parent: None,
         },
     );
 
@@ -93,6 +94,7 @@ pub fn run_drill_spawn_gates(home: &Path) -> Res<Vec<String>> {
             scope: Some("client-a".into()),
             max_depth: None,
             pool: None,
+            parent: None,
         },
     );
 
@@ -223,6 +225,7 @@ pub fn run_drill_spawn_gates(home: &Path) -> Res<Vec<String>> {
         &SpawnRequest {
             role_key: "worker+b".into(),
             re: None,
+            reply_to: None,
             caller_session: Some(worker_a_sid),
             scope: Some("client-a".into()),
             pool: Some("pool-open".into()),
@@ -249,6 +252,7 @@ pub fn run_drill_spawn_gates(home: &Path) -> Res<Vec<String>> {
         &SpawnRequest {
             role_key: "worker+scope".into(),
             re: None,
+            reply_to: None,
             caller_session: None,
             scope: Some("client-a".into()),
             pool: Some("pool-client-b".into()),
@@ -272,6 +276,7 @@ pub fn run_drill_spawn_gates(home: &Path) -> Res<Vec<String>> {
         &SpawnRequest {
             role_key: "worker+closed".into(),
             re: None,
+            reply_to: None,
             caller_session: None,
             scope: Some("client-a".into()),
             pool: Some("pool-closed".into()),
@@ -304,6 +309,7 @@ pub fn run_drill_spawn_gates(home: &Path) -> Res<Vec<String>> {
         &SpawnRequest {
             role_key: "worker-bad-opt+1".into(),
             re: None,
+            reply_to: None,
             caller_session: None,
             scope: Some("client-a".into()),
             pool: Some("pool-b".into()),
@@ -327,6 +333,7 @@ pub fn run_drill_spawn_gates(home: &Path) -> Res<Vec<String>> {
         &SpawnRequest {
             role_key: "worker-no-preset+1".into(),
             re: None,
+            reply_to: None,
             caller_session: None,
             scope: Some("client-a".into()),
             pool: Some("pool-open".into()),
@@ -350,6 +357,7 @@ pub fn run_drill_spawn_gates(home: &Path) -> Res<Vec<String>> {
         &SpawnRequest {
             role_key: "worker+wip".into(),
             re: None,
+            reply_to: None,
             caller_session: None,
             scope: Some("client-a".into()),
             pool: Some("pool-wip".into()),
@@ -377,6 +385,7 @@ pub fn run_drill_spawn_gates(home: &Path) -> Res<Vec<String>> {
         &SpawnRequest {
             role_key: "worker+ok".into(),
             re: None,
+            reply_to: None,
             caller_session: Some(pm_sid),
             scope: Some("client-a".into()),
             pool: Some("pool-open".into()),
@@ -410,6 +419,8 @@ pub fn run_drill_spawn_gates(home: &Path) -> Res<Vec<String>> {
         "role=worker+ok".to_string(),
         "spawned_by_role=pm+checkout".to_string(),
         "scope=client-a".to_string(),
+        "pool=pool-open".to_string(),
+        "account=acct-open".to_string(),
     ];
     if accepted.labels != expected_labels
         || fake.list(&expected_labels)? != vec![accepted.session_id.clone()]
@@ -478,6 +489,7 @@ pub fn run_drill_closed_pool(home: &Path) -> Res<Vec<String>> {
         &SpawnRequest {
             role_key: "worker+blocked".into(),
             re: None,
+            reply_to: None,
             caller_session: None,
             scope: Some("client-a".into()),
             pool: None, // automatic selection must NOT jump to disallowed provider-b

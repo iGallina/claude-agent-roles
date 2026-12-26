@@ -23,3 +23,12 @@ fn deliver_is_idempotent_across_restarts() {
         1
     );
 }
+
+#[test]
+fn deadlock_parent_child_drill_passes() {
+    let lines = crate::ledger::drill::deadlock_parent_child().unwrap();
+    assert_eq!(
+        lines.last().map(String::as_str),
+        Some("deadlock-parent-child: ok")
+    );
+}

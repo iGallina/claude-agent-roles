@@ -4,7 +4,7 @@
 //! (in-memory SQLite) plus `open_db(home)` (WAL mode under `ROLEKIT_HOME`).
 use crate::clock;
 use crate::error::{ERR, Res, fail};
-use rusqlite::{Connection, OptionalExtension, Row, params};
+use rusqlite::{Connection, OptionalExtension, Row, named_params, params};
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
@@ -30,6 +30,15 @@ pub struct Pool {
 }
 
 impl Pool {
+    /// The spawn labels that tell a runner which pool admission chose, and its account when set.
+    pub fn labels(&self) -> Vec<String> {
+        let mut out = vec![format!("pool={}", self.name)];
+        if !self.account.is_empty() {
+            out.push(format!("account={}", self.account));
+        }
+        out
+    }
+
     pub fn allows_scope(&self, scope: &str) -> bool {
         let s = scope.trim();
         !s.is_empty() && self.allowed_scopes.iter().any(|allowed| allowed == s)
@@ -167,16 +176,20 @@ pub fn upsert_pool(conn: &Connection, pool: &Pool) -> Res<()> {
 }
 
 /// `active_wip` as read: the stored count (work the operator declared with `pool upsert`) plus the keys
-/// of the pool that still hold an active or rotating lease. `leases` is the source of truth, so an
-/// archive or a retire frees the slot with no caller (SPN-6).
+/// of the pool that still hold an active or rotating lease, plus spawn reservations still in flight
+/// (`:now` is the clock: an expired row, left by a killed spawn, holds no slot).
+/// `leases` is the source of truth, so an archive or a retire frees the slot with no caller (SPN-6).
 const WIP_EXPR: &str = "active_wip + (SELECT count(*) FROM pool_leases pl WHERE pl.pool = pools.name \
-     AND EXISTS (SELECT 1 FROM leases l WHERE l.role_key = pl.role_key AND l.state IN ('active','rotating')))";
+     AND EXISTS (SELECT 1 FROM leases l WHERE l.role_key = pl.role_key AND l.state IN ('active','rotating'))) \
+     + (SELECT count(*) FROM spawn_reservations sr WHERE sr.pool = pools.name \
+     AND sr.expires_at > :now \
+     AND NOT EXISTS (SELECT 1 FROM leases l WHERE l.role_key = sr.role_key AND l.state IN ('active','rotating')))";
 
 pub fn get_pool(conn: &Connection, name: &str) -> Res<Option<Pool>> {
     conn.query_row(
         &format!("SELECT name, provider, account, scope, allowed_scopes, closed_until, wip_limit, {WIP_EXPR}, updated_at
-         FROM pools WHERE name = ?1"),
-        params![name],
+         FROM pools WHERE name = :name"),
+        named_params! {":name": name, ":now": clock::now()?},
         row_to_pool,
     )
     .optional()
@@ -191,7 +204,7 @@ pub fn list_pools(conn: &Connection) -> Res<Vec<Pool>> {
         ))
         .or_else(|e| fail(ERR, format!("list_pools prepare failed: {e}")))?;
     let rows = stmt
-        .query_map([], row_to_pool)
+        .query_map(named_params! {":now": clock::now()?}, row_to_pool)
         .or_else(|e| fail(ERR, format!("list_pools query failed: {e}")))?;
     let mut out = Vec::new();
     for r in rows {
@@ -238,6 +251,17 @@ pub fn reopen_pool(conn: &Connection, name: &str, now: &str) -> Res<()> {
     }
     pool_event(conn, name, "pool-reopened", "reopened", now)?;
     Ok(())
+}
+
+/// The pool that `role_key` holds a slot of.
+pub fn bound_pool(conn: &Connection, role_key: &str) -> Res<Option<String>> {
+    conn.query_row(
+        "SELECT pool FROM pool_leases WHERE role_key = ?1",
+        params![role_key],
+        |r| r.get(0),
+    )
+    .optional()
+    .or_else(|e| fail(ERR, format!("bound_pool failed: {e}")))
 }
 
 /// Records that `role_key` runs on `pool` (replaces an earlier pool of the same key).
@@ -357,6 +381,24 @@ mod tests {
         let mut p = sample_pool();
         p.scope = "   ".into();
         assert!(upsert_pool(&conn, &p).is_err());
+    }
+
+    #[test]
+    fn an_expired_reservation_holds_no_slot() {
+        let conn = open_test_db().unwrap();
+        upsert_pool(&conn, &sample_pool()).unwrap();
+        let before = get_pool(&conn, "pool-a").unwrap().unwrap().active_wip;
+        conn.execute(
+            "INSERT INTO spawn_reservations (role_key, pool, scope, token, expires_at, created_at)
+             VALUES ('role-x', 'pool-a', 'client-a', 't', '2026-01-31T12:00:00Z', '2026-01-31T11:00:00Z')",
+            [],
+        )
+        .unwrap();
+        assert_eq!(
+            get_pool(&conn, "pool-a").unwrap().unwrap().active_wip,
+            before
+        );
+        assert_eq!(list_pools(&conn).unwrap()[0].active_wip, before);
     }
 
     #[test]

@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>rolekit.digest.tick</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>@ROLEKIT_BIN@</string>
+    <string>digest</string>
+    <string>tick</string>
+  </array>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>ROLEKIT_HOME</key><string>@ROLEKIT_HOME@</string>
+    <key>ROLEKIT_RUNNER</key><string>paseo</string>
+    <key>PATH</key><string>@PATH@:/usr/bin:/bin:/usr/sbin:/sbin</string>
+  </dict>
+  <key>StartInterval</key><integer>60</integer>
+  <key>StandardOutPath</key><string>@ROLEKIT_HOME@/digest/tick.log</string>
+  <key>StandardErrorPath</key><string>@ROLEKIT_HOME@/digest/tick.log</string>
+</dict>
+</plist>

@@ -165,9 +165,27 @@ pub trait Adapter {
     }
     /// Live sessions with their labels.
     fn list(&self) -> Res<Vec<Listed>>;
+    /// The turn state of each session the harness lists (`Runner::turn_states`).
+    fn turn_states(&self) -> Res<Vec<(String, crate::ledger::wake::Busy)>> {
+        Ok(vec![])
+    }
     fn inspect(&self, id: &str) -> Res<Inspected>;
+    /// What the watch rules read of a session (`Runner::view`).
+    fn view(&self, id: &str) -> Res<Option<crate::digest::watch::SessionView>> {
+        let _ = id;
+        Ok(None)
+    }
+    /// Whether `text` reached the session at or after `since`; `None`: this adapter cannot say.
+    fn landed(&self, id: &str, text: &str, since: f64) -> Res<Option<bool>> {
+        let _ = (id, text, since);
+        Ok(None)
+    }
     /// Archiving an archived session is not an error.
     fn archive(&self, id: &str) -> Res<()>;
+    /// Archive a session that a failed spawn or rotation just started: it may be running.
+    fn discard(&self, id: &str) -> Res<()> {
+        self.archive(id)
+    }
     /// Events after `cursor`, and the next cursor. Observing from the next cursor repeats nothing.
     fn observe(&self, cursor: u64) -> Res<(Vec<Obs>, u64)>;
     /// Add or replace labels on a live session. Adapters without mutable labels may ignore.

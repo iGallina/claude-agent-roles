@@ -1,12 +1,20 @@
 //! Requirement tests of Phase 2 (ledger lane). Module names follow the plan: `cargo test caller::...`.
 mod caller;
 mod drill;
+mod envelope;
+mod ingest;
 mod key;
 mod lease;
 mod msg;
+mod nointerrupt;
+mod stall;
+mod stall_model;
+mod stall_property;
 mod status;
 mod store;
 mod verbs;
+mod w3;
+mod wake;
 
 use crate::leases::{self, Bind, Lease};
 use crate::ledger::traits::{AllowAll, MemEvents, TestDoor, TestRoster};

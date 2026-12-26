@@ -2,6 +2,14 @@
 
 All notable changes to `rolekit` are listed here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The CLI is version 0.x: a minor release can change behavior.
 
+## [Unreleased]
+
+### Added
+
+- The digest rules (`rolekit::digest`): one row per message, grouping at render, a timing table, riding reports, one second call, closes before delivery, the stale-tick fallback, the stuck-coordinator and unanswered-prompt rules, and an optional model that only joins and titles. `rolekit digest replay --timeline <PATH>` runs a timeline offline.
+- The live digest, on only with a `digest.json` in the home: `rolekit digest tick` and `rolekit digest fallback`, the `[watch]` door for coordinator stops, the stuck and unanswered feeds of the `paseo` adapter, pull request states through `gh`, and `answer --closes` / `--keep-open`. `deliver` and rotation leave the rows of the digest role to the job. Job files and the runbook section are in `templates/digest/` and `docs/runbook.md`. A `paseo send` now has a 150 s time limit.
+- The chain (`rolekit chain start`): worker, reviewer, an optional final reviewer, a fix loop of at most three rounds, and one report with a verdict to the owner. `tick` moves it; each step has a provider, a model and a deadline. The children pass the same admission as a `delegate` and take a pool slot; `rolekit chain cancel` lets the owner stop a chain.
+
 ## [0.1.0] - 2026-12-05
 
 First release. `rolekit` is the code-controlled CLI of the six-role chain ([SPEC.md](SPEC.md)).

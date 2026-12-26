@@ -1,0 +1,39 @@
+{
+  "Id": "agent-alpha-01",
+  "Name": "Worker Alpha",
+  "Provider": "provider-a",
+  "Model": "model-1",
+  "Thinking": "medium",
+  "Status": "idle",
+  "Archived": false,
+  "ArchivedAt": null,
+  "Mode": "default",
+  "Cwd": "/work/project-alpha",
+  "CreatedAt": "2026-01-31T10:00:00.000Z",
+  "UpdatedAt": "2026-01-31T11:00:00.000Z",
+  "LastUsage": {
+    "InputTokens": 1200,
+    "OutputTokens": 350,
+    "CachedTokens": 400,
+    "CostUsd": 0
+  },
+  "Capabilities": {
+    "Streaming": true,
+    "Persistence": true,
+    "DynamicModes": true,
+    "McpServers": true
+  },
+  "AvailableModes": [
+    {
+      "id": "default",
+      "label": "Default"
+    },
+    {
+      "id": "plan",
+      "label": "Plan"
+    }
+  ],
+  "PendingPermissions": [],
+  "Worktree": null,
+  "ParentAgentId": "agent-parent-00"
+}

@@ -97,6 +97,15 @@ fn bind_inner(conn: &Connection, b: &Bind, at: &str) -> Res<Lease> {
             ),
         ));
     }
+    if crate::spawn::reserve::has_live(conn, b.role_key, at)? {
+        return Err(refuse(
+            "LSE-1",
+            format!(
+                "{} already has a spawn in progress; wait for it or let it expire",
+                b.role_key
+            ),
+        ));
+    }
     let taken: Option<String> = conn
         .query_row(
             "SELECT role_key FROM leases WHERE holder_session_id = ?1 AND state = 'active'",
@@ -159,6 +168,17 @@ pub fn latest(conn: &Connection, role_key: &str) -> Res<Option<Lease>> {
     conn.query_row(
         &format!("SELECT {COLS} FROM leases WHERE role_key = ?1 ORDER BY generation DESC LIMIT 1"),
         [role_key],
+        row,
+    )
+    .optional()
+    .map_err(db)
+}
+
+/// The lease of one generation of a role key, in any state (a late message of its holder).
+pub fn at(conn: &Connection, role_key: &str, generation: i64) -> Res<Option<Lease>> {
+    conn.query_row(
+        &format!("SELECT {COLS} FROM leases WHERE role_key = ?1 AND generation = ?2"),
+        params![role_key, generation],
         row,
     )
     .optional()

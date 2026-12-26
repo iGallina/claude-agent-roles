@@ -245,3 +245,60 @@ fn desk_view_uses_the_one_store() {
         .unwrap();
     assert_eq!(n, 1);
 }
+
+/// `delegate` sends the pool that admission chose and its account, like `spawn`.
+#[test]
+fn delegate_labels_the_child_with_its_pool_and_account() {
+    let b = Box_::sandbox();
+    std::fs::write(
+        b.path().join("roster.json"),
+        r#"{"roles":{"pm":{"kind":"perennial","parent":null,"may_spawn":["worker"]},
+                     "worker":{"kind":"ephemeral","parent":"pm","may_spawn":[],"provider":"prov","pool":"pool-a"}}}"#,
+    )
+    .unwrap();
+    let r = b.run(&[
+        "pool",
+        "upsert",
+        "pool-a",
+        "--provider",
+        "prov",
+        "--account",
+        "acct-1",
+        "--scope",
+        "default",
+        "--allowed-scopes",
+        "default",
+        "--wip-limit",
+        "2",
+    ]);
+    assert_eq!(r.code, 0, "{}", r.err);
+    let pm = Fake::persisted(b.path())
+        .unwrap()
+        .spawn(&["role=pm+x".into()])
+        .unwrap();
+    let r = b.run_at(
+        T0,
+        &["set", "pm+x", &pm, "--name", "pm", "--desc", "d"],
+        FAKE,
+    );
+    assert_eq!(r.code, 0, "{}", r.err);
+    let brief = b.path().join("brief.md");
+    std::fs::write(&brief, "do it").unwrap();
+    let r = b.run_at(
+        T0,
+        &[
+            "delegate",
+            "--role",
+            "worker+a",
+            "--payload",
+            brief.to_str().unwrap(),
+        ],
+        &[("ROLEKIT_RUNNER", "fake"), ("ROLEKIT_SESSION", &pm)],
+    );
+    assert_eq!(r.code, 0, "{}", r.err);
+    let w = Fake::persisted(b.path())
+        .unwrap()
+        .list(&["pool=pool-a".into(), "account=acct-1".into()])
+        .unwrap();
+    assert_eq!(w.len(), 1, "{}", r.out);
+}

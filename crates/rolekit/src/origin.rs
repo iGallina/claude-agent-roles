@@ -75,17 +75,12 @@ fn sha_file(path: &str) -> Res<String> {
         .collect())
 }
 
-/// ORG-2: the brief of a child quotes the origin of its parent row verbatim. Code writes a new
-/// file: an origin block that code owns, then the sender's payload bytes unchanged (ORG-6). The row
-/// then points at the new file.
-pub fn brief_with_origin(conn: &Connection, home: &Path, m: &Msg) -> Res<()> {
-    let (Some(origin), Some(path)) = (&m.origin, &m.payload_path) else {
-        return Ok(());
-    };
+/// Writes `<home>/briefs/<hash>.md` with the verbatim origin block prepended, unless `path` is
+/// already under `<home>/briefs` (F-26). Returns the path to use.
+fn write_origin_brief(home: &Path, path: &str, origin: &str) -> Res<String> {
     let dir = home.join("briefs");
-    // F-26: a brief already written under `<home>/briefs` was stamped once; never wrap it twice.
     if Path::new(path).starts_with(&dir) {
-        return Ok(());
+        return Ok(path.to_string());
     }
     let o: Value = serde_json::from_str(origin).unwrap_or(Value::Null);
     let s = |k: &str| o.get(k).and_then(Value::as_str).unwrap_or("").to_string();
@@ -106,11 +101,70 @@ pub fn brief_with_origin(conn: &Connection, home: &Path, m: &Msg) -> Res<()> {
     std::fs::create_dir_all(&dir).map_err(|e| io("briefs", e))?;
     let dest = dir.join(format!("{name}.md"));
     std::fs::write(&dest, &body).map_err(|e| io("brief", e))?;
-    conn.execute(
-        "UPDATE messages SET payload_path = ?2 WHERE id = ?1",
-        params![m.id, dest.to_string_lossy()],
-    )
-    .map_err(db)?;
+    Ok(dest.to_string_lossy().into_owned())
+}
+
+/// Writes `<home>/briefs/delegate-<hash>.md`: the sender's bytes, the command that acks row
+/// `row_id`, and last the fixed report line (H-11, SPN-7). Without the ack, a rotation would send a
+/// finished order again.
+fn write_delegate_prompt(home: &Path, path: &str, row_id: i64) -> Res<String> {
+    let line = crate::spawn::admit::FIXED_REPORT_LINE.as_bytes();
+    let ack = format!("When the order is done, run:\nrolekit ack --id {row_id}\n");
+    let mut body = std::fs::read(path).map_err(|e| io(path, e))?;
+    if body.ends_with(line) {
+        body.truncate(body.len() - line.len());
+    }
+    if !body.ends_with(b"\n") {
+        body.push(b'\n');
+    }
+    if !body.ends_with(b"\n\n") {
+        body.push(b'\n');
+    }
+    body.extend_from_slice(ack.as_bytes());
+    body.push(b'\n');
+    body.extend_from_slice(line);
+    let dir = home.join("briefs");
+    std::fs::create_dir_all(&dir).map_err(|e| io("briefs", e))?;
+    let name: String = Sha256::digest(&body)
+        .iter()
+        .take(8)
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    let dest = dir.join(format!("delegate-{name}.md"));
+    std::fs::write(&dest, &body).map_err(|e| io("delegate prompt", e))?;
+    Ok(dest.to_string_lossy().into_owned())
+}
+
+/// Prepares the delegate brief file (verbatim origin + fixed report line) without touching the
+/// store, so Phase 2 of `delegate` runs outside the write transaction.
+pub fn prepare_delegate_brief(
+    home: &Path,
+    payload_path: &str,
+    origin: Option<&str>,
+    row_id: i64,
+) -> Res<String> {
+    let with_origin = match origin {
+        Some(o) => write_origin_brief(home, payload_path, o)?,
+        None => payload_path.to_string(),
+    };
+    write_delegate_prompt(home, &with_origin, row_id)
+}
+
+/// ORG-2: the brief of a child quotes the origin of its parent row verbatim. Code writes a new
+/// file: an origin block that code owns, then the sender's payload bytes unchanged (ORG-6). The row
+/// then points at the new file.
+pub fn brief_with_origin(conn: &Connection, home: &Path, m: &Msg) -> Res<()> {
+    let (Some(origin), Some(path)) = (&m.origin, &m.payload_path) else {
+        return Ok(());
+    };
+    let dest = write_origin_brief(home, path, origin)?;
+    if dest != *path {
+        conn.execute(
+            "UPDATE messages SET payload_path = ?2 WHERE id = ?1",
+            params![m.id, dest],
+        )
+        .map_err(db)?;
+    }
     Ok(())
 }
 
@@ -122,27 +176,10 @@ pub fn delegate_prompt(conn: &Connection, home: &Path, m: &Msg) -> Res<()> {
     let Some(path) = &m.payload_path else {
         return Ok(());
     };
-    let line = crate::spawn::admit::FIXED_REPORT_LINE.as_bytes();
-    let mut body = std::fs::read(path).map_err(|e| io(path, e))?;
-    if !body.ends_with(line) {
-        if !body.ends_with(b"\n") {
-            body.push(b'\n');
-        }
-        body.push(b'\n');
-        body.extend_from_slice(line);
-    }
-    let dir = home.join("briefs");
-    std::fs::create_dir_all(&dir).map_err(|e| io("briefs", e))?;
-    let name: String = Sha256::digest(&body)
-        .iter()
-        .take(8)
-        .map(|b| format!("{b:02x}"))
-        .collect();
-    let dest = dir.join(format!("delegate-{name}.md"));
-    std::fs::write(&dest, &body).map_err(|e| io("delegate prompt", e))?;
+    let dest = write_delegate_prompt(home, path, m.id)?;
     conn.execute(
         "UPDATE messages SET payload_path = ?2 WHERE id = ?1",
-        params![m.id, dest.to_string_lossy()],
+        params![m.id, dest],
     )
     .map_err(db)?;
     Ok(())

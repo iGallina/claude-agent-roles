@@ -14,14 +14,15 @@ use std::path::PathBuf;
 
 const USAGE_TEXT: &str = "usage: rolekit <command>
   resolve <key>                        print the id of the live holder
-  set <key> <id> --name N --desc D [--scope S]  record a holder (refuses a live holder)
+  set <key> <id> --name N --desc D [--scope S] [--parent KEY]  record a holder (refuses a live holder)
   retire <key>                         free the key (label first, then state)
   list [--all] [--json]                entries with live status
   whoami                               the caller's key (from ROLEKIT_SESSION)
   operator init                        create the operator token file (mode 0600, outside the home)
   sweep                                drop archived or gone ephemeral entries
   report ask answer escalate delegate pending ack send deliver status drill decided approval door   ledger verbs
-  drill <name>                         blind-reader lost-reply replace-holder spawn-gates closed-pool adapter desk-flood door-replay
+  chain start --id ID ...              worker, reviewer, fix loop, one report (chain start alone: usage)
+  drill <name>                         blind-reader lost-reply deadlock-parent-child replace-holder spawn-gates closed-pool adapter desk-flood door-replay
   build [--check] [--root DIR]         generate role prompts and the PROTOCOL.md roster block
 key: <role> | <role>+<area> (ephemeral roles: <role>+<task name>)
   desk <view|audit-sample> --scope S   owner desk view or weekly audit sample
@@ -45,6 +46,7 @@ enum DrillOwner {
 const DRILLS: &[(&str, DrillOwner)] = &[
     ("blind-reader", DrillOwner::Monitor),
     ("lost-reply", DrillOwner::Ledger),
+    ("deadlock-parent-child", DrillOwner::Ledger),
     ("replace-holder", DrillOwner::Lifecycle),
     ("spawn-gates", DrillOwner::Spawn),
     ("closed-pool", DrillOwner::Spawn),
@@ -65,7 +67,13 @@ fn tick(home: &std::path::Path, rest: &[String]) -> Res<i32> {
     for line in crate::ledger::cli::tick(home, runner.as_ref(), now)? {
         println!("{line}");
     }
+    for line in crate::chain::tick_home(home, runner.as_ref(), now)? {
+        println!("{line}");
+    }
     let at = clock::rfc3339(now);
+    for line in crate::wiring_lifecycle::drain_events(home, runner.as_ref())? {
+        println!("{line}");
+    }
     for line in crate::wiring_lifecycle::tick(home, runner.as_ref(), &at)? {
         println!("{line}");
     }
@@ -239,6 +247,8 @@ fn needs_proof(cmd: &str, rest: &[String]) -> bool {
     match cmd {
         "doctor" | "beat" | "check" | "drill" | "operator" | "init" | "presets" | "preset" => false,
         "tick" => operator_verb(cmd, rest),
+        // The scheduled jobs, like `tick`.
+        "digest" => !matches!(rest.first().map(String::as_str), Some("tick" | "fallback")),
         _ => true,
     }
 }
@@ -387,11 +397,18 @@ fn run(args: &[String]) -> Res<i32> {
     if cmd == "tick" {
         return tick(&home, rest);
     }
+    if cmd == "chain" {
+        let runner = runner::from_env(&home)?;
+        return crate::chain::cli::run(&home, rest, runner.as_ref());
+    }
     if cmd == "rotate" || cmd == "archive" {
         let runner = runner::from_env(&home)?;
         return crate::wiring_lifecycle::run_verb(cmd, rest, &home, runner.as_ref());
     }
     if let Some(result) = crate::receipt::cli::dispatch(cmd, rest, &home) {
+        return result;
+    }
+    if let Some(result) = crate::digest::cli::dispatch(cmd, rest, &home) {
         return result;
     }
     if let Some(result) = crate::triage::cli::dispatch(cmd, rest, &home) {
@@ -489,7 +506,7 @@ fn refuse_cmd<T>(
 fn parse_cmd(cmd: &str, rest: &[String]) -> Res<Args> {
     let (value_flags, bool_flags, npos): (&[&str], &[&str], usize) = match cmd {
         "resolve" | "retire" => (&[], &[], 1),
-        "set" => (&["--name", "--desc", "--scope"], &[], 2),
+        "set" => (&["--name", "--desc", "--scope", "--parent"], &[], 2),
         "list" => (&[], &["--all", "--json"], 0),
         "whoami" | "sweep" => (&[], &[], 0),
         other => return fail(USAGE, format!("unknown command {other:?}\n{}", usage())),
@@ -509,6 +526,11 @@ fn parse_cmd(cmd: &str, rest: &[String]) -> Res<Args> {
         if a.name.is_none() || a.desc.is_none() {
             return fail(USAGE, "rolekit set needs --name and --desc");
         }
+        if let Some(p) = &a.parent
+            && let Err(e) = crate::ledger::addr::parse(p)
+        {
+            return fail(USAGE, format!("--parent is not a role key: {}", e.msg));
+        }
         if !key::is_agent_id(&a.pos[1]) {
             return fail(
                 USAGE,
@@ -527,6 +549,7 @@ struct Args {
     name: Option<String>,
     desc: Option<String>,
     scope: Option<String>,
+    parent: Option<String>,
     all: bool,
     json: bool,
 }
@@ -537,13 +560,14 @@ fn parse_args(rest: &[String], value_flags: &[&str], bool_flags: &[&str]) -> Res
         name: None,
         desc: None,
         scope: None,
+        parent: None,
         all: false,
         json: false,
     };
     let mut it = rest.iter();
     while let Some(x) = it.next() {
         match x.as_str() {
-            f @ ("--name" | "--desc" | "--scope") if value_flags.contains(&f) => {
+            f @ ("--name" | "--desc" | "--scope" | "--parent") if value_flags.contains(&f) => {
                 let Some(v) = it.next() else {
                     return fail(USAGE, format!("{f} needs a value"));
                 };
@@ -551,6 +575,7 @@ fn parse_args(rest: &[String], value_flags: &[&str], bool_flags: &[&str]) -> Res
                     "--name" => a.name = Some(v.clone()),
                     "--desc" => a.desc = Some(v.clone()),
                     "--scope" => a.scope = Some(v.clone()),
+                    "--parent" => a.parent = Some(v.clone()),
                     _ => unreachable!(),
                 }
             }
@@ -865,8 +890,8 @@ fn set(ctx: &Ctx, roster: &Roster, a: Args) -> Res<()> {
         &leases::Bind {
             role_key: &skey,
             session_id: id,
-            spawned_by_role: None,
-            reply_to_role: None,
+            spawned_by_role: a.parent.as_deref(),
+            reply_to_role: a.parent.as_deref(),
             scope,
         },
         &at,

@@ -1,0 +1,7 @@
+{
+  "timing": {
+    "report": { "max_wait": "30m" },
+    "notification": { "max_wait": "30m" },
+    "answer": { "max_wait": "30m" }
+  }
+}

@@ -2,7 +2,8 @@
 //! holder keeps its rows and raises one alarm with no payload (MSG-3). A scope mismatch is refused
 //! (MSG-6). The delivered text names the row and the payload path, never the payload.
 use super::verbs::{MSG_COLS, Msg, msg_row};
-use super::{Ledger, db, refuse};
+use super::{Ledger, addr, db, refuse};
+use crate::digest::wire;
 use crate::error::Res;
 use crate::leases;
 use rusqlite::{OptionalExtension, params};
@@ -32,6 +33,34 @@ fn candidates(l: &Ledger) -> Res<Vec<Msg>> {
         .map_err(db)?
         .collect::<Result<_, _>>()
         .map_err(db)
+}
+
+/// The rows still `queued`: the ones a timing rule can hold.
+pub(crate) fn queued_rows(l: &Ledger) -> Res<Vec<Msg>> {
+    Ok(sendable(l, candidates(l)?)?
+        .into_iter()
+        .filter(|m| m.status == "queued")
+        .collect())
+}
+
+/// The rows a pass would really send: a holder of the same scope that has not got the row yet. Only
+/// these may wake a holder, or take `ride` rows with them.
+fn sendable(l: &Ledger, rows: Vec<Msg>) -> Res<Vec<Msg>> {
+    let mut out = Vec::new();
+    for m in rows {
+        let to = m.to_role.as_deref().expect("query filtered");
+        let Some(lease) = leases::active(l.conn, to)? else {
+            continue;
+        };
+        if lease.scope != m.scope
+            || (m.status == "delivered"
+                && delivered_to_generation(l, m.id)? == Some(lease.generation))
+        {
+            continue;
+        }
+        out.push(m);
+    }
+    Ok(out)
 }
 
 /// The delivery id: stable for one row and one holder generation. A restart after a crash sends
@@ -64,6 +93,29 @@ pub(crate) fn text(
     t
 }
 
+/// MSG-1: a session that starts with the row as its prompt (`delegate`) has the row: the delivery
+/// record and `delivered`, in the transaction of the caller.
+pub(crate) fn started_with(l: &Ledger, m: &Msg, lease: &leases::Lease) -> Res<()> {
+    l.conn
+        .execute(
+            "INSERT INTO message_records (message_id, record, role_key, generation, scope, at) VALUES (?1,'delivery',?2,?3,?4,?5)",
+            params![m.id, lease.role_key, lease.generation, lease.scope, l.now_text()],
+        )
+        .map_err(db)?;
+    l.conn
+        .execute(
+            "UPDATE messages SET status = 'delivered' WHERE id = ?1 AND status = 'queued'",
+            [m.id],
+        )
+        .map_err(db)?;
+    l.events.record(
+        "delivered",
+        &m.scope,
+        &format!("row {} to {}", m.id, lease.role_key),
+    );
+    Ok(())
+}
+
 /// The generation of the holder that already got a `delivered` row.
 fn delivered_to_generation(l: &Ledger, id: i64) -> Res<Option<i64>> {
     l.conn
@@ -76,10 +128,74 @@ fn delivered_to_generation(l: &Ledger, id: i64) -> Res<Option<i64>> {
         .map_err(db)
 }
 
+/// Delivery with no timing rules: every candidate goes out (the v0.1 behaviour).
 pub fn deliver(l: &Ledger) -> Res<Delivery> {
+    run(l, None)
+}
+
+/// Delivery under the timing table and the busy hold (R1 steps 2 and 3): a row goes out when its
+/// kind wakes and the holder's turn is not running, rides with a row that wakes, or passes as an
+/// awaited reply (A1).
+pub fn deliver_with(l: &Ledger, table: &super::wake::TimingTable) -> Res<Delivery> {
+    run(l, Some(table))
+}
+
+/// Delivery of exactly these rows, whatever the table and the busy hold say (A3 breaks a cycle).
+pub fn deliver_only(l: &Ledger, ids: &std::collections::BTreeSet<i64>) -> Res<Delivery> {
+    let rows = candidates(l)?
+        .into_iter()
+        .filter(|m| ids.contains(&m.id))
+        .collect();
+    run_set(l, rows, None, None)
+}
+
+fn run(l: &Ledger, table: Option<&super::wake::TimingTable>) -> Res<Delivery> {
+    // The rows of the digest role are its job's; a config that does not load strands none.
+    let (digest, bad_digest) = wire::role_or_alarm(l.conn);
+    let digest = digest.as_deref();
+    let Some(t) = table else {
+        let mut out = run_set(l, candidates(l)?, None, digest)?;
+        out.alarms.extend(bad_digest);
+        return Ok(out);
+    };
+    let rows = sendable(l, candidates(l)?)?;
+    let mut own = Vec::new();
+    for m in &rows {
+        if !wire::takes(l.conn, digest, m)? {
+            own.push(m.clone());
+        }
+    }
+    let ok = super::wake::allowed(l, t, &own)?;
+    // A4: a row waits for a holder that has been busy past the ceiling: one alarm for the stretch.
+    let mut ceiling = Vec::new();
+    for m in rows.iter().filter(|m| m.status == "queued") {
+        let to = m.to_role.as_deref().expect("query filtered");
+        if super::wake::ceiling_alarm(l, t, to)? {
+            ceiling.push(format!("ALARM hold-ceiling {to}"));
+            l.events
+                .record("alarm_raised", &m.scope, &format!("hold-ceiling {to}"));
+        }
+    }
+    let mut out = run_set(l, candidates(l)?, Some(ok), digest)?;
+    out.alarms.extend(ceiling);
+    out.alarms.extend(bad_digest);
+    Ok(out)
+}
+
+/// One pass over `rows`; `ok`, when given, is the set of ids the timing rules let out.
+fn run_set(
+    l: &Ledger,
+    rows: Vec<Msg>,
+    ok: Option<std::collections::BTreeSet<i64>>,
+    digest: Option<&str>,
+) -> Res<Delivery> {
     let mut out = Delivery::default();
-    for m in candidates(l)? {
+    for m in rows {
         let to = m.to_role.clone().expect("query filtered");
+        // A `chain` address is no session: the chain's own tick reads its rows.
+        if addr::role_type(&to) == "chain" {
+            continue;
+        }
         let lease = leases::active(l.conn, &to)?;
         let Some(lease) = lease else {
             // MSG-3: one alarm for each vacancy of a role, not one for each held row. The flag of a
@@ -120,6 +236,9 @@ pub fn deliver(l: &Ledger) -> Res<Delivery> {
             );
             l.events.record("refused", &m.scope, &f.msg);
             out.refused.push(f.msg);
+            continue;
+        }
+        if ok.as_ref().is_some_and(|ids| !ids.contains(&m.id)) || wire::takes(l.conn, digest, &m)? {
             continue;
         }
         // Test-only fault (LSE-4): a retire between the lease read and the claim.
@@ -178,7 +297,8 @@ pub fn deliver(l: &Ledger) -> Res<Delivery> {
             l.conn
                 .execute(
                     "INSERT INTO message_records (message_id, record, role_key, generation, scope, at) VALUES (?1,'delivery',?2,?3,?4,?5)
-                     ON CONFLICT(message_id, record) DO UPDATE SET role_key = excluded.role_key, generation = excluded.generation, at = excluded.at",
+                     ON CONFLICT(message_id, record) DO UPDATE SET role_key = excluded.role_key, generation = excluded.generation, at = excluded.at,
+                       first_at = COALESCE(message_records.first_at, message_records.at)",
                     params![m.id, to, lease.generation, lease.scope, l.now_text()],
                 )
                 .map_err(db)?;

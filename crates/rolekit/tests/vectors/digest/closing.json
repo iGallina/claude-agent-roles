@@ -1,0 +1,161 @@
+{
+ "config": {
+  "repos": {
+   "widgets": "example-org/widgets"
+  }
+ },
+ "rows": [
+  {
+   "id": "m1",
+   "at": 1700000100.0,
+   "from": "worker-a",
+   "scope": "alpha",
+   "task": "job-a",
+   "kind": "blocked",
+   "result": null,
+   "text": "Stuck on tests",
+   "path": "/store/payloads/m1.md",
+   "from_tick": 0
+  },
+  {
+   "id": "m2",
+   "at": 1700000100.0,
+   "from": "worker-a",
+   "scope": "alpha",
+   "task": "job-b",
+   "kind": "error",
+   "result": null,
+   "text": "Crash in parser",
+   "path": "/store/payloads/m2.md",
+   "from_tick": 0
+  },
+  {
+   "id": "m3",
+   "at": 1700000700.0,
+   "from": "worker-a",
+   "scope": "alpha",
+   "task": "job-a",
+   "kind": "answer",
+   "result": null,
+   "text": "Use the other runner",
+   "path": "/store/payloads/m3.md",
+   "from_tick": 2
+  },
+  {
+   "id": "m4",
+   "at": 1700004300.0,
+   "from": "worker-a",
+   "scope": "alpha",
+   "task": "job-b",
+   "kind": "error",
+   "result": null,
+   "text": "Crash again",
+   "path": "/store/payloads/m4.md",
+   "from_tick": 14
+  },
+  {
+   "id": "m5",
+   "at": 1700005500.0,
+   "from": "worker-a",
+   "scope": "beta",
+   "task": "job-e",
+   "kind": "blocked",
+   "result": "result line wins over the body",
+   "text": "Waits",
+   "path": "/store/payloads/m5.md",
+   "from_tick": 18
+  },
+  {
+   "id": "m6",
+   "at": 1700005560.0,
+   "from": "worker-a",
+   "scope": "beta",
+   "task": "job-e",
+   "kind": "blocked",
+   "result": null,
+   "text": "See https://github.com/example-org/widgets/issues/9",
+   "path": "/store/payloads/m6.md",
+   "from_tick": 19
+  }
+ ],
+ "ticks": [
+  1700000100.0,
+  1700000400.0,
+  1700000700.0,
+  1700001000.0,
+  1700001300.0,
+  1700001600.0,
+  1700001900.0,
+  1700002200.0,
+  1700002500.0,
+  1700002800.0,
+  1700003100.0,
+  1700003400.0,
+  1700003700.0,
+  1700004000.0,
+  1700004300.0,
+  1700004600.0,
+  1700004900.0,
+  1700005200.0,
+  1700005500.0,
+  1700005800.0,
+  1700006100.0,
+  1700006400.0,
+  1700006700.0,
+  1700007000.0,
+  1700007300.0,
+  1700007600.0,
+  1700007900.0,
+  1700008200.0,
+  1700008500.0,
+  1700008800.0,
+  1700009100.0,
+  1700009400.0,
+  1700009700.0,
+  1700010000.0,
+  1700010300.0,
+  1700010600.0,
+  1700010900.0,
+  1700011200.0,
+  1700011500.0,
+  1700011800.0,
+  1700012100.0
+ ],
+ "busy": [
+  [
+   1700000100.0,
+   1700001600.0
+  ],
+  [
+   1700005200.0,
+   1700006100.0
+  ]
+ ],
+ "model": null,
+ "actions": [
+  {
+   "tick": 2,
+   "act": "close",
+   "task": "job-b",
+   "kind": "error"
+  }
+ ],
+ "expected": [
+  {
+   "at": 1700001600.0,
+   "text": "Digest: 2 item(s). Full list: digest/current.md\nNow:\n- [answer] job-a (alpha) \u2192 Use the other runner \u00b7 /store/payloads/m3.md \u00b7 id item-1\nDigest:\n- [closed \u00b7 blocked] job-a (alpha) \u2192 Stuck on tests \u00b7 /store/payloads/m1.md \u00b7 id item-2\n"
+  },
+  {
+   "at": 1700004300.0,
+   "text": "Digest: 1 item(s). Full list: digest/current.md\nNow:\n- [error] job-b (alpha) \u2192 Crash again \u00b7 /store/payloads/m4.md \u00b7 id item-3\n"
+  },
+  {
+   "at": 1700006100.0,
+   "text": "Digest: 1 item(s). Full list: digest/current.md\nNow:\n- [blocked] job-e (beta) \u2192 result line wins over the body \u00b7 /store/payloads/m5.md; See https://github.com/example-org/widgets/issues/9 \u00b7 https://github.com/example-org/widgets/issues/9 \u00b7 id item-4\n"
+  },
+  {
+   "at": 1700009700.0,
+   "text": "Digest: 1 item(s). Full list: digest/current.md\nSecond call (no answer 60 min after the first):\n- [blocked] job-e (beta) \u2192 See https://github.com/example-org/widgets/issues/9 \u00b7 https://github.com/example-org/widgets/issues/9 \u00b7 id item-4\n"
+  }
+ ]
+}

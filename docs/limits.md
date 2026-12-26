@@ -26,9 +26,9 @@ Summary: what `rolekit` shows and does not fix. Each row names what the operator
 
 ## Known limits
 
-### Write lock held during the adapter call of a spawn or delegate
+### Write lock and reservation during the adapter call of a spawn or delegate
 
-The store write lock stays held while the adapter starts the session during `spawn` or `delegate`. Another write waits until the call returns. This keeps the spawn or delegate atomic (`SPN-6`). A two-phase design (reserve, call the adapter, commit) would release the lock during the call. It is future work.
+`spawn` and `delegate` use a two-phase design (reserve, run, commit) so the store write lock is not held while the adapter starts the session (`SPN-6`). A crash between reserve and commit leaves a reservation for that role key and pool slot until it expires (`ROLEKIT_SPAWN_TIMEOUT_SECS + 30 s`, default `150 s`).
 
 ### Accepted limits of v0.1.0
 
@@ -44,3 +44,13 @@ Each limit fails closed or gives no authority inside `rolekit`. The release acce
 - **`operator_proof` has no scope column.** The operator proof is one row per home.
 - **`status` counters.** Under a real session, `rolekit status` prints the counters of each scope, not only the scope of the caller.
 
+
+### The chain
+
+- **A late report is not read.** A question, a prompt, PARTIAL, BLOCKED, an error, a failed `done_when` or a deadline ends the chain with one wake. `tick` reads nothing more for it, and there is no resume. A report that a child sends after the wake stays unread. The wake file names the step, the child, the row and the command that stops the child: the `cancel` verb of `chain`, with the chain id (the owner of the chain only).
+- **A child that waits keeps its lease.** After such a wake the child still runs and holds its pool slot, until the owner cancels the chain. A child whose turn failed, or whose session is gone, loses its lease and is archived at once. A child that is only idle with no report wakes the owner and keeps its lease.
+- **No rotation for a chain child.** The lifecycle never rotates it, for a failed turn or for the context budget: a new session would have no brief and the roster model.
+- **A spawn that was lost.** A step is never started twice. When the process dies during a spawn, the owner is woken at the step deadline, and the session that started can stay live with no lease.
+- **A full or closed pool** in the middle of a chain keeps the step `pending`. `tick` tries again until the step deadline.
+- **A held key or a provider outside the roster list refuses the start.** No session starts. A spawn reserves the key and the pool slot until it is bound.
+- **A forced stop can fail.** `chain cancel` then exits non-zero and names the session that is still live; the chain is cancelled, so stop that session by hand. A child that started but was not bound is stopped, and the step waits; when the stop fails, the chain ends with a wake that names the session, and a cancelled or ended chain sends an alarm row instead.

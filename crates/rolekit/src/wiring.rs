@@ -37,6 +37,27 @@ pub fn bind_on_set_scoped(home: &Path, role_key: &str, session_id: &str, scope: 
     Ok(())
 }
 
+/// The lease lookup of the `paseo` adapter. It reads only, so it works while another call holds
+/// the write lock. A store that cannot be read counts as held: nothing is then archived.
+pub fn lease_lookup(home: &Path) -> Box<dyn Fn(&str) -> bool + Send + Sync> {
+    let db = home.join(crate::ledger::DB_FILE);
+    Box::new(move |id| {
+        if !db.exists() {
+            return false;
+        }
+        let held = || -> rusqlite::Result<bool> {
+            rusqlite::Connection::open_with_flags(&db, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?
+                .query_row(
+                    "SELECT EXISTS (SELECT 1 FROM leases \
+                     WHERE holder_session_id = ?1 AND state != 'retired')",
+                    [id],
+                    |r| r.get(0),
+                )
+        };
+        held().unwrap_or(true)
+    })
+}
+
 /// Operator `retire`: the `active` lease of `role_key` becomes `retired`.
 pub fn retire_lease(home: &Path, role_key: &str) -> Res<()> {
     if crate::ledger::addr::parse(role_key).is_err() {
@@ -74,32 +95,27 @@ pub fn spawn_child(
     spawn_child_with_pool(conn, runner, roster, parent, child, brief, pool)
 }
 
-/// Starts a child session for `delegate` using the pool already selected by admission (F-26).
-pub fn spawn_child_with_pool(
-    conn: &rusqlite::Connection,
-    runner: &dyn crate::runner::Runner,
+/// Builds the `SpawnSpec` for a delegated child session (SPN-7, pool and account labels).
+pub fn child_spawn_spec(
     roster: &crate::spawn::spec::SpawnRoster,
     parent: &leases::Lease,
     child: &str,
     brief: &str,
-    pool: Option<crate::pools::Pool>,
-) -> Res<Option<String>> {
-    if leases::active(conn, child)?.is_some() {
-        return Ok(None);
-    }
+    pool: Option<&crate::pools::Pool>,
+) -> crate::adapters::SpawnSpec {
     let role = roster
         .roles
         .get(crate::ledger::addr::role_type(child))
         .cloned();
-    let labels = vec![
+    let mut labels = vec![
         format!("role={child}"),
         format!("spawned_by_role={}", parent.role_key),
         format!("scope={}", parent.scope),
     ];
-    let spec = crate::adapters::SpawnSpec {
+    labels.extend(pool.into_iter().flat_map(crate::pools::Pool::labels));
+    crate::adapters::SpawnSpec {
         role: child.to_string(),
         provider: pool
-            .as_ref()
             .map(|p| p.provider.clone())
             .or_else(|| role.as_ref().map(|r| r.provider.clone()))
             .unwrap_or_default(),
@@ -125,7 +141,25 @@ pub fn spawn_child_with_pool(
             .unwrap_or_default(),
         labels,
         prompt_path: brief.to_string(),
-    };
+    }
+}
+
+/// Starts a child session for `delegate` using the pool already selected by admission (F-26).
+pub fn spawn_child_with_pool(
+    conn: &rusqlite::Connection,
+    runner: &dyn crate::runner::Runner,
+    roster: &crate::spawn::spec::SpawnRoster,
+    parent: &leases::Lease,
+    child: &str,
+    brief: &str,
+    pool: Option<crate::pools::Pool>,
+) -> Res<Option<String>> {
+    if leases::active(conn, child)?.is_some() {
+        return Ok(None);
+    }
+    let spec = child_spawn_spec(roster, parent, child, brief, pool.as_ref());
+    // The child gets its brief while it starts: its lease is bound from here.
+    let at = clock::now()?;
     let sid = runner.spawn_spec(&spec)?;
     let bound = leases::bind_in(
         conn,
@@ -136,15 +170,17 @@ pub fn spawn_child_with_pool(
             reply_to_role: Some(&parent.role_key),
             scope: &parent.scope,
         },
-        &clock::now()?,
+        &at,
     )
     .and_then(|_| match &pool {
         Some(p) => crate::pools::bind_pool(conn, child, &p.name, &parent.scope),
         None => Ok(()),
     });
-    if let Err(e) = bound {
+    if let Err(mut e) = bound {
         // The transaction rolls back; the session that started must not outlive it.
-        let _ = runner.archive(&sid);
+        if let Some(left) = crate::runner::still_live(&sid, runner.discard(&sid)) {
+            e.msg = format!("{}; {left}", e.msg);
+        }
         return Err(e);
     }
     Ok(Some(sid))

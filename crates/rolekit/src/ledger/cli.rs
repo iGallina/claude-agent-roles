@@ -10,20 +10,22 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 /// Commands this module owns.
-pub const COMMANDS: [&str; 14] = [
+pub const COMMANDS: [&str; 16] = [
     "report", "ask", "answer", "escalate", "delegate", "pending", "ack", "send", "deliver",
-    "status", "drill", "decided", "approval", "door",
+    "status", "drill", "decided", "approval", "door", "ingest", "state",
 ];
 
 pub const USAGE: &str =
-    "  report --status <DONE|BLOCKED|PARTIAL> [--payload P]   to the reply_to_role of the caller
+    "  report --status <DONE|BLOCKED|PARTIAL> [--payload P] [--task T] [--verdict V]   to the reply_to_role of the caller
   ask --options <JSON> [--due 10m] [--raise] [--topic T]  PROCEED, or WAIT ASK-<id>
-  answer --id <ID> --payload <P>                          to the sender of row <ID>
+  answer --id <ID> --payload <P> [--closes IDS] [--keep-open]   to the sender of row <ID>
   escalate --payload <P>                                  to the parent of reply_to_role
   delegate --role <ROLE_KEY> --payload <P> [--re <ROW>]   to a child role (--re: the order it answers)
   pending | ack --id <ID>                                 rows for the caller role, receipts
   send --to-role <ROLE_KEY> --payload <P> [--scope S] [--origin F]   operator only
-  deliver | status | drill lost-reply";
+  ingest --from-role <ROLE_KEY> --kind <KIND> [--task T] [--result R] [--to-role ROLE_KEY] [--payload P] [--key ID] --generation N   operator only
+  state <ROLE_KEY> <running|tool|idle|closed> --generation N   operator only: the turn state of a holder
+  deliver | status | drill lost-reply | deadlock-parent-child";
 
 /// One role of the file roster: its parent type and whether that role takes an area.
 struct RosterRole {
@@ -100,6 +102,7 @@ fn parse(cmd: &str, rest: &[String], allowed: &[&str], bools: &[&str]) -> Res<Pa
     while let Some(x) = it.next() {
         if bools.contains(&x.as_str()) {
             p.raise = true;
+            p.flags.insert(x.clone(), String::new());
         } else if allowed.contains(&x.as_str()) {
             let Some(v) = it.next() else {
                 return fail(crate::error::USAGE, format!("{x} needs a value"));
@@ -191,15 +194,44 @@ fn run(cmd: &str, rest: &[String], home: &Path, runner: &dyn Runner) -> Res<i32>
     // Parse the whole line first: a refused line touches no store.
     const KEY: &str = "--idempotency-key";
     let p = match cmd {
-        "report" => parse(cmd, rest, &["--status", "--payload", KEY], &[])?,
+        "report" => parse(
+            cmd,
+            rest,
+            &["--status", "--payload", "--task", "--verdict", KEY],
+            &[],
+        )?,
         "ask" => parse(
             cmd,
             rest,
             &["--options", "--due", "--topic", KEY],
             &["--raise"],
         )?,
-        "answer" => parse(cmd, rest, &["--id", "--payload", KEY], &[])?,
+        "answer" => parse(
+            cmd,
+            rest,
+            &["--id", "--payload", "--closes", KEY],
+            &["--keep-open"],
+        )?,
         "escalate" => parse(cmd, rest, &["--payload", KEY], &[])?,
+        "ingest" => parse(
+            cmd,
+            rest,
+            &[
+                "--from-role",
+                "--kind",
+                "--task",
+                "--result",
+                "--to-role",
+                "--payload",
+                "--key",
+                "--generation",
+            ],
+            &[],
+        )?,
+        "state" => Parsed {
+            flags: BTreeMap::new(),
+            raise: false,
+        },
         "delegate" => parse(cmd, rest, &["--role", "--payload", "--re", KEY], &[])?,
         "ack" => parse(cmd, rest, &["--id"], &[])?,
         "send" => parse(
@@ -242,12 +274,14 @@ fn run(cmd: &str, rest: &[String], home: &Path, runner: &dyn Runner) -> Res<i32>
         "report" => {
             println!(
                 "row {}",
-                verbs::report(
+                verbs::report_with(
                     &l,
                     &who,
                     need(&p, "--status")?,
                     p.flags.get("--payload").map(String::as_str),
-                    key
+                    key,
+                    p.flags.get("--task").map(String::as_str),
+                    p.flags.get("--verdict").map(String::as_str),
                 )?
                 .id
             )
@@ -276,11 +310,37 @@ fn run(cmd: &str, rest: &[String], home: &Path, runner: &dyn Runner) -> Res<i32>
             for extra in crate::origin::after_ask(&conn, home, &m, &verdict.rule, topic, path)? {
                 println!("{extra}");
             }
+            if line.starts_with("WAIT") {
+                println!("{}", verbs::wait_hint(m.id));
+            }
         }
-        "answer" => println!(
-            "row {}",
-            verbs::answer(&l, &who, id_arg(&p)?, need(&p, "--payload")?, key)?.id
-        ),
+        "answer" => {
+            use crate::digest::answer as closing;
+            let (id, payload) = (id_arg(&p)?, need(&p, "--payload")?);
+            let flags = closing::Closing {
+                ids: p.flags.get("--closes").map_or_else(Vec::new, |v| {
+                    v.split(',').map(|i| i.trim().to_string()).collect()
+                }),
+                keep_open: p.flags.contains_key("--keep-open"),
+            };
+            // The limits are checked before the answer leaves; the items close after it is queued.
+            let ask = verbs::get(&l, id)?;
+            let config = match &ask {
+                Some(ask) => {
+                    let caller = &who.lease("answer")?.role_key;
+                    closing::check(&conn, home, caller, ask, &flags)?
+                }
+                None => None,
+            };
+            println!("row {}", verbs::answer(&l, &who, id, payload, key)?.id);
+            if let (Some(config), Some(ask)) = (config, ask) {
+                match closing::close(&conn, &config, &ask, &flags, l.now as f64) {
+                    Ok(lines) => lines.iter().for_each(|line| println!("{line}")),
+                    // The answer is queued: a digest that cannot close keeps the item.
+                    Err(e) => eprintln!("rolekit: the digest item stays open: {}", e.msg),
+                }
+            }
+        }
         "escalate" => println!(
             "row {}",
             verbs::escalate(&l, &who, need(&p, "--payload")?, key)?.id
@@ -296,10 +356,13 @@ fn run(cmd: &str, rest: &[String], home: &Path, runner: &dyn Runner) -> Res<i32>
                         .or_else(|_| fail(crate::error::USAGE, "--re is not a row id"))
                 })
                 .transpose()?;
-            // One write transaction: the row, the session, the pool slot and the lease commit
-            // together, so a refused or failed start leaves no row and no live session.
+            // Reserve, run, commit: Phase 1 reserves the child key and pool slot in a short write
+            // transaction (or enqueues immediately if the child is already live); Phase 2 prepares
+            // the brief and runs the runner wrapper with no write transaction held; Phase 3 claims
+            // the reservation and commits the lease, pool slot, row and delivery record together.
             let spawn_roster =
                 crate::spawn::spec::SpawnRoster::from_roster(&crate::state::Roster::load(home)?);
+            let payload_path = need(&p, "--payload")?;
             // F-26: check the desk spawn gate before taking the write lock when a new child would
             // start (a repeat idempotency key or an already-active child starts no session).
             if let Ok(lease) = who.lease("delegate") {
@@ -319,41 +382,143 @@ fn run(cmd: &str, rest: &[String], home: &Path, runner: &dyn Runner) -> Res<i32>
                     });
                 }
             }
+
+            // Phase 1: reserve (or enqueue for an already-live child).
             conn.execute_batch("BEGIN IMMEDIATE").map_err(super::db)?;
-            let done = (|| -> Res<verbs::Msg> {
-                let (row, created, chosen_pool) = verbs::delegate_re_admitted(
-                    &l,
-                    &who,
-                    &spawn_roster,
-                    role,
-                    need(&p, "--payload")?,
-                    key,
-                    re,
-                )?;
-                if created {
-                    crate::origin::brief_with_origin(&conn, home, &row)?;
+            let plan = (|| -> Res<verbs::DelegatePlan> {
+                let plan =
+                    verbs::reserve_delegate(&l, &who, &spawn_roster, role, payload_path, key, re)?;
+                if let verbs::DelegatePlan::Done { ref row, created } = plan
+                    && created
+                {
+                    crate::origin::brief_with_origin(&conn, home, row)?;
                     let row = verbs::get(&l, row.id)?.expect("row exists");
                     // H-11 (SPN-7): the child's prompt ends with the fixed report line.
                     crate::origin::delegate_prompt(&conn, home, &row)?;
                     let row = verbs::get(&l, row.id)?.expect("row exists");
-                    let brief = row.payload_path.clone().unwrap_or_default();
-                    crate::wiring::spawn_child_with_pool(
-                        &conn,
-                        runner,
+                    return Ok(verbs::DelegatePlan::Done { row, created });
+                }
+                Ok(plan)
+            })();
+            let end = if plan.is_ok() { "COMMIT" } else { "ROLLBACK" };
+            conn.execute_batch(end).map_err(super::db)?;
+            let row = match plan? {
+                verbs::DelegatePlan::Done { row, .. } => row,
+                verbs::DelegatePlan::Reserved {
+                    parent,
+                    pool,
+                    parent_id,
+                    origin,
+                    skey,
+                    token,
+                    row_id,
+                } => {
+                    // Phase 2: prepare the brief and run the runner outside any write transaction.
+                    let brief = match crate::origin::prepare_delegate_brief(
+                        home,
+                        payload_path,
+                        origin.as_deref(),
+                        row_id,
+                    ) {
+                        Ok(b) => b,
+                        Err(e) => {
+                            crate::spawn::reserve::release(&conn, role, &token);
+                            return Err(e);
+                        }
+                    };
+                    let spec = crate::wiring::child_spawn_spec(
                         &spawn_roster,
-                        who.lease("delegate")?,
+                        &parent,
                         role,
                         &brief,
-                        chosen_pool,
-                    )?;
-                    Ok(row)
-                } else {
-                    Ok(row)
+                        pool.as_ref(),
+                    );
+                    let sid = match runner.spawn_spec(&spec) {
+                        Ok(s) => s,
+                        Err(e) => {
+                            crate::spawn::reserve::release(&conn, role, &token);
+                            return Err(e);
+                        }
+                    };
+                    let cleanup = |mut e: Fail| -> Fail {
+                        crate::spawn::reserve::release(&conn, role, &token);
+                        if let Some(left) = crate::runner::still_live(&sid, runner.discard(&sid)) {
+                            e.msg = format!("{}; {left}", e.msg);
+                        }
+                        e
+                    };
+
+                    // Phase 3: claim reservation and commit lease, pool, row and delivery record.
+                    if let Err(e) = conn.execute_batch("BEGIN IMMEDIATE").map_err(super::db) {
+                        return Err(cleanup(e));
+                    }
+                    let committed = (|| -> Res<(verbs::Msg, bool)> {
+                        if !crate::spawn::reserve::claim(&conn, role, &token)?
+                            || crate::leases::active(&conn, role)?.is_some()
+                            || crate::leases::is_rotating(&conn, role)?
+                        {
+                            return Err(refuse(
+                                "LSE-1",
+                                format!(
+                                    "spawn reservation for {role} expired or was replaced before commit"
+                                ),
+                            ));
+                        }
+                        if let Some(ref k) = skey
+                            && let Some(existing) = verbs::find_by_idempotency_key(&l, k)?
+                        {
+                            return Ok((existing, false));
+                        }
+                        let child = crate::leases::bind_in(
+                            &conn,
+                            &crate::leases::Bind {
+                                role_key: role,
+                                session_id: &sid,
+                                spawned_by_role: Some(&parent.role_key),
+                                reply_to_role: Some(&parent.role_key),
+                                scope: &parent.scope,
+                            },
+                            &l.now_text(),
+                        )?;
+                        if let Some(p) = &pool {
+                            crate::pools::bind_pool(&conn, role, &p.name, &parent.scope)?;
+                        }
+                        let (row, _) = verbs::enqueue_delegated(
+                            &l,
+                            &parent,
+                            role,
+                            &brief,
+                            parent_id,
+                            origin,
+                            skey.as_deref(),
+                            row_id,
+                        )?;
+                        deliver::started_with(&l, &row, &child)?;
+                        Ok((row, true))
+                    })();
+                    let end = if committed.is_ok() {
+                        "COMMIT"
+                    } else {
+                        "ROLLBACK"
+                    };
+                    if let Err(e) = conn.execute_batch(end).map_err(super::db) {
+                        return Err(cleanup(e));
+                    }
+                    match committed {
+                        Ok((row, true)) => row,
+                        Ok((existing, false)) => {
+                            if let Some(left) =
+                                crate::runner::still_live(&sid, runner.discard(&sid))
+                            {
+                                eprintln!("rolekit: {left}");
+                            }
+                            existing
+                        }
+                        Err(e) => return Err(cleanup(e)),
+                    }
                 }
-            })();
-            let end = if done.is_ok() { "COMMIT" } else { "ROLLBACK" };
-            conn.execute_batch(end).map_err(super::db)?;
-            println!("row {}", done?.id)
+            };
+            println!("row {}", row.id)
         }
         "pending" => {
             for m in verbs::pending(&l, &who)? {
@@ -377,12 +542,62 @@ fn run(cmd: &str, rest: &[String], home: &Path, runner: &dyn Runner) -> Res<i32>
             }
             println!("row {}", m.id);
         }
+        "ingest" => {
+            if matches!(who, Caller::Session(_)) {
+                return Err(refuse("VRB-4", "ingest is an operator command"));
+            }
+            let m = super::ingest::ingest(
+                &l,
+                super::ingest::Ingest {
+                    from_role: need(&p, "--from-role")?,
+                    to_role: p.flags.get("--to-role").map(String::as_str),
+                    kind: need(&p, "--kind")?,
+                    task: p.flags.get("--task").map(String::as_str),
+                    result: p.flags.get("--result").map(String::as_str),
+                    payload: p.flags.get("--payload").map(String::as_str),
+                    key: p.flags.get("--key").map(String::as_str),
+                    generation: generation_arg(need(&p, "--generation")?)?,
+                },
+            )?;
+            println!("row {}", m.id);
+        }
+        "state" => {
+            if matches!(who, Caller::Session(_)) {
+                return Err(refuse("VRB-4", "state is an operator command"));
+            }
+            let (role, word, generation) = match rest {
+                [role, word, flag, n] if flag == "--generation" => {
+                    (role.as_str(), word.as_str(), n)
+                }
+                _ => {
+                    return fail(
+                        crate::error::USAGE,
+                        "usage: rolekit state <ROLE_KEY> <running|tool|idle|closed> --generation <N>",
+                    );
+                }
+            };
+            let generation = generation_arg(generation)?;
+            addr::parse(role)?;
+            let Some(state) = super::wake::Busy::parse(word) else {
+                return fail(
+                    crate::error::USAGE,
+                    format!("state {word:?} is not running, tool, idle or closed"),
+                );
+            };
+            if super::wake::set_state_of(&l, role, state, generation)? {
+                println!("{role} {word}");
+            } else {
+                println!("{role} {word} dropped: generation {generation} is not active");
+            }
+        }
         "deliver" => {
             if matches!(who, Caller::Session(_)) {
                 return Err(refuse("VRB-4", "deliver is an operator command"));
             }
-            let d = deliver::deliver(&l)?;
-            for a in &d.alarms {
+            super::wake::feed_states(&l)?;
+            let (table, bad_table) = super::wake::TimingTable::load_or_neutral(home);
+            let d = deliver::deliver_with(&l, &table)?;
+            for a in bad_table.iter().chain(&d.alarms) {
                 println!("{a}");
             }
             for r in &d.refused {
@@ -409,6 +624,15 @@ fn run(cmd: &str, rest: &[String], home: &Path, runner: &dyn Runner) -> Res<i32>
     Ok(OK)
 }
 
+fn generation_arg(g: &str) -> Res<i64> {
+    g.parse().or_else(|_| {
+        fail(
+            crate::error::USAGE,
+            format!("--generation {g:?} is not a number"),
+        )
+    })
+}
+
 /// The ledger part of `rolekit tick` at `now` (seconds): `stopped-no-report` rows and overdue-ask
 /// alarms. Called by the one `tick` command in `cli.rs`.
 pub fn tick(home: &Path, runner: &dyn Runner, now: i64) -> Res<Vec<String>> {
@@ -426,7 +650,10 @@ pub fn tick(home: &Path, runner: &dyn Runner, now: i64) -> Res<Vec<String>> {
         events: &events,
         runner,
     };
-    let mut lines = super::tick::tick(&l)?;
+    super::wake::feed_states(&l)?;
+    let (table, bad_table) = super::wake::TimingTable::load_or_neutral(home);
+    let mut lines: Vec<String> = bad_table.into_iter().collect();
+    lines.extend(super::tick::tick_with(&l, &table)?);
     lines.extend(crate::origin::route_stale_waits(&l)?);
     Ok(lines)
 }

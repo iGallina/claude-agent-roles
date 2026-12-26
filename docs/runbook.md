@@ -32,6 +32,8 @@ With no `roster.json` in `ROLEKIT_HOME`, `rolekit` loads `solo`. To use another 
 
 Each ephemeral role in a preset sets `done_when` to `true`. That is the generic accept-report command: `tick` archives the role after a `DONE` report. Replace `true` in your roster with the command that proves the report of that role; `tick` runs it as the operator and takes it from the roster only (`LIF-8`).
 
+An operator spawn (no `ROLEKIT_SESSION`) reports to the roster `parent` of the role. With one live holder of that type in the scope, the reports go to it. With several, the spawn is refused until `--reply-to <ROLE_KEY>` names one. With none, a parent that takes a bare key (for example `chief-of-staff`) keeps the reports waiting for its holder. A parent that needs an area is refused: spawn the parent first, so a `six-roles` fleet starts from the top of the chain.
+
 ## 4. Run the drills
 
 Each exits `0` offline.
@@ -79,3 +81,80 @@ A rule that sends fewer desk items to the owner needs an owner approval bound to
 2. Push a tag `v<version>`. `release.yml` runs the gate, builds the static binaries, and creates a draft release (`gh release create --draft`).
 3. The repository owner reviews the draft release and approves publishing it on the GitHub Releases page (click Publish release). `release.yml` uses no GitHub Actions deployment environment; if a fork adds one, configure required reviewers in repository Settings -> Environments first.
 4. Install the tagged binary. Run one drill on the installed copy. Only then is the phase done.
+
+## 8. The digest
+
+The digest sends the rows of one role as one grouped message, when a timing rule says so. It is off
+until the home has a `digest.json`. Files to install are in [`templates/digest/`](../templates/digest).
+
+What changes while it is on:
+
+- `deliver` and a cold rotation leave the queued rows of that role to the digest job. A reply that the
+  role awaits, and an open ask that a new holder has not seen, still go by `deliver`.
+- A row is `delivered` when a digest that printed it left, and `closed` when its item closed first.
+- The plain stop of a coordinator that reports to the role becomes one `report` row.
+- A turn of the holder keeps digests back up to the hold ceiling (below).
+- `answer` by the holder closes the digest item of the ask. `--keep-open` keeps it, `--closes IDS`
+  closes other items.
+
+The timing is the home `wake-table.json`, the same one `deliver` reads. The three `max_wait` rows
+(`report`, `notification`, `answer`) therefore make those kinds ride for every role.
+
+### The hold ceiling
+
+`hold_max` in `digest.json` is optional and is read for the digest role only. It covers its digests and
+its watch lines. Every other role keeps the `hold_max` of the wake table.
+
+| `hold_max` | What happens in a long turn | What it costs |
+|---|---|---|
+| unset (public default: the wake table, 2 h) | after the ceiling, digests are sent into the turn | the holder gets several digests that it reads only at the end of the turn, and the one second call of an ask can be spent there |
+| a duration, such as `"6h"` | the same, later | a blocker waits that long |
+| `"none"` | nothing is sent until the turn ends | a blocker waits as long as the turn. A turn state stuck at busy holds everything, the fallback too, and the signal for it is the one held alert of a fast item, in the log of the job |
+
+The maintainers' own install takes `"none"`. `deliver` does not read this key: the rows that the digest
+leaves to it, and its `hold-ceiling` alarm, keep the time of the wake table.
+
+### Install
+
+Needed first: something must run `rolekit tick` on a schedule. The two job files do not. A delegated
+coordinator that stops with no report is told by `tick` only, not by the digest job.
+
+1. Check the store: `rolekit status`. The role must have a holder, and its scope must be the scope of
+   the rows: a row of another scope is refused, as by `deliver`.
+2. Copy `wake-table.json` to `$ROLEKIT_HOME/`. If the home has one, add the three `max_wait` rows to it.
+3. Copy `digest.json` to `$ROLEKIT_HOME/`. Set `role` to the role key, and `repos` to the task names
+   that stand for a repository.
+4. In both `.plist` files replace `@ROLEKIT_BIN@`, `@ROLEKIT_HOME@` and `@PATH@` (the directories of
+   `paseo` and `gh`; the files add the system directories, which `launchd` does not give a job). Copy
+   them to `$HOME/Library/LaunchAgents/`.
+5. `mkdir -p "$ROLEKIT_HOME/digest"`
+6. `launchctl bootstrap gui/$(id -u) "$HOME/Library/LaunchAgents/rolekit-digest-tick.plist"`, and the same
+   for the fallback file.
+7. Check the job in its own environment. A run by hand has the `PATH` of your shell and proves nothing.
+   With the holder idle, and from a shell that is not a session:
+   1. Write a one-line file and queue it: `rolekit send --to-role <role> --payload <file>`. It prints
+      `row <N>`.
+   2. `launchctl kickstart gui/$(id -u)/rolekit.digest.tick`
+   3. Read `$ROLEKIT_HOME/digest/tick.log`: it must hold no error from `paseo`.
+   4. `sqlite3 -readonly "$ROLEKIT_HOME/rolekit.db" "SELECT status FROM messages WHERE id = <N>"` must
+      print `delivered`. If it does not, undo the install (below) and fix `@PATH@`.
+
+### Undo
+
+1. `launchctl bootout gui/$(id -u)/rolekit.digest.tick`, and the same for `rolekit.digest.fallback`.
+2. Remove `$ROLEKIT_HOME/digest.json`. The next `deliver` sends every row that is still `queued`.
+3. Put the old `wake-table.json` back.
+
+### Limits
+
+- A `paseo send` that passes its time limit (150 s) is repeated under the same id. The job first
+  looks for the text in the transcript of the holder. The holder can still get that digest twice when
+  it has no Claude transcript, or when `paseo` still holds the message for the end of a turn.
+- An alarm for the owner is only printed, into the log of the job, and counts as raised. Read that
+  log, or send it to a channel that reaches the owner.
+- A coordinator that `send` delegated, with an order that no report covers, gets no "stopped" line,
+  also while it waits for its own child. Without a scheduled `rolekit tick` nothing tells its stop.
+- The digest role holds one scope. A row of another scope is refused.
+- Only Claude transcripts are read. A session of another provider raises no open-call and no
+  unanswered-prompt alert, and its stops do not reach the digest.
+- The job calls no model: items are grouped by code.

@@ -109,6 +109,10 @@ pub trait MessageStore {
     fn enqueue(&self, m: Message) -> Message;
     fn get(&self, id: u64) -> Option<Message>;
     /// Rows for the role key that are `queued` or `delivered`: the ones a new holder must receive.
+    /// The row is left to the digest job of its role: rotation does not send it.
+    fn of_the_digest(&self, _m: &Message) -> bool {
+        false
+    }
     fn open_for(&self, to_role: &str) -> Vec<Message>;
     /// `delivered`, with a delivery record for the lease that now holds the role (`MSG-1`).
     fn mark_delivered(&self, m: &Message, to: &Lease);

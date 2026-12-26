@@ -1,17 +1,24 @@
 //! The ledger part of `tick`: `stopped-no-report` rows (MSG-5) and the overdue alarm (MSG-4).
 //! One alarm for each episode: the row remembers that it alarmed.
 use super::verbs::{NewMsg, enqueue};
-use super::{Ledger, db};
+use super::wake::{self, TimingTable};
+use super::{Ledger, db, stall};
 use crate::clock;
 use crate::error::Res;
 use crate::leases;
 use crate::runner::Agent;
 use rusqlite::params;
 
-/// Returns the alarm lines this tick raised.
+/// Returns the alarm lines this tick raised, under the neutral timing table.
 pub fn tick(l: &Ledger) -> Res<Vec<String>> {
+    tick_with(l, &TimingTable::neutral())
+}
+
+/// `tick` under a timing table: the same lines, plus A3 (a wait-for cycle is broken).
+pub fn tick_with(l: &Ledger, table: &TimingTable) -> Res<Vec<String>> {
+    crate::spawn::reserve::purge_expired(l.conn, l.now)?;
     let mut lines = Vec::new();
-    stopped_no_report(l)?;
+    stopped_no_report(l, table)?;
     let mut st = l
         .conn
         .prepare(
@@ -37,47 +44,228 @@ pub fn tick(l: &Ledger) -> Res<Vec<String>> {
             lines.push(format!("ALARM ask-overdue ASK-{id}"));
         }
     }
+    lines.extend(break_cycles(l, table)?);
     Ok(lines)
 }
 
-/// A child whose session ended with no `report` of its generation gets one `stopped-no-report`
-/// row to its `reply_to_role`. The idempotency key makes a repeat tick insert nothing.
-fn stopped_no_report(l: &Ledger) -> Res<()> {
+/// W3: a child whose session ended, or whose turn the ledger records as idle or closed while
+/// nothing will move it (`stall`), with no `report` that covers its newest order, gets one
+/// `stopped-no-report` row to its `reply_to_role`. The idempotency key makes a repeat tick insert
+/// nothing: one alarm for each holder (generation) and order, so a new holder that stalls on the
+/// same order is told again. More new
+/// rows for one owner in one tick than `burst_max` fold into one alarm: the extra rows are recorded
+/// `closed`, and the payload of the alarm names every stalled child.
+fn stopped_no_report(l: &Ledger, table: &TimingTable) -> Res<()> {
+    let mut fresh: Vec<(leases::Lease, String)> = Vec::new();
     for lease in leases::active_children(l.conn)? {
         let session = lease
             .holder_session_id
             .as_deref()
             .expect("an active lease has a holder");
-        if matches!(l.runner.inspect(session)?, Agent::Live) {
+        let role = lease.role_key.as_str();
+        let first = stall::tenure(l.conn, role, lease.generation)?;
+        let ended = !matches!(l.runner.inspect(session)?, Agent::Live)
+            || (matches!(
+                wake::recorded(l, role)?,
+                Some(wake::Busy::Idle | wake::Busy::Closed)
+            ) && !stall::excused(l, table, &lease, first)?);
+        if !ended {
             continue;
         }
-        let reported: i64 = l
-            .conn
-            .query_row(
-                "SELECT COUNT(*) FROM messages WHERE kind = 'report' AND from_role = ?1 AND generation = ?2",
-                params![lease.role_key, lease.generation],
-                |r| r.get(0),
-            )
-            .map_err(db)?;
-        if reported > 0 {
+        let order = stall::newest_order(l.conn, role, &lease.scope, first)?;
+        if stall::covered(l.conn, role, first, order.as_ref(), false)? {
             continue;
         }
-        let key = format!("stopped-no-report:{}:{}", lease.role_key, lease.generation);
+        let key = match &order {
+            Some((id, _)) => format!("stopped-no-report:{role}:{}:order-{id}", lease.generation),
+            None => format!("stopped-no-report:{role}:{}", lease.generation),
+        };
+        if super::verbs::find_by_idempotency_key(l, &key)?.is_some() {
+            continue;
+        }
+        fresh.push((lease, key));
+    }
+    // One transaction: a `closed` row and the alarm that names it stand or fall together.
+    l.conn.execute_batch("BEGIN IMMEDIATE").map_err(db)?;
+    let wrote = write_stalls(l, table, &fresh);
+    l.conn
+        .execute_batch(if wrote.is_ok() { "COMMIT" } else { "ROLLBACK" })
+        .map_err(db)?;
+    wrote
+}
+
+/// One row for each stalled child, and one alarm for each owner past `burst_max`.
+fn write_stalls(l: &Ledger, table: &TimingTable, fresh: &[(leases::Lease, String)]) -> Res<()> {
+    let mut by_owner: std::collections::BTreeMap<&str, Vec<&(leases::Lease, String)>> =
+        Default::default();
+    for f in fresh {
+        let owner = f.0.reply_to_role.as_deref().unwrap_or_default();
+        by_owner.entry(owner).or_default().push(f);
+    }
+    for (owner, stalls) in by_owner {
+        // The alarm's payload first: with no payload to name them, the extra rows stay `queued`.
+        let burst = (stalls.len() > table.burst_max).then(|| {
+            let (lease, key) = stalls[table.burst_max];
+            let path = burst_payload(l, key, &stalls);
+            if let Err(e) = &path {
+                l.events.record("alarm_raised", &lease.scope, &e.msg);
+            }
+            (lease, key, path.ok())
+        });
+        let fold = burst.as_ref().is_some_and(|b| b.2.is_some());
+        for (i, (lease, key)) in stalls.iter().enumerate() {
+            enqueue(
+                l,
+                NewMsg {
+                    kind: "stopped-no-report",
+                    from_role: &lease.role_key,
+                    to_role: lease.reply_to_role.as_deref(),
+                    reply_to_role: lease.reply_to_role.as_deref(),
+                    spawned_by_role: lease.spawned_by_role.as_deref(),
+                    scope: &lease.scope,
+                    generation: lease.generation,
+                    status: if i < table.burst_max || !fold {
+                        "queued"
+                    } else {
+                        "closed"
+                    },
+                    idempotency_key: Some(key),
+                    ..NewMsg::default()
+                },
+            )?;
+        }
+        let Some((lease, key, path)) = burst else {
+            continue;
+        };
+        let akey = format!("burst:{key}");
         enqueue(
             l,
             NewMsg {
-                kind: "stopped-no-report",
-                from_role: &lease.role_key,
-                to_role: lease.reply_to_role.as_deref(),
-                reply_to_role: lease.reply_to_role.as_deref(),
-                spawned_by_role: lease.spawned_by_role.as_deref(),
+                kind: "alarm",
+                from_role: owner,
+                to_role: Some(owner),
                 scope: &lease.scope,
                 generation: lease.generation,
                 status: "queued",
-                idempotency_key: Some(&key),
+                payload_path: path.as_deref(),
+                idempotency_key: Some(&akey),
                 ..NewMsg::default()
             },
         )?;
     }
     Ok(())
+}
+
+/// The payload of a burst alarm: the count and every stalled child of this tick. It sits beside the
+/// store file; a store in memory has none and uses the temp directory.
+fn burst_payload(l: &Ledger, key: &str, stalls: &[&(leases::Lease, String)]) -> Res<String> {
+    let dir = l
+        .conn
+        .path()
+        .filter(|p| !p.is_empty())
+        .and_then(|p| std::path::Path::new(p).parent())
+        .map_or_else(
+            || std::env::temp_dir().join(format!("rolekit-alarms-{}", std::process::id())),
+            |d| d.join("alarms"),
+        );
+    let name: String = key
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect();
+    let path = dir.join(format!("burst-{name}.txt"));
+    let mut text = format!("stopped-no-report {}\n", stalls.len());
+    for (lease, _) in stalls {
+        text.push_str(&format!(
+            "{} generation={}\n",
+            lease.role_key, lease.generation
+        ));
+    }
+    std::fs::create_dir_all(&dir)
+        .and_then(|()| std::fs::write(&path, text))
+        .map_err(|e| crate::error::Fail {
+            code: crate::error::ERR,
+            msg: format!("{}: {e}", path.display()),
+        })?;
+    Ok(path.to_string_lossy().into_owned())
+}
+
+/// A3: the wait-for graph. An edge is an open one-way ask, from the asker to the role it waits on.
+/// A held row is no wait. A busy holder whose own ask leads, ask by ask, to the sender of a held
+/// row waits for that row and holds it with its turn: it is delivered now, with one alarm for the
+/// episode (a retry after a failed send raises none).
+fn break_cycles(l: &Ledger, table: &TimingTable) -> Res<Vec<String>> {
+    let queued = super::deliver::queued_rows(l)?;
+    let ok = wake::allowed(l, table, &queued)?;
+    let held: Vec<&super::verbs::Msg> = queued.iter().filter(|m| !ok.contains(&m.id)).collect();
+    if held.is_empty() {
+        return Ok(vec![]);
+    }
+    let mut st = l
+        .conn
+        .prepare(
+            "SELECT from_role, to_role FROM messages WHERE kind = 'ask' AND door = 'one-way'
+             AND status IN ('queued','delivered','acked') AND to_role IS NOT NULL",
+        )
+        .map_err(db)?;
+    let edges: Vec<(String, String)> = st
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+        .map_err(db)?
+        .collect::<Result<_, _>>()
+        .map_err(db)?;
+    let mut lines = Vec::new();
+    let mut release = std::collections::BTreeSet::new();
+    for m in &held {
+        let (from, to) = (m.from_role.as_str(), m.to_role.as_deref().expect("target"));
+        if from != to && wake::state(l, to)?.is_busy() && reaches(&edges, to, from) {
+            release.insert(m.id);
+        }
+    }
+    if release.is_empty() {
+        return Ok(lines);
+    }
+    for id in &release {
+        let first = l
+            .conn
+            .execute(
+                "UPDATE messages SET held_alarm_at = ?2 WHERE id = ?1 AND held_alarm_at IS NULL",
+                params![id, l.now_text()],
+            )
+            .map_err(db)?;
+        if first > 0 {
+            let scope = held
+                .iter()
+                .find(|m| m.id == *id)
+                .map(|m| m.scope.clone())
+                .unwrap_or_default();
+            l.events
+                .record("alarm_raised", &scope, &format!("wait-cycle ROW-{id}"));
+            lines.push(format!("ALARM wait-cycle ROW-{id}"));
+        }
+    }
+    let d = super::deliver::deliver_only(l, &release)?;
+    lines.extend(d.alarms);
+    lines.extend(d.refused);
+    lines.extend(d.failed);
+    Ok(lines)
+}
+
+/// Whether `goal` is reachable from `start` along `edges`.
+fn reaches(edges: &[(String, String)], start: &str, goal: &str) -> bool {
+    let mut seen = std::collections::BTreeSet::new();
+    let mut todo = vec![start.to_string()];
+    while let Some(n) = todo.pop() {
+        if n == goal {
+            return true;
+        }
+        if !seen.insert(n.clone()) {
+            continue;
+        }
+        todo.extend(
+            edges
+                .iter()
+                .filter(|(a, _)| *a == n)
+                .map(|(_, b)| b.clone()),
+        );
+    }
+    false
 }

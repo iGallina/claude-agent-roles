@@ -516,6 +516,11 @@ pub fn dispatch(cmd: &str, rest: &[String], home: &Path) -> Option<Res<i32>> {
             let i = gather_with_runner(home, runner.as_ref(), runner.capabilities(), repo_head())?;
             let blocked = i.store_mode.is_some_and(|m| m & 0o077 != 0);
             print!("{}", render(&i));
+            if std::env::var(crate::runner::RUNNER_VAR).as_deref() == Ok("paseo")
+                && let Err(e) = crate::runner::spawn_settings()
+            {
+                println!("spawn setting: {}", e.msg);
+            }
             Ok(if blocked { NONE } else { 0 })
         })()),
         "status" if rest.is_empty() => {

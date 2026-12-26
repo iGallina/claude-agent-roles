@@ -1,0 +1,81 @@
+{
+ "config": {
+  "repos": {
+   "widgets": "example-org/widgets"
+  }
+ },
+ "rows": [
+  {
+   "id": "m1",
+   "at": 1700000100.0,
+   "from": "worker-a",
+   "scope": "alpha",
+   "task": "widgets#7",
+   "kind": "blocked",
+   "result": null,
+   "text": "Publish step waits",
+   "path": "/store/payloads/m1.md",
+   "from_tick": 0
+  },
+  {
+   "id": "m2",
+   "at": 1700000100.0,
+   "from": "worker-a",
+   "scope": "beta",
+   "task": "widgets PR #8",
+   "kind": "blocked",
+   "result": null,
+   "text": "Merge step waits",
+   "path": "/store/payloads/m2.md",
+   "from_tick": 0
+  }
+ ],
+ "ticks": [
+  1700000100.0,
+  1700000400.0,
+  1700000700.0,
+  1700001000.0,
+  1700001300.0,
+  1700001600.0,
+  1700001900.0,
+  1700002200.0,
+  1700002500.0,
+  1700002800.0,
+  1700003100.0,
+  1700003400.0,
+  1700003700.0
+ ],
+ "busy": [
+  [
+   1700000100.0,
+   1700001900.0
+  ]
+ ],
+ "model": null,
+ "actions": [
+  {
+   "tick": 1,
+   "act": "pr",
+   "reference": "example-org/widgets#7",
+   "state": "OPEN"
+  },
+  {
+   "tick": 2,
+   "act": "pr",
+   "reference": "example-org/widgets#7",
+   "state": "MERGED"
+  },
+  {
+   "tick": 2,
+   "act": "pr",
+   "reference": "example-org/widgets#8",
+   "state": "MERGED"
+  }
+ ],
+ "expected": [
+  {
+   "at": 1700001900.0,
+   "text": "Digest: 1 item(s). Full list: digest/current.md\nNow:\n- [blocked] widgets PR #8 (beta) \u2192 Merge step waits \u00b7 https://github.com/example-org/widgets/pull/8 \u00b7 id item-1\n"
+  }
+ ]
+}

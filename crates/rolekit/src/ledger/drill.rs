@@ -24,7 +24,16 @@ pub fn command(rest: &[String]) -> Res<i32> {
             }
             Ok(OK)
         }
-        _ => fail(USAGE, "usage: rolekit drill lost-reply"),
+        [name] if name == "deadlock-parent-child" => {
+            for l in deadlock_parent_child()? {
+                println!("{l}");
+            }
+            Ok(OK)
+        }
+        _ => fail(
+            USAGE,
+            "usage: rolekit drill lost-reply | deadlock-parent-child",
+        ),
     }
 }
 
@@ -269,4 +278,123 @@ fn tempdir() -> Res<std::path::PathBuf> {
         msg: e.to_string(),
     })?;
     Ok(p)
+}
+
+/// `rolekit drill deadlock-parent-child`: the parent runs a turn and waits for its child's reply; the
+/// reply is held by the parent's own turn; a sibling's report is held too. `tick` breaks the cycle:
+/// the reply is delivered, the sibling's row is not (0 interruptions of unrelated rows).
+pub fn deadlock_parent_child() -> Res<Vec<String>> {
+    use super::wake::{self, Busy, TimingTable};
+    let conn = open_test_db();
+    let fake = Fake::in_memory();
+    let (roster, events) = (TestRoster::standard(), MemEvents::default());
+    let l = Ledger {
+        conn: &conn,
+        now: T0,
+        roster: &roster,
+        door: &TestDoor,
+        admission: &AllowAll,
+        events: &events,
+        runner: &fake,
+    };
+    let now = clock::rfc3339(T0);
+    let bind = |key: &str, parent: Option<&str>| -> Res<leases::Lease> {
+        let id = fake.spawn(&[])?;
+        leases::bind(
+            &conn,
+            &Bind {
+                role_key: key,
+                session_id: &id,
+                spawned_by_role: parent,
+                reply_to_role: parent,
+                scope: SCOPE,
+            },
+            &now,
+        )
+    };
+    bind("am+x", None)?;
+    bind("pm+x", Some("am+x"))?;
+    let kid = bind("worker+a", Some("pm+x"))?;
+    bind("worker+b", Some("pm+x"))?;
+    let mut steps = vec!["step 1 ok".to_string()];
+
+    // 2. The parent asks the child and runs on; the child's report and the sibling's alarm queue.
+    let spec: AskSpec = serde_json::from_str(
+        r#"{"options":[{"label":"l","effect":"deploy","undo":null}],"recommended":0}"#,
+    )
+    .map_err(|e| Fail {
+        code: ERR,
+        msg: e.to_string(),
+    })?;
+    let (ask, _) = {
+        let pm = leases::active(&conn, "pm+x")?.expect("pm bound");
+        verbs::ask(&l, &Caller::Session(pm), &spec, None, None)?
+    };
+    check(
+        ask.door.as_deref() == Some("one-way"),
+        "step 2: the ask is one-way",
+    )?;
+    conn.execute(
+        "UPDATE messages SET status = 'acked', from_role = 'pm+x', to_role = 'worker+a' WHERE id = ?1",
+        [ask.id],
+    )
+    .map_err(super::db)?;
+    wake::set_state(&l, "pm+x", Busy::Running)?;
+    // The child's report carries no link to the ask (A1 would pass a linked reply at once).
+    let reply = verbs::enqueue(
+        &l,
+        verbs::NewMsg {
+            kind: "report",
+            from_role: &kid.role_key,
+            to_role: Some("pm+x"),
+            scope: SCOPE,
+            generation: kid.generation,
+            status: "queued",
+            report_state: Some("DONE"),
+            ..verbs::NewMsg::default()
+        },
+    )?;
+    let other = verbs::enqueue(
+        &l,
+        verbs::NewMsg {
+            kind: "notification",
+            from_role: "worker+b",
+            to_role: Some("pm+x"),
+            scope: SCOPE,
+            generation: 1,
+            status: "queued",
+            ..verbs::NewMsg::default()
+        },
+    )?;
+    let table = TimingTable::neutral();
+    check(
+        deliver::deliver_with(&l, &table)?.delivered.is_empty(),
+        "step 3: a running parent is not interrupted",
+    )?;
+    steps.push("step 3 ok".into());
+
+    // 4. One tick: one alarm, the reply delivered, the unrelated row still held.
+    let lines = tick::tick_with(&l, &table)?;
+    check(
+        lines == vec![format!("ALARM wait-cycle ROW-{}", reply.id)],
+        "step 4: one alarm for the cycle",
+    )?;
+    check(
+        verbs::get(&l, reply.id)?.is_some_and(|m| m.status == "delivered"),
+        "step 4: the reply is delivered",
+    )?;
+    check(
+        verbs::get(&l, other.id)?.is_some_and(|m| m.status == "queued"),
+        "step 4: the unrelated row is not delivered",
+    )?;
+    steps.push("step 4 ok".into());
+
+    // 5. The next tick raises nothing.
+    check(
+        tick::tick_with(&l, &table)?.is_empty(),
+        "step 5: no second alarm",
+    )?;
+    steps.push("step 5 ok".into());
+    steps.push("deadlock-parent-child: ok".into());
+    Ok(steps)
 }

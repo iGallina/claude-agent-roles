@@ -138,6 +138,7 @@ fn cmd_spawn(rest: &[String], home: &Path) -> Res<i32> {
     let mut origin_path: Option<PathBuf> = None;
     let mut roster_path: Option<PathBuf> = None;
     let mut re: Option<i64> = None;
+    let mut reply_to: Option<String> = None;
 
     let mut it = rest.iter();
     while let Some(arg) = it.next() {
@@ -153,6 +154,7 @@ fn cmd_spawn(rest: &[String], home: &Path) -> Res<i32> {
                 })?);
             }
             "--scope" => scope = Some(next_val("--scope", &mut it)?.to_string()),
+            "--reply-to" => reply_to = Some(next_val("--reply-to", &mut it)?.to_string()),
             "--pool" => pool = Some(next_val("--pool", &mut it)?.to_string()),
             "--brief" => brief_path = Some(PathBuf::from(next_val("--brief", &mut it)?)),
             "--origin" => origin_path = Some(PathBuf::from(next_val("--origin", &mut it)?)),
@@ -240,6 +242,7 @@ fn cmd_spawn(rest: &[String], home: &Path) -> Res<i32> {
         brief_text,
         operator_origin,
         re,
+        reply_to,
         now_secs,
         briefs_dir: home.join("briefs"),
     };
@@ -419,6 +422,7 @@ fn cmd_pool(rest: &[String], home: &Path) -> Res<i32> {
         }
         "list" => {
             let json_mode = args.iter().any(|a| a == "--json");
+            let _ = crate::spawn::reserve::purge_expired(&conn, clock::now_secs()?);
             let pools = list_pools(&conn)?;
             // H-02 (scope part): a session sees only the pools it may use; the operator sees all.
             let pools = match env_session() {

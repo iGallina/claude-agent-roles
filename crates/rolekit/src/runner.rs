@@ -2,13 +2,17 @@
 //! The fake keeps its agents in memory; with a path it also persists them, so separate CLI runs
 //! share one world.
 pub use crate::adapters::{Capabilities, Inspected, Obs, SpawnSpec};
+use crate::digest::watch::SessionView;
 use crate::error::{DRIFT, Res, fail};
+use crate::ledger::wake::Busy;
 use crate::store::write_atomic;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Mutex;
 
+/// In the message of a send that passed its time limit: the text may have arrived.
+pub const TIMED_OUT: &str = "send timed out";
 pub const RUNNER_VAR: &str = "ROLEKIT_RUNNER";
 const FAKE_FILE: &str = "fake-runner.json";
 
@@ -39,6 +43,25 @@ pub trait Runner {
     fn list(&self, labels: &[String]) -> Res<Vec<String>>;
     /// Archive a session. Archiving an archived session is not an error.
     fn archive(&self, id: &str) -> Res<()>;
+    /// Archive a session that a failed spawn or rotation just started: it may be running.
+    fn discard(&self, id: &str) -> Res<()> {
+        self.archive(id)
+    }
+    /// `(session, turn state)` of each session the runner can see in one read. A runner that
+    /// cannot tell returns nothing: the recorded state stays.
+    fn turn_states(&self) -> Res<Vec<(String, Busy)>> {
+        Ok(vec![])
+    }
+    /// What the watch rules read of a session; `None`: this runner cannot say.
+    fn view(&self, id: &str) -> Res<Option<SessionView>> {
+        let _ = id;
+        Ok(None)
+    }
+    /// Whether `text` reached the session at or after `since`; `None`: this runner cannot say.
+    fn landed(&self, id: &str, text: &str, since: f64) -> Res<Option<bool>> {
+        let _ = (id, text, since);
+        Ok(None)
+    }
     /// State of one session.
     fn inspect(&self, id: &str) -> Res<Agent>;
     /// Detailed session state: context size, turn health, open prompt age, labels (SPEC Section 13 call 4).
@@ -90,6 +113,9 @@ struct Rec {
     /// Age in seconds of an open permission prompt, if any (PRE-2).
     #[serde(default)]
     open_prompt_age_secs: Option<u64>,
+    /// A turn is in progress: a plain archive is refused, `discard` is not.
+    #[serde(default)]
+    running: bool,
 }
 
 impl Default for Rec {
@@ -103,6 +129,7 @@ impl Default for Rec {
             spec: None,
             turn_healthy: true,
             open_prompt_age_secs: None,
+            running: false,
         }
     }
 }
@@ -130,6 +157,9 @@ struct World {
     agents: BTreeMap<String, Rec>,
     #[serde(default)]
     events: Vec<FakeEvent>,
+    /// What `view` returns for a session; a test sets it.
+    #[serde(default)]
+    views: BTreeMap<String, SessionView>,
 }
 
 /// In-memory adapter. `Fake::in_memory()` for unit tests; `Fake::persisted(home)` for the CLI.
@@ -222,6 +252,20 @@ impl Fake {
             .unwrap_or_default()
     }
 
+    /// Test hook: the last turn of a session failed, or it can take a turn again.
+    pub fn set_turn_healthy(&self, id: &str, healthy: bool) -> Res<()> {
+        let mut w = self.world.lock().unwrap();
+        Fake::live(&mut w, id)?.turn_healthy = healthy;
+        self.save(&w)
+    }
+
+    /// Test hook: a turn of the session is in progress, or it ended.
+    pub fn set_running(&self, id: &str, running: bool) -> Res<()> {
+        let mut w = self.world.lock().unwrap();
+        Fake::live(&mut w, id)?.running = running;
+        self.save(&w)
+    }
+
     /// Record an event that `observe` will serve: `turn_failure`, `manual_archive`,
     /// `exit_no_report`, `permission_prompt` or `unsupported_model` (F-78).
     pub fn push_event(&self, kind: &str, session: &str) -> Res<()> {
@@ -289,6 +333,13 @@ impl Fake {
         self.save(&w)
     }
 
+    /// Sets what `view` returns for `id`.
+    pub fn set_view(&self, id: &str, view: SessionView) -> Res<()> {
+        let mut w = self.world.lock().unwrap();
+        w.views.insert(id.to_string(), view);
+        self.save(&w)
+    }
+
     fn save(&self, w: &World) -> Res<()> {
         let Some(dir) = &self.path else { return Ok(()) };
         std::fs::create_dir_all(dir).or_else(|e| fail(DRIFT, format!("{}: {e}", dir.display())))?;
@@ -309,6 +360,10 @@ impl Fake {
 }
 
 impl Runner for Fake {
+    fn view(&self, id: &str) -> Res<Option<SessionView>> {
+        Ok(self.world.lock().unwrap().views.get(id).cloned())
+    }
+
     fn spawn(&self, labels: &[String]) -> Res<String> {
         let mut w = self.world.lock().unwrap();
         w.next += 1;
@@ -379,7 +434,22 @@ impl Runner for Fake {
     fn archive(&self, id: &str) -> Res<()> {
         let mut w = self.world.lock().unwrap();
         match w.agents.get_mut(id) {
+            Some(r) if r.running && !r.archived => {
+                return fail(
+                    DRIFT,
+                    format!("agent {id} is running; a plain archive is refused"),
+                );
+            }
             Some(r) => r.archived = true,
+            None => return fail(DRIFT, format!("agent {id} not found")),
+        }
+        self.save(&w)
+    }
+
+    fn discard(&self, id: &str) -> Res<()> {
+        let mut w = self.world.lock().unwrap();
+        match w.agents.get_mut(id) {
+            Some(r) => (r.archived, r.running) = (true, false),
             None => return fail(DRIFT, format!("agent {id} not found")),
         }
         self.save(&w)
@@ -469,6 +539,14 @@ impl<A: crate::adapters::Adapter> AdapterRunner<A> {
 }
 
 impl<A: crate::adapters::Adapter> Runner for AdapterRunner<A> {
+    fn view(&self, id: &str) -> Res<Option<SessionView>> {
+        self.inner.view(id)
+    }
+
+    fn landed(&self, id: &str, text: &str, since: f64) -> Res<Option<bool>> {
+        self.inner.landed(id, text, since)
+    }
+
     fn spawn(&self, labels: &[String]) -> Res<String> {
         let mut lbls = labels.to_vec();
         if !lbls.iter().any(|l| l.starts_with("role=")) {
@@ -512,6 +590,10 @@ impl<A: crate::adapters::Adapter> Runner for AdapterRunner<A> {
         self.inner.archive(id)
     }
 
+    fn discard(&self, id: &str) -> Res<()> {
+        self.inner.discard(id)
+    }
+
     fn inspect(&self, id: &str) -> Res<Agent> {
         Ok(self.inner.inspect(id)?.state)
     }
@@ -531,6 +613,10 @@ impl<A: crate::adapters::Adapter> Runner for AdapterRunner<A> {
     fn capabilities(&self) -> Capabilities {
         self.inner.capabilities()
     }
+
+    fn turn_states(&self) -> Res<Vec<(String, Busy)>> {
+        self.inner.turn_states()
+    }
 }
 
 fn cli_cmd_from_env() -> Vec<String> {
@@ -541,6 +627,15 @@ fn cli_cmd_from_env() -> Vec<String> {
         Some(cmd) => vec!["sh".into(), "-c".into(), cmd],
         None => vec!["sleep".into(), "300".into()],
     }
+}
+
+/// The settings `spawn command` and `spawn timeout` of the `paseo` adapter, from the environment.
+pub fn spawn_settings() -> Res<(Vec<String>, std::time::Duration)> {
+    let var = |name: &str| std::env::var(name).ok();
+    Ok((
+        crate::adapters::paseo::parse_spawn_command(var("ROLEKIT_SPAWN_COMMAND").as_deref())?,
+        crate::adapters::paseo::parse_spawn_timeout(var("ROLEKIT_SPAWN_TIMEOUT_SECS").as_deref())?,
+    ))
 }
 
 /// The adapter named by `ROLEKIT_RUNNER`: `fake` (default), `cli`, or `paseo` (`F-66`).
@@ -559,7 +654,16 @@ pub fn from_env(home: &std::path::Path) -> Res<Box<dyn Runner>> {
                 .ok()
                 .filter(|s| !s.trim().is_empty())
                 .unwrap_or_else(|| "paseo".into());
-            let daemon = crate::adapters::paseo::ShellDaemon::new(&bin);
+            let daemon =
+                crate::adapters::paseo::ShellDaemon::with_state(&bin, &home.join("paseo-events"))
+                    .with_lease_lookup(crate::wiring::lease_lookup(home));
+            // A bad setting stops a spawn only: `run` returns it, and `doctor` names it.
+            let daemon = match spawn_settings() {
+                Ok((command, limit)) => {
+                    daemon.with_spawn_command(command).with_spawn_timeout(limit)
+                }
+                Err(e) => daemon.with_spawn_setting_error(e.msg),
+            };
             let adapter = crate::adapters::paseo::PaseoAdapter::with_home(
                 daemon,
                 BTreeMap::new(),
@@ -572,6 +676,12 @@ pub fn from_env(home: &std::path::Path) -> Res<Box<dyn Runner>> {
             format!("{RUNNER_VAR}={other:?}: unknown adapter (valid: fake, cli, paseo)"),
         ),
     }
+}
+
+/// What a refusal says when the cleanup of `session` failed: the operator must stop it.
+pub fn still_live(session: &str, cleanup: Res<()>) -> Option<String> {
+    let e = cleanup.err()?;
+    Some(format!("the session {session} is still live: {}", e.msg))
 }
 
 #[cfg(test)]
@@ -589,6 +699,17 @@ mod tests {
         assert!(crate::key::is_agent_id(&id));
         assert_eq!(f.inspect(&id).unwrap(), Agent::Live);
         assert_eq!(f.inspect(&fake_id(99)).unwrap(), Agent::NotFound);
+    }
+
+    #[test]
+    fn a_running_session_refuses_a_plain_archive_and_takes_a_forced_one() {
+        let f = Fake::in_memory();
+        let id = f.spawn(&l(&["role=task-worker"])).unwrap();
+        f.set_running(&id, true).unwrap();
+        assert!(f.archive(&id).is_err());
+        assert_eq!(f.inspect(&id).unwrap(), Agent::Live);
+        f.discard(&id).unwrap();
+        assert_eq!(f.inspect(&id).unwrap(), Agent::Archived);
     }
 
     #[test]
