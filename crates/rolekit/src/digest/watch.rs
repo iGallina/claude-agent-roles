@@ -2,7 +2,7 @@
 //! prompt that got no answer. Each is a rule over what the caller read.
 use super::engine::Engine;
 use super::text::{cut, flat};
-use super::{Host, Route};
+use super::{Alert, Host, Route};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -19,11 +19,10 @@ pub const PROMPT_WAIT: f64 = 180.0;
 /// A long subagent wait is normal.
 pub const SUBAGENT_TOOLS: [&str; 3] = ["Agent", "Task", "TaskOutput"];
 /// Waiting on the owner is not stuck.
-pub const QUESTION_TOOLS: [&str; 5] = [
+pub const QUESTION_TOOLS: [&str; 4] = [
     "AskUserQuestion",
     "ExitPlanMode",
     "ask_question",
-    "request_user_input",
     "request_user_input_async",
 ];
 
@@ -69,6 +68,19 @@ pub fn fallback(engine: &mut Engine, health: &mut Health, now: f64, host: &mut d
         .filter(|r| !r.delivered && !skip.contains(&&r.id) && !health.sent.contains(&r.id))
         .collect();
     if rows.is_empty() {
+        return;
+    }
+    if !host.has_holder() {
+        if !health.alarmed {
+            health.alarmed = host.alert(&Alert {
+                key: "digest-silent".into(),
+                title: format!("{} stopped", engine.config.name),
+                context: format!(
+                    "No good tick for {} min, and no single coordinator to receive the items.",
+                    silent as i64 / 60
+                ),
+            });
+        }
         return;
     }
     let batch = &rows[..rows.len().min(30)];
@@ -121,9 +133,10 @@ pub struct Coordinator {
     pub id: String,
     pub title: String,
     pub running: bool,
-    pub permissions: Vec<Permission>,
-    /// The unanswered tool calls of the current turn.
-    pub open_calls: Vec<OpenCall>,
+    /// `None`: the adapter could not say; never read as "none pending".
+    pub permissions: Option<Vec<Permission>>,
+    /// The unanswered tool calls of the current turn; `None`: the timeline was unreadable.
+    pub open_calls: Option<Vec<OpenCall>>,
     /// `None`: there is nobody above it, so the owner gets a card.
     pub supervisor: Option<String>,
 }
@@ -166,16 +179,39 @@ pub fn stuck(state: &mut Stuck, coordinators: &[Coordinator], now: f64) -> Vec<S
     for c in coordinators {
         // (key, start, limit, what)
         let mut found: Vec<(String, Option<f64>, f64, String)> = Vec::new();
-        for p in &c.permissions {
+        // What could not be read keeps its episodes, and so their clocks.
+        let (perm, tool) = (format!("perm:{}:", c.id), format!("tool:{}:", c.id));
+        let mut keep = |prefix: &str| {
+            let keys: Vec<String> = old
+                .keys()
+                .filter(|k| k.starts_with(prefix))
+                .cloned()
+                .collect();
+            for k in keys {
+                if let Some(e) = old.remove(&k) {
+                    state.episodes.insert(k, e);
+                }
+            }
+        };
+        let Some(permissions) = &c.permissions else {
+            keep(&perm);
+            keep(&tool);
+            continue;
+        };
+        if permissions.is_empty() && c.running && c.open_calls.is_none() {
+            keep(&tool);
+        }
+        for p in permissions {
             if !QUESTION_TOOLS.contains(&p.tool.as_str()) {
                 let key = format!("perm:{}:{}", c.id, p.id);
                 found.push((key, p.since, STUCK_PERMISSION, p.tool.clone()));
             }
         }
-        if c.permissions.is_empty() && c.running {
+        if permissions.is_empty() && c.running {
             let call = c
                 .open_calls
                 .iter()
+                .flatten()
                 .filter(|o| {
                     !SUBAGENT_TOOLS.contains(&o.tool.as_str())
                         && !QUESTION_TOOLS.contains(&o.tool.as_str())
@@ -315,7 +351,10 @@ pub fn unanswered(seen: &mut PromptAlerts, sessions: &[Session], now: f64) -> Ve
         for r in &s.records {
             match r {
                 Record::Prompt { id, at, text } => newest = Some((id, *at, text)),
-                Record::Answer { .. } => newest = None,
+                Record::Answer { .. } => {
+                    newest = None;
+                    due.clear();
+                }
                 Record::Blocked {
                     id, text, reason, ..
                 } => due.push((id, text, reason)),
@@ -333,7 +372,7 @@ pub fn unanswered(seen: &mut PromptAlerts, sessions: &[Session], now: f64) -> Ve
         }
         for (id, text, reason) in due {
             let key = format!("{}:{id}", s.id);
-            if seen.sent.contains(&key) {
+            if seen.sent.contains(&key) || out.iter().any(|a: &PromptAlert| a.key == key) {
                 continue;
             }
             let first = cut(text.lines().next().unwrap_or(""), 120);

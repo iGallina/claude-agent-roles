@@ -2,9 +2,10 @@
 //! rule says so. One row per message; rows are grouped when the text is rendered. Code decides
 //! grouping, timing and closing. A model is an optional function code calls before any lock.
 //!
-//! This is the one place that reads payload text, and it reads it only to render a line and to find
-//! a link. Text never changes a receiver, a door or a ledger transition (GEN-7), and no store row
-//! holds it (STO-4).
+//! This is the one place that reads payload text: to render a line and to find a link. Text never
+//! changes a receiver or a door, and no store row holds it (STO-4). One effect goes further, as in
+//! the reference rules: a pull request link found in text names the merge that closes an item, and
+//! a closed item leaves the digest. GEN-7 covers ledger transitions; this state is apart from it.
 pub mod cli;
 pub mod close;
 pub mod engine;
@@ -154,6 +155,10 @@ pub struct Alert {
 pub trait Host {
     /// The holder is not in a turn. A failed lookup is not free.
     fn free(&mut self) -> bool;
+    /// One holder can receive. `false`: the fallback raises an owner card instead.
+    fn has_holder(&mut self) -> bool {
+        true
+    }
     fn send(&mut self, text: &str, route: Route) -> Result<(), String>;
     /// `false`: not raised, so it is tried again.
     fn alert(&mut self, alert: &Alert) -> bool;

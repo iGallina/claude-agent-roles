@@ -7,6 +7,7 @@ use std::collections::BTreeMap;
 pub struct Fake {
     pub busy: bool,
     pub fail_send: bool,
+    pub no_holder: bool,
     pub sends: Vec<(String, Route)>,
     pub alerts: Vec<Alert>,
     pub log: Vec<String>,
@@ -16,8 +17,11 @@ impl Host for Fake {
     fn free(&mut self) -> bool {
         !self.busy
     }
+    fn has_holder(&mut self) -> bool {
+        !self.no_holder
+    }
     fn send(&mut self, text: &str, route: Route) -> Result<(), String> {
-        if self.fail_send && route == Route::Inline {
+        if self.no_holder || (self.fail_send && route == Route::Inline) {
             return Err("adapter down".into());
         }
         self.sends.push((text.to_string(), route));

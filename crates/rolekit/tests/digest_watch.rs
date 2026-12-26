@@ -54,8 +54,8 @@ fn pm(open_call: Option<OpenCall>, permissions: Vec<Permission>) -> Coordinator 
         id: "pm-1".into(),
         title: "Project Manager".into(),
         running: true,
-        permissions,
-        open_calls: open_call.into_iter().collect(),
+        permissions: Some(permissions),
+        open_calls: Some(open_call.into_iter().collect()),
         supervisor: Some("am-1".into()),
     }
 }
@@ -98,7 +98,7 @@ fn a_question_to_the_owner_and_a_long_subagent_wait_are_not_stuck() {
     for tool in [
         "AskUserQuestion",
         "ExitPlanMode",
-        "request_user_input",
+        "request_user_input_async",
         "Agent",
         "Task",
     ] {
@@ -184,4 +184,81 @@ fn an_answered_prompt_and_a_running_session_give_none() {
     let a = unanswered(&mut seen, &[idle], T0 + 180.0);
     assert_eq!(a.len(), 1);
     assert!(a[0].text.contains("hello") && !a[0].text.contains("second line"));
+}
+
+#[test]
+fn an_unreadable_look_keeps_the_episode_and_its_clock() {
+    for broken in [
+        Coordinator {
+            permissions: None,
+            ..pm(None, vec![])
+        },
+        Coordinator {
+            open_calls: None,
+            ..pm(None, vec![])
+        },
+    ] {
+        let mut s = Stuck::default();
+        let mut alerts = vec![];
+        for i in 0..=8 {
+            let c = if i == 4 {
+                broken.clone()
+            } else {
+                pm(Some(call("Bash")), vec![])
+            };
+            let a = stuck(&mut s, &[c], T0 + f64::from(i) * 1.5 * MIN);
+            alerts.extend(a);
+        }
+        for i in 9..=11 {
+            alerts.extend(stuck(
+                &mut s,
+                &[pm(Some(call("Bash")), vec![])],
+                T0 + f64::from(i) * 1.5 * MIN,
+            ));
+        }
+        assert_eq!(
+            alerts.first().map(|a| a.key.as_str()),
+            Some("tool:pm-1:call-1"),
+            "16.5 minutes of one call"
+        );
+    }
+}
+
+#[test]
+fn a_silent_tick_with_nobody_to_receive_raises_one_owner_card() {
+    let mut r = Rig::new();
+    r.add(Some("a"), "report", "First");
+    r.host.no_holder = true;
+    let mut h = Health::default();
+    for i in 0..20 {
+        fallback(
+            &mut r.engine,
+            &mut h,
+            T0 + f64::from(i) * 2.0 * MIN,
+            &mut r.host,
+        );
+    }
+    assert!(r.host.sends.is_empty());
+    assert_eq!(r.host.alerts.len(), 1, "one card for the silence");
+}
+
+#[test]
+fn a_blocked_prompt_answered_later_is_not_raised_and_one_id_alerts_once() {
+    let mut seen = PromptAlerts::default();
+    let old = session(
+        false,
+        vec![
+            Record::blocked("p1", T0, "old", "operation blocked by hook"),
+            Record::answer(T0 + 5.0),
+        ],
+    );
+    assert!(unanswered(&mut seen, &[old], T0 + 600.0).is_empty());
+    let both = session(
+        false,
+        vec![
+            Record::prompt("p2", T0, "new"),
+            Record::blocked("p2", T0, "new", "operation blocked by hook"),
+        ],
+    );
+    assert_eq!(unanswered(&mut seen, &[both], T0 + 600.0).len(), 1);
 }
