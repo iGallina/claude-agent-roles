@@ -4,7 +4,9 @@ use super::admit::pool_now;
 use super::open::{cfg, insert_pending, open, side_file};
 use super::probe::{Heads, Probe, Raw, Status, Verdict, classify, read_verdict};
 use super::wake::{Target, Wake, wake_owner};
-use super::{Kind, MAX_FIX_ROUNDS, Next, Spec, Step, StepCfg, final_verdict_path, next};
+use super::{
+    Kind, MAX_FIX_ROUNDS, Next, Spec, Step, StepCfg, chain_role, final_verdict_path, next,
+};
 use crate::error::{ERR, Fail, Res};
 use crate::leases;
 use crate::ledger::{Ledger, db};
@@ -285,6 +287,14 @@ fn act(l: &Ledger, s: &Spec, step: &Step, raw: Raw, heads: &dyn Heads) -> Res<Op
         if let Some(id) = row {
             l.conn
                 .execute("UPDATE messages SET status = 'closed' WHERE id = ?1", [id])
+                .map_err(db)?;
+            // What this child's stall rows said is answered by the row that was read.
+            l.conn
+                .execute(
+                    "UPDATE messages SET status = 'closed' WHERE to_role = ?1 AND from_role = ?2
+                     AND kind = 'stopped-no-report' AND status = 'queued'",
+                    params![chain_role(&s.id), step.role_key],
+                )
                 .map_err(db)?;
         }
         if (accepted && status == Status::Done) || broken {

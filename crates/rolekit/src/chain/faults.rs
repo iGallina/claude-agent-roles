@@ -49,12 +49,9 @@ fn a_busy_store_is_retried_on_the_next_tick_and_is_no_chain_error() {
     w.conn.busy_timeout(Duration::from_millis(200)).unwrap();
     let other = crate::ledger::open(dir.path()).unwrap();
     other.execute_batch("BEGIN IMMEDIATE").unwrap();
-    let release = std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_millis(300));
-        other.execute_batch("COMMIT").unwrap();
-    });
+    // The lock is held for the whole tick: no timing decides the result.
     tick(&w.at(T0 + 2), &LedgerProbe, &Head::at("h")).unwrap();
-    release.join().unwrap();
+    other.execute_batch("COMMIT").unwrap();
     assert_eq!(
         (w.wakes(), w.n(QUEUED)),
         (0, 1),
@@ -346,4 +343,42 @@ fn chain_cancel_names_a_child_that_it_could_not_stop() {
         "{}",
         e.msg
     );
+}
+
+#[test]
+fn a_report_wins_over_an_older_stall_row_and_closes_it() {
+    let w = World::new();
+    start(&w.at(T0), &spec()).unwrap();
+    stalled(&w.at(T0 + 1));
+    report(&w.at(T0 + 2), "worker+c1", "DONE");
+    tick(&w.at(T0 + 3), &LedgerProbe, &Head::at("h")).unwrap();
+    assert_eq!((w.wakes(), w.n(REVIEWERS), w.n(QUEUED)), (0, 1, 0));
+}
+
+struct NoHead;
+impl Heads for NoHead {
+    fn head(&self, _: &str, _: &str) -> Res<String> {
+        Err(crate::error::Fail {
+            code: 1,
+            msg: "no head".into(),
+        })
+    }
+}
+
+#[test]
+fn an_error_that_meets_a_busy_store_is_still_printed() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut w = World::new();
+    w.conn = crate::ledger::open(dir.path()).unwrap();
+    let s = spec();
+    start(&w.at(T0), &s).unwrap();
+    let done = || Script::of(vec![good("DONE")]);
+    tick(&w.at(T0 + 1), &done(), &Head::at("h")).unwrap();
+    std::fs::write(&s.verdict_path, "VERDICT: APPROVE\nHEAD: h\n").unwrap();
+    w.conn.busy_timeout(Duration::from_millis(1)).unwrap();
+    let other = crate::ledger::open(dir.path()).unwrap();
+    other.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let lines = tick(&w.at(T0 + 2), &done(), &NoHead).unwrap();
+    other.execute_batch("COMMIT").unwrap();
+    assert_eq!(lines, ["ALARM chain c1: no head"]);
 }
