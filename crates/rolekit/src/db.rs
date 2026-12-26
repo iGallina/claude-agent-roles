@@ -38,6 +38,11 @@ pub const MIGRATIONS: &[(&str, &str)] = &[
         "ledger-waiting",
         "ALTER TABLE agent_state ADD COLUMN waiting INTEGER NOT NULL DEFAULT 0;",
     ),
+    // A holder whose turn ended in an error (`Busy::Errored`).
+    (
+        "ledger-errored",
+        "ALTER TABLE agent_state ADD COLUMN errored INTEGER NOT NULL DEFAULT 0;",
+    ),
     // Reserve, run, commit: a spawn or delegate reserves its key outside the runner call so the
     // wrapper never holds the store's write lock. A crash leaves a row that expires.
     (

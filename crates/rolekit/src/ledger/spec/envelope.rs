@@ -137,6 +137,7 @@ fn a_real_v01_store_migrates_with_its_door_triggers() {
             "ledger-envelope",
             "ledger-wake",
             "ledger-waiting",
+            "ledger-errored",
             "spawn-reservations",
             "chain",
         ]

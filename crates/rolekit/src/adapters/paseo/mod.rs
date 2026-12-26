@@ -944,7 +944,7 @@ fn session_of(labels: &[String]) -> Option<String> {
 /// The turn state of one `ls` row. An open permission prompt keeps the turn open, also when the
 /// status is already `idle` (a plan approval). `waitingOn` counts background work and awaited
 /// agents after the turn ended: it never makes a holder busy, and an idle holder with a count
-/// above 0 is `Waiting`. A turn that ended in `error` is not running. An unknown status says nothing.
+/// above 0 is `Waiting`. A turn that ended in `error` is `Errored`. An unknown status says nothing.
 fn turn_state(row: &serde_json::Value, prompts: &BTreeSet<String>) -> Option<(String, Busy)> {
     let id = row.get("id")?.as_str()?;
     let state = match row.get("status")?.as_str()? {
@@ -952,7 +952,8 @@ fn turn_state(row: &serde_json::Value, prompts: &BTreeSet<String>) -> Option<(St
         _ if prompts.contains(id) => Busy::Tool,
         "running" => Busy::Running,
         "idle" if row.get("waitingOn").and_then(|n| n.as_u64()).unwrap_or(0) > 0 => Busy::Waiting,
-        "idle" | "error" => Busy::Idle,
+        "idle" => Busy::Idle,
+        "error" => Busy::Errored,
         _ => return None,
     };
     let session = session_of(&parse_labels(row.get("labels"))).unwrap_or_else(|| id.into());

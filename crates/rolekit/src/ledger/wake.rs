@@ -157,6 +157,9 @@ pub enum Busy {
     /// Idle, with something it started still running (background work, an awaited agent). It is
     /// recorded as `idle` plus a mark: it holds no row, and W3 excuses it for a limited time.
     Waiting,
+    /// The turn ended in an error (a usage limit is one). It is recorded as `idle` plus a mark: the
+    /// holder is not running, and no row goes to it until it takes a turn again.
+    Errored,
     Closed,
 }
 
@@ -165,7 +168,7 @@ impl Busy {
         match self {
             Busy::Running => "running",
             Busy::Tool => "tool",
-            Busy::Idle | Busy::Waiting => "idle",
+            Busy::Idle | Busy::Waiting | Busy::Errored => "idle",
             Busy::Closed => "closed",
         }
     }
@@ -214,14 +217,15 @@ fn write_state(
     // `since` and the ceiling alarm live as long as the holder stays busy, or stays not busy.
     let same = "agent_state.generation = excluded.generation
                 AND (agent_state.state IN ('running','tool')) = (excluded.state IN ('running','tool'))
-                AND (agent_state.state = excluded.state OR excluded.state IN ('running','tool'))";
+                AND (agent_state.state = excluded.state OR excluded.state IN ('running','tool'))
+                AND agent_state.errored = excluded.errored";
     let written = conn
         .execute(
             &format!(
-                "INSERT INTO agent_state (role_key, state, since, generation, waiting)
-                 SELECT ?1,?2,?3,?4,?5 WHERE ?4 = {HOLDER}
+                "INSERT INTO agent_state (role_key, state, since, generation, waiting, errored)
+                 SELECT ?1,?2,?3,?4,?5,?6 WHERE ?4 = {HOLDER}
                  ON CONFLICT(role_key) DO UPDATE SET state = excluded.state, generation = excluded.generation,
-                   waiting = excluded.waiting,
+                   waiting = excluded.waiting, errored = excluded.errored,
                    since = CASE WHEN {same} THEN since ELSE excluded.since END,
                    hold_alarm_at = CASE WHEN {same} THEN hold_alarm_at END"
             ),
@@ -230,7 +234,8 @@ fn write_state(
                 state.name(),
                 clock::rfc3339(now),
                 generation,
-                state == Busy::Waiting
+                state == Busy::Waiting,
+                state == Busy::Errored
             ],
         )
         .map_err(db)?;
@@ -299,6 +304,29 @@ pub(crate) fn waits_on_its_own(l: &Ledger, table: &TimingTable, role: &str) -> R
         .is_some_and(|s| l.now - s < table.wait_excuse))
 }
 
+/// An `error` holder gets its alarm after this long.
+const ERROR_ALARM_SECS: i64 = 60 * 60;
+
+/// The start of the error stretch of the role's holder and whether its alarm was raised; `None`
+/// for a holder whose last turn did not end in an error.
+fn error_stretch(conn: &rusqlite::Connection, role: &str) -> Res<Option<(String, bool)>> {
+    conn.query_row(
+        &format!(
+            "SELECT since, hold_alarm_at IS NOT NULL FROM agent_state
+             WHERE role_key = ?1 AND errored = 1 AND generation = {HOLDER}"
+        ),
+        [role],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )
+    .optional()
+    .map_err(db)
+}
+
+/// Whether the holder's last turn ended in an error: nothing goes to it, however long it lasts.
+pub(crate) fn errored(conn: &rusqlite::Connection, role: &str) -> Res<bool> {
+    Ok(error_stretch(conn, role)?.is_some())
+}
+
 /// The state, its start and whether the ceiling alarm was raised, of the role's holder.
 pub(crate) fn entry(l: &Ledger, role: &str) -> Res<Option<(Busy, String, bool)>> {
     entry_of(l.conn, role)
@@ -325,7 +353,8 @@ fn entry_of(conn: &rusqlite::Connection, role: &str) -> Res<Option<(Busy, String
         .and_then(|(s, since, alarmed)| Busy::parse(&s).map(|b| (b, since, alarmed))))
 }
 
-/// A4: whether the holder's turn holds rows now. A busy stretch past `hold_max` holds nothing.
+/// A4: whether the holder's turn holds rows now. A busy stretch past `hold_max` holds nothing; an
+/// error holds with no limit.
 pub fn holds(l: &Ledger, table: &TimingTable, role: &str) -> Res<bool> {
     holds_at(l.conn, l.now, table, role)
 }
@@ -337,6 +366,9 @@ pub(crate) fn holds_at(
     table: &TimingTable,
     role: &str,
 ) -> Res<bool> {
+    if errored(conn, role)? {
+        return Ok(true);
+    }
     Ok(entry_of(conn, role)?.is_some_and(|(b, since, _)| {
         b.is_busy() && clock::parse_rfc3339(&since).is_some_and(|s| now - s < table.hold_max)
     }))
@@ -344,11 +376,18 @@ pub(crate) fn holds_at(
 
 /// The one alarm of a busy stretch that reached the ceiling: `true` the first time only.
 pub(crate) fn ceiling_alarm(l: &Ledger, table: &TimingTable, role: &str) -> Res<bool> {
-    let Some((b, _, false)) = entry(l, role)? else {
-        return Ok(false);
-    };
-    if !b.is_busy() || holds(l, table, role)? {
-        return Ok(false);
+    if let Some((since, alarmed)) = error_stretch(l.conn, role)? {
+        let due = clock::parse_rfc3339(&since).is_some_and(|s| l.now - s >= ERROR_ALARM_SECS);
+        if alarmed || !due {
+            return Ok(false);
+        }
+    } else {
+        let Some((b, _, false)) = entry(l, role)? else {
+            return Ok(false);
+        };
+        if !b.is_busy() || holds(l, table, role)? {
+            return Ok(false);
+        }
     }
     l.conn
         .execute(

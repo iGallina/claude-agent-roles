@@ -250,6 +250,10 @@ fn run_set(
         }
     }
     for (to, generation, ids) in batches {
+        // Every path ends here: an awaited reply and a released cycle wait for an `error` holder too.
+        if super::wake::errored(l.conn, &to)? {
+            continue;
+        }
         // Test-only fault (LSE-4): a retire between the lease read and the claim.
         if crate::clock::sandbox_env("ROLEKIT_FAULT_RETIRE_BEFORE_CLAIM")
             .is_some_and(|v| v == to.as_str())

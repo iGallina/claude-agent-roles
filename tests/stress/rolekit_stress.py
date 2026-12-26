@@ -334,20 +334,28 @@ def day_at(a, scale):
 def all_errors(a):
     """Every listed agent in `error` for two simulated hours (a usage limit)."""
     w = World(a, "errors", listed=20)
-    codes, into_error = [], 0
+    codes, into_error, alarms, waiting = [], 0, [], set()
     for i in range(24):
         w.now += 300
         w.status("error")
-        w.ingest(w.senders[i % 8], w.rng.choice(ROLES))
+        role = w.rng.choice(ROLES)
+        waiting.add(role)
+        w.ingest(w.senders[i % 8], role)
         before = len(w.receipts())
-        codes.append(w.run("deliver")[0])
+        code, stdout = w.run("deliver")[:2]
+        codes.append(code)
+        alarms += [line.split()[-1] for line in stdout.splitlines() if line.startswith("ALARM hold-ceiling ")]
         into_error += sum(r["state"] == "error" for r in w.receipts()[before:])
         if i % 4 == 3:
             codes.append(w.run("tick")[0])
     w.drain()
     reds = w.judge() + ([f"recover: {sum(c != 0 for c in codes)} calls exited non-zero"] if any(codes) else [])
+    if into_error:
+        reds.append(f"error: {into_error} rows were sent to a holder in error")
+    if sorted(alarms) != sorted(waiting):
+        reds.append(f"alarm: {sorted(alarms)} for the held roles {sorted(waiting)}")
     changed = len(stub.lines(w.stub, "mutations.jsonl"))
-    return reds, f"{into_error} of {len(w.accepted)} rows were sent to a holder in error; {changed} calls changed an agent"
+    return reds, f"{into_error} of {len(w.accepted)} rows were sent to a holder in error; {len(alarms)} hold alarms; {changed} calls changed an agent"
 
 
 def child_in_error(a):

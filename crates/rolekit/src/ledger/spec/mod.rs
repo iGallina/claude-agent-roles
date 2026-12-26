@@ -3,6 +3,7 @@ mod caller;
 mod claim;
 mod drill;
 mod envelope;
+mod errored;
 mod ingest;
 mod key;
 mod lease;
