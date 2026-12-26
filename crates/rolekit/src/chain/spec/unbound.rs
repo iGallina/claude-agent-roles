@@ -241,3 +241,20 @@ fn a_key_that_was_taken_after_the_start_starts_no_second_session() {
     assert_eq!(w.fake.wakes(), 1, "only the worker was started");
     assert_eq!((w.wakes(), w.n(PENDING), w.n(RESERVED)), (1, 0, 0));
 }
+
+#[test]
+fn a_dead_reservation_that_expired_does_not_keep_the_pool_full() {
+    let w = World::new();
+    pool_of_one(&w);
+    crate::spawn::reserve::insert(
+        &w.conn,
+        "worker+dead",
+        Some("pool-a"),
+        "s",
+        "gone",
+        T0 - 200,
+        60,
+    )
+    .unwrap();
+    start(&w.at(T0), &spec()).unwrap();
+}

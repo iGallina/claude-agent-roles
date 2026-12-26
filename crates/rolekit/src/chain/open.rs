@@ -191,6 +191,10 @@ pub(super) fn free(l: &Ledger, key: &str) -> Res<()> {
 
 /// Takes the step, its key and a pool slot, before anything starts.
 fn claim(l: &Ledger, s: &Spec, step: &Step, token: &str) -> Res<Claim> {
+    // `l.now` is the start of the tick, and earlier spawns may have run since: the reservation
+    // lives from now. The row of a dead process is dropped before the pool counts it.
+    let now = l.now.max(crate::clock::now_secs()?);
+    reserve::purge_expired(l.conn, now)?;
     let pool = match pool_now(l, s, cfg(s, step.kind)) {
         Err(e) if e.code == NONE => return Ok(Claim::Refused(e)),
         other => other?,
@@ -202,15 +206,7 @@ fn claim(l: &Ledger, s: &Spec, step: &Step, token: &str) -> Res<Claim> {
     let name = pool.as_ref().map(|p| p.name.as_str());
     let key = &step.role_key;
     free(l, key)?;
-    if !reserve::insert(
-        l.conn,
-        key,
-        name,
-        &s.scope,
-        token,
-        l.now,
-        reserve::ttl_secs(),
-    )? {
+    if !reserve::insert(l.conn, key, name, &s.scope, token, now, reserve::ttl_secs())? {
         return Err(refuse(
             "LSE-1",
             format!("{key} already has a spawn in progress. valid: rolekit status"),
