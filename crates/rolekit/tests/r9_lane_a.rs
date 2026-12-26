@@ -46,7 +46,7 @@ fn newest(b: &Box_) -> (i64, String) {
 }
 
 fn assert_names_its_row(id: i64, prompt: &str) {
-    let ack = format!("rolekit ack --id {id}\n");
+    let ack = format!("When the order is done, run:\nrolekit ack --id {id}\n");
     let at = prompt
         .find(&ack)
         .unwrap_or_else(|| panic!("no `{ack}` in\n{prompt}"));

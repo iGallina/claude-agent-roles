@@ -109,7 +109,7 @@ fn write_origin_brief(home: &Path, path: &str, origin: &str) -> Res<String> {
 /// finished order again.
 fn write_delegate_prompt(home: &Path, path: &str, row_id: i64) -> Res<String> {
     let line = crate::spawn::admit::FIXED_REPORT_LINE.as_bytes();
-    let ack = format!("rolekit ack --id {row_id}\n");
+    let ack = format!("When the order is done, run:\nrolekit ack --id {row_id}\n");
     let mut body = std::fs::read(path).map_err(|e| io(path, e))?;
     if body.ends_with(line) {
         body.truncate(body.len() - line.len());
