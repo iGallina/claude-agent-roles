@@ -103,6 +103,29 @@ impl W {
 }
 
 #[test]
+fn a_new_role_is_told_of_a_turn_that_started_after_its_lease() {
+    let w = W::new();
+    w.hold(DESK);
+    w.job(0);
+    let lead = w.hold(LEAD);
+    w.stop(&lead, "t1", 5, 0);
+    w.job(5);
+    let rows = w.rows();
+    assert_eq!(rows.len(), 1, "{rows:?}");
+}
+
+#[test]
+fn a_new_role_is_not_told_of_a_turn_that_started_before_its_lease() {
+    let w = W::new();
+    w.hold(DESK);
+    w.job(0);
+    let lead = w.hold(LEAD);
+    w.stop(&lead, "t0", 0, 0);
+    w.job(1);
+    assert!(w.rows().is_empty(), "{:?}", w.rows());
+}
+
+#[test]
 fn a_plain_stop_is_one_riding_report() {
     let w = W::new();
     let desk = w.hold(DESK);

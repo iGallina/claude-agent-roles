@@ -158,6 +158,8 @@ pub fn spawn_child_with_pool(
         return Ok(None);
     }
     let spec = child_spawn_spec(roster, parent, child, brief, pool.as_ref());
+    // The child gets its brief while it starts: its lease is bound from here.
+    let at = clock::now()?;
     let sid = runner.spawn_spec(&spec)?;
     let bound = leases::bind_in(
         conn,
@@ -168,7 +170,7 @@ pub fn spawn_child_with_pool(
             reply_to_role: Some(&parent.role_key),
             scope: &parent.scope,
         },
-        &clock::now()?,
+        &at,
     )
     .and_then(|_| match &pool {
         Some(p) => crate::pools::bind_pool(conn, child, &p.name, &parent.scope),

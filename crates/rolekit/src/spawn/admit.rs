@@ -828,6 +828,13 @@ fn commit_inner(
             scope: r.scope.clone(),
         },
     )?;
+    // Bound when the spawn began: the child got its brief before this commit, and the digest
+    // door tells a new role only of a turn that started after its lease.
+    conn.execute(
+        "UPDATE leases SET updated_at = ?2 WHERE role_key = ?1 AND state = 'active'",
+        rusqlite::params![r.role_key, r.now_str],
+    )
+    .or_else(|e| fail(ERR, format!("stamp of the lease failed: {e}")))?;
 
     let origin_json = r
         .origin

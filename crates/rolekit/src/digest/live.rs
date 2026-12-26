@@ -237,6 +237,10 @@ pub fn tick(home: &Path, runner: &dyn Runner, now: i64) -> Res<Vec<String>> {
 /// The stops of the coordinators under the digest role, before the rows are stored.
 fn door(run: &Run, home: &Path, under: &[stops::Under]) -> Res<()> {
     let dir = dir(home)?;
+    let first = std::fs::read_to_string(dir.join(WATCH))
+        .ok()
+        .and_then(|t| serde_json::from_str::<Watch>(&t).ok())
+        .is_none();
     let mut seen = read_watch(&dir);
     stops::look(
         &run.conn,
@@ -244,6 +248,7 @@ fn door(run: &Run, home: &Path, under: &[stops::Under]) -> Res<()> {
         &run.role,
         &mut seen.stops,
         under,
+        first,
         run.now as f64,
     )?;
     write_watch(&dir, &seen)

@@ -5,7 +5,7 @@ use super::watch::Turn;
 use crate::error::{ERR, Fail, Res};
 use crate::leases;
 use crate::ledger::{db, stall};
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::path::Path;
@@ -42,13 +42,16 @@ pub struct Under {
     pub background: u64,
 }
 
-/// One look. The first look at a role only records its turn. `desk` is the digest role.
+/// One look. `first`: no watch state can be read, so each turn is only recorded. A role that
+/// appears later is told of a turn that started after its lease was bound. `desk` is the digest
+/// role.
 pub(super) fn look(
     conn: &Connection,
     home: &Path,
     desk: &str,
     stops: &mut std::collections::BTreeMap<String, Stops>,
     under: &[Under],
+    first: bool,
     now: f64,
 ) -> Res<()> {
     for c in under {
@@ -62,7 +65,7 @@ pub(super) fn look(
         }
         if seen.turn != c.turn.id {
             seen.turn = c.turn.id.clone();
-            if !known {
+            if !known && (first || !after_lease(conn, &c.role, c.turn.started)?) {
                 continue;
             }
             let said: String = super::text::flat(&c.turn.said).chars().take(SAID).collect();
@@ -87,6 +90,21 @@ pub(super) fn look(
         }
     }
     Ok(())
+}
+
+/// Whether a turn that started at `started` began after the active lease of `role` was bound.
+fn after_lease(conn: &Connection, role: &str, started: f64) -> Res<bool> {
+    let bound: Option<String> = conn
+        .query_row(
+            "SELECT updated_at FROM leases WHERE role_key = ?1 AND state = 'active'",
+            [role],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(db)?;
+    Ok(bound
+        .and_then(|b| crate::clock::parse_rfc3339(&b))
+        .is_some_and(|b| started >= b as f64))
 }
 
 /// Queues the held line, unless the desk already heard from the role since the turn began. The line
