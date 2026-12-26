@@ -287,3 +287,47 @@ fn a_valid_model_answer_joins_and_a_bad_one_falls_back() {
     assert!(r.host.log.iter().any(|l| l.contains("fallback")));
     let _ = MIN;
 }
+
+#[test]
+fn an_answered_ask_closes_by_key_and_gets_no_second_call() {
+    let mut r = Rig::new();
+    r.add(Some("job"), "ask", "Which key?");
+    assert_eq!(r.tick().len(), 1);
+    let out = r.engine.close_by_key("worker-a", "answer", Some("job"), false);
+    assert_eq!(out.closed.len(), 1, "{out:?}");
+    assert!(r.after(61.0).is_empty());
+}
+
+#[test]
+fn a_task_less_ask_closes_by_its_row() {
+    let mut r = Rig::new();
+    let row = r.add(None, "ask", "Which key?");
+    assert_eq!(r.tick().len(), 1);
+    assert!(r.engine.close_by_row("nope", r.now).is_err());
+    let out = r.engine.close_by_row(&row, r.now).unwrap();
+    assert_eq!(out.closed.len(), 1, "{out:?}");
+    assert!(r.after(61.0).is_empty());
+}
+
+#[test]
+fn a_row_close_leaves_an_item_with_another_ask_not_printed() {
+    let mut r = Rig::new();
+    let first = r.add(Some("job"), "ask", "Which key?");
+    assert_eq!(r.tick().len(), 1);
+    let second = r.add(Some("job"), "ask", "Which door?");
+    let out = r.engine.close_by_row(&first, r.now).unwrap();
+    assert!(out.closed.is_empty(), "{out:?}");
+    assert_eq!(out.left_open.len(), 1, "{out:?}");
+    // The row not printed yet is the one answered: nothing else is lost.
+    let out = r.engine.close_by_row(&second, r.now).unwrap();
+    assert_eq!(out.closed.len(), 1, "{out:?}");
+}
+
+#[test]
+fn an_ask_answered_before_any_tick_is_not_sent() {
+    let mut r = Rig::new();
+    let row = r.add(None, "ask", "Which key?");
+    assert_eq!(r.engine.close_by_row(&row, r.now).unwrap().closed.len(), 1);
+    assert!(r.tick().is_empty());
+    assert!(r.engine.undelivered().is_empty());
+}

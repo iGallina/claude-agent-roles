@@ -1,5 +1,6 @@
 //! Still valid at delivery: an item closes by id or by key, an ask can wait for the owner, and a
 //! closed item is not rendered.
+use super::ASKS;
 use super::engine::Engine;
 use super::text::flat;
 use crate::error::{Fail, NONE, Res};
@@ -67,6 +68,38 @@ impl Engine {
         Ok(unseen)
     }
 
+    /// Closes the item of an answered row, for an ask that names no task. An item with an ask of
+    /// another row not printed yet stays open. A closed item stays as it is. Rows no tick has
+    /// grouped yet are grouped first, so an answer before the tick counts.
+    pub fn close_by_row(&mut self, row: &str, now: f64) -> Res<ByKey> {
+        self.prepare(now, None);
+        let item = self
+            .state
+            .items
+            .iter()
+            .find(|i| i.messages.iter().any(|m| m == row))
+            .ok_or_else(|| Fail {
+                code: NONE,
+                msg: format!("no item holds row {row}"),
+            })?;
+        let mut out = ByKey::default();
+        if item.closed {
+            return Ok(out);
+        }
+        let unprinted = item.messages.iter().skip(item.asks_from);
+        if unprinted.clone().any(|m| m != row) {
+            let asks = self.view(item).asks;
+            out.left_open
+                .extend(asks.into_iter().map(|a| (item.id.clone(), a.0)));
+            return Ok(out);
+        }
+        out.closed.push(item.id.clone());
+        for item in &mut self.state.items {
+            item.closed |= out.closed.contains(&item.id);
+        }
+        Ok(out)
+    }
+
     /// Marks asks as waiting for the owner: they get no second call.
     pub fn mark_waiting(&mut self, ids: &[String]) -> Res<()> {
         self.known(ids)?;
@@ -76,8 +109,8 @@ impl Engine {
         Ok(())
     }
 
-    /// An `answer` or `decision` from the coordinator to `target` closes the target's open blocked
-    /// and decision items of the same task. An item with an ask not printed yet stays open.
+    /// An `answer` or `decision` from the coordinator to `target` closes the target's open ask
+    /// items (`ASKS`) of the same task. An item with an ask not printed yet stays open.
     pub fn close_by_key(
         &mut self,
         target: &str,
@@ -96,7 +129,7 @@ impl Engine {
                 .iter()
                 .any(|m| self.row(m).is_some_and(|r| r.from == target));
             if item.closed
-                || !matches!(item.kind.as_str(), "blocked" | "decision")
+                || !ASKS.contains(&item.kind.as_str())
                 || task_key(Some(&item.task)) != want
                 || !from_target
             {
