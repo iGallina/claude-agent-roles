@@ -42,7 +42,7 @@ Select an adapter with `ROLEKIT_RUNNER=fake` (the default), `ROLEKIT_RUNNER=cli`
 
 ## Turn state
 
-`rolekit tick` and `rolekit deliver` first record the turn of each lease holder, from the `status` of one `paseo ls -g -a` (background agents too; archived rows are skipped): `running`, `idle` (also a turn that ended in `error`), `closed`, or `tool` while `paseo permit ls` shows an open permission prompt for that agent (some prompts stay open after the status is `idle`). The `waitingOn` count of an `ls` row (background work, awaited agents) does not make a holder busy. A row waits while its receiver's turn is open, and a child that goes idle with no report wakes its owner. An adapter that cannot tell returns nothing, and only the operator verb `state` sets the state.
+`rolekit tick` and `rolekit deliver` first record the turn of each lease holder, from the `status` of one `paseo ls -g -a` (background agents too; archived rows are skipped): `running`, `idle` (also a turn that ended in `error`), `closed`, or `tool` while `paseo permit ls` shows an open permission prompt for that agent (some prompts stay open after the status is `idle`). The `waitingOn` count of an `ls` row (background work, awaited agents) does not make a holder busy. It excuses an idle child from the `stopped-no-report` alarm for `wait_excuse` from the moment it went idle (`wake-table.json`, default `30m`). A row waits while its receiver's turn is open, and a child that goes idle with no report wakes its owner. An adapter that cannot tell returns nothing, and only the operator verb `state` sets the state.
 
 ## Setting `spawn command` (`paseo` adapter)
 

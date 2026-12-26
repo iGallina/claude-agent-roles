@@ -80,7 +80,8 @@ pub(crate) fn excused(l: &Ledger, table: &TimingTable, lease: &Lease, first: i64
     Ok(open_wait(l, &lease.role_key, first)?
         || row_on_its_way(l, table, lease)?
         || active_child(l, &lease.role_key)?
-        || open_chain(l, &lease.role_key)?)
+        || open_chain(l, &lease.role_key)?
+        || wake::waits_on_its_own(l, table, &lease.role_key)?)
 }
 
 /// An open `ask`, `blocked`, `decision` or `escalate` of the role. Only a newer `delegate` or

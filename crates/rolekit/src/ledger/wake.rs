@@ -48,6 +48,8 @@ pub struct TimingTable {
     pub burst_max: usize,
     /// A4: a turn that is busy for this many seconds holds no row any more.
     pub hold_max: i64,
+    /// W3: an idle holder that waits on something it started is excused for this many seconds.
+    pub wait_excuse: i64,
 }
 
 impl TimingTable {
@@ -124,10 +126,19 @@ impl TimingTable {
             )
             .map_err(|e| bad(format!("hold_max: {}", e.msg)))?,
         };
+        let wait_excuse = match v.get("wait_excuse") {
+            None => 30 * 60,
+            Some(x) => parse_duration(
+                x.as_str()
+                    .ok_or_else(|| bad("wait_excuse is not a duration".into()))?,
+            )
+            .map_err(|e| bad(format!("wait_excuse: {}", e.msg)))?,
+        };
         Ok(TimingTable {
             rows,
             burst_max,
             hold_max,
+            wait_excuse,
         })
     }
 
@@ -143,6 +154,9 @@ pub enum Busy {
     /// Waiting on a tool call: the turn is open.
     Tool,
     Idle,
+    /// Idle, with something it started still running (background work, an awaited agent). It is
+    /// recorded as `idle` plus a mark: it holds no row, and W3 excuses it for a limited time.
+    Waiting,
     Closed,
 }
 
@@ -151,7 +165,7 @@ impl Busy {
         match self {
             Busy::Running => "running",
             Busy::Tool => "tool",
-            Busy::Idle => "idle",
+            Busy::Idle | Busy::Waiting => "idle",
             Busy::Closed => "closed",
         }
     }
@@ -195,13 +209,20 @@ pub fn set_state_of(l: &Ledger, role: &str, state: Busy, generation: i64) -> Res
         .conn
         .execute(
             &format!(
-                "INSERT INTO agent_state (role_key, state, since, generation)
-                 SELECT ?1,?2,?3,?4 WHERE ?4 = {HOLDER}
+                "INSERT INTO agent_state (role_key, state, since, generation, waiting)
+                 SELECT ?1,?2,?3,?4,?5 WHERE ?4 = {HOLDER}
                  ON CONFLICT(role_key) DO UPDATE SET state = excluded.state, generation = excluded.generation,
+                   waiting = excluded.waiting,
                    since = CASE WHEN {same} THEN since ELSE excluded.since END,
                    hold_alarm_at = CASE WHEN {same} THEN hold_alarm_at END"
             ),
-            params![role, state.name(), l.now_text(), generation],
+            params![
+                role,
+                state.name(),
+                l.now_text(),
+                generation,
+                state == Busy::Waiting
+            ],
         )
         .map_err(db)?;
     Ok(written > 0)
@@ -239,6 +260,26 @@ pub fn state(l: &Ledger, role: &str) -> Res<Busy> {
 /// The recorded state of the role's holder, or `None` when the ledger never heard of its turn.
 pub fn recorded(l: &Ledger, role: &str) -> Res<Option<Busy>> {
     Ok(entry(l, role)?.map(|e| e.0))
+}
+
+/// Whether the role's holder is idle and waits on something it started, for less than
+/// `wait_excuse` since it went idle.
+pub(crate) fn waits_on_its_own(l: &Ledger, table: &TimingTable, role: &str) -> Res<bool> {
+    let since: Option<String> = l
+        .conn
+        .query_row(
+            &format!(
+                "SELECT since FROM agent_state
+                 WHERE role_key = ?1 AND waiting = 1 AND generation = {HOLDER}"
+            ),
+            [role],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(db)?;
+    Ok(since
+        .and_then(|s| clock::parse_rfc3339(&s))
+        .is_some_and(|s| l.now - s < table.wait_excuse))
 }
 
 /// The state, its start and whether the ceiling alarm was raised, of the role's holder.

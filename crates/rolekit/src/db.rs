@@ -33,6 +33,11 @@ pub const MIGRATIONS: &[(&str, &str)] = &[
         "ledger-stall",
         "ALTER TABLE leases ADD COLUMN rotated_from INTEGER; ALTER TABLE message_records ADD COLUMN first_at TEXT;",
     ),
+    // W3: an idle holder that waits on something it started (`Busy::Waiting`).
+    (
+        "ledger-waiting",
+        "ALTER TABLE agent_state ADD COLUMN waiting INTEGER NOT NULL DEFAULT 0;",
+    ),
     // D8: the SHA-256 of the operator token that `rolekit operator init` made for this home.
     (
         "operator",

@@ -14,5 +14,6 @@
     "notification": "now"
   },
   "burst_max": 3,
-  "hold_max": "2h"
+  "hold_max": "2h",
+  "wait_excuse": "30m"
 }

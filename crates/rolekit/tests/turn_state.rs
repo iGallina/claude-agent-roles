@@ -79,6 +79,15 @@ impl World {
         r
     }
 
+    fn tick_at(&self, secs: i64) {
+        let env = [
+            ("ROLEKIT_RUNNER", "paseo"),
+            ("ROLEKIT_PASEO_BIN", self.paseo.as_str()),
+        ];
+        let r = self.b.run_at(&common::at(secs), &["tick"], &env);
+        assert_eq!(r.code, 0, "{}{}", r.out, r.err);
+    }
+
     fn rows(&self, filter: &str) -> i64 {
         self.b
             .db()
@@ -240,5 +249,37 @@ fn a_background_holder_feeds_the_turn_state() {
     std::fs::rename(dir.join("agents.json"), dir.join("all.json")).unwrap();
     std::fs::write(dir.join("agents.json"), "[]").unwrap();
     w.run(&["tick"], None);
+    assert_eq!(w.rows("kind = 'stopped-no-report'"), 1);
+}
+
+/// W3: an idle child that waits on something it started is often woken by it. It is excused for
+/// `wait_excuse` (30 minutes), then it is stalled.
+#[test]
+fn an_idle_child_that_waits_on_its_own_work_is_excused_for_a_limited_time() {
+    let w = world();
+    let stopped = "kind = 'stopped-no-report'";
+    w.status("idle", "idle");
+    w.waits("a-child");
+    for secs in [0, 29 * 60] {
+        w.tick_at(secs);
+        assert_eq!(w.rows(stopped), 0, "at {secs} s");
+    }
+    w.tick_at(31 * 60);
+    assert_eq!(w.rows(stopped), 1);
+}
+
+#[test]
+fn a_home_table_sets_the_time_of_the_excuse() {
+    let w = world();
+    std::fs::write(
+        w.b.path().join("wake-table.json"),
+        r#"{"wait_excuse":"5m"}"#,
+    )
+    .unwrap();
+    w.status("idle", "idle");
+    w.waits("a-child");
+    w.tick_at(0);
+    assert_eq!(w.rows("kind = 'stopped-no-report'"), 0);
+    w.tick_at(6 * 60);
     assert_eq!(w.rows("kind = 'stopped-no-report'"), 1);
 }
