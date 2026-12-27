@@ -339,6 +339,23 @@ impl SqlMessages<'_> {
     }
 }
 
+/// The claim of a rotation, released when it drops. A release that fails leaves a claim that dies
+/// with this process.
+struct Held<'a> {
+    conn: &'a Connection,
+    claim: Option<crate::ledger::claim::Claim>,
+}
+
+impl RowHold for Held<'_> {}
+
+impl Drop for Held<'_> {
+    fn drop(&mut self) {
+        if let Some(claim) = self.claim.take() {
+            let _ = claim.release(self.conn);
+        }
+    }
+}
+
 impl MessageStore for SqlMessages<'_> {
     fn enqueue(&self, m: Message) -> Message {
         let scope: String = if m.scope.is_empty() {
@@ -392,6 +409,25 @@ impl MessageStore for SqlMessages<'_> {
             "to_role = ?1 AND status IN ('queued','delivered') ORDER BY id",
             &to_role,
         )
+    }
+
+    fn hold_rows(
+        &self,
+        role_key: &str,
+        generation: u64,
+        ids: &[u64],
+    ) -> Res<Box<dyn RowHold + '_>> {
+        let claim = crate::ledger::claim::reserve(
+            self.conn,
+            role_key,
+            generation as i64,
+            ids.iter().map(|&id| id as i64).collect(),
+            &self.now,
+        )?;
+        Ok(Box::new(Held {
+            conn: self.conn,
+            claim: Some(claim),
+        }))
     }
 
     fn mark_delivered(&self, m: &Message, to: &Lease) {

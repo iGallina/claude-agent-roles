@@ -15,12 +15,14 @@ struct Spy {
     sent: RefCell<Vec<(String, String, String)>>,
     during: RefCell<Option<Hook>>,
     fail: Cell<bool>,
+    /// The sends that pass before `during` runs.
+    skip: Cell<usize>,
     desk: RefCell<Option<std::rc::Weak<Desk>>>,
 }
 
 impl Runner for Spy {
     fn spawn(&self, _: &[String]) -> Res<String> {
-        unreachable!("the tests bind their holders")
+        Ok("s2".into()) // the replacement that a rotation starts
     }
     fn send(&self, id: &str, text: &str) -> Res<()> {
         self.send_with_id(id, text, "")
@@ -29,7 +31,8 @@ impl Runner for Spy {
         self.sent
             .borrow_mut()
             .push((id.into(), text.into(), delivery_id.into()));
-        let hook = self.during.borrow_mut().take();
+        let due = self.sent.borrow().len() > self.skip.get();
+        let hook = due.then(|| self.during.borrow_mut().take()).flatten();
         if let Some(hook) = hook {
             let desk = self.desk.borrow().as_ref().and_then(|d| d.upgrade());
             hook(&desk.expect("desk"));
@@ -255,4 +258,52 @@ fn a_dead_claim_is_sent_again_alone_with_its_delivery_id() {
     assert_eq!(d.sent()[1].2, first);
     assert!(!d.sent()[1].1.contains(&format!("rolekit row {c} ")));
     assert_eq!(deliver::deliver(&d.l()).unwrap().delivered, vec![c]);
+}
+
+/// Cold rotation sends the open rows itself, one by one: a `deliver` that overlaps it sends none.
+#[test]
+fn a_pass_during_a_rotation_repeats_no_row() {
+    use crate::lifecycle::observe::{FakeDone, FakeObserver, MemInputs};
+    use crate::wiring_lifecycle::{SqlLeases, SqlMessages};
+    let d = Desk::new();
+    d.bind("pm+x", "s1");
+    let rows = [d.row("pm+x"), d.row("pm+x"), d.row("pm+x")];
+    // The brief and the first row are out; the second row is under way.
+    d.spy.skip.set(2);
+    d.during(|d| {
+        let other = d.other();
+        assert!(
+            deliver::deliver(&d.on(&other))
+                .unwrap()
+                .delivered
+                .is_empty()
+        );
+    });
+    let now = "2026-01-31T12:00:00Z";
+    let roster = crate::state::Roster::load(d.dir.path()).unwrap();
+    let store = SqlLeases::new(&d.conn, &roster, now.into());
+    let msgs = SqlMessages {
+        conn: &d.conn,
+        now: now.into(),
+    };
+    let (inputs, obs, done) = (
+        MemInputs::new(),
+        FakeObserver::new(),
+        FakeDone(Default::default()),
+    );
+    let deps = crate::lifecycle::rotate::Deps {
+        leases: &store,
+        msgs: &msgs,
+        runner: &*d.spy,
+        obs: &obs,
+        notes: &inputs,
+        state: &inputs,
+        done: &done,
+    };
+    crate::lifecycle::rotate::rotate_cold(&deps, "pm+x", 1, true).unwrap();
+    assert_eq!(d.sent().len(), 4, "the brief and each row once");
+    assert!(rows.iter().all(|&r| d.status(r) == "delivered"));
+    // The claim is gone: the next row goes out.
+    let next = d.row("pm+x");
+    assert_eq!(deliver::deliver(&d.l()).unwrap().delivered, vec![next]);
 }

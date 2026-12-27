@@ -138,6 +138,14 @@ fn report(line: Option<String>) {
 /// `deliver`, and a failed brief archives the new session so the next `tick` raises the alarm.
 fn complete(d: &Deps, old: &Lease, session: &str, note: Option<&str>) -> Res<Lease> {
     let role_key = old.role_key.as_str();
+    // Claimed before the new lease is active, so that no `deliver` sends these rows meanwhile.
+    let generation = old.generation + 1;
+    let next = Lease {
+        generation,
+        ..old.clone()
+    };
+    let ids: Vec<u64> = open_rows(d, &next).iter().map(|m| m.id).collect();
+    let _held = d.msgs.hold_rows(role_key, generation, &ids)?;
     let new = match d.leases.finish_rotation(role_key, session) {
         Ok(n) => n,
         Err(e) => {

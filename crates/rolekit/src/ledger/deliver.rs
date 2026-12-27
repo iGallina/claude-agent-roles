@@ -289,7 +289,7 @@ fn run_set(
                 out.failed
                     .push(format!("row {}: adapter send failed: {}", m.id, e.msg));
             }
-            claim.release(l)?;
+            claim.release(l.conn)?;
             continue;
         }
         // Test-only fault (MSG-2): a crash after the adapter send, before the delivery commit.

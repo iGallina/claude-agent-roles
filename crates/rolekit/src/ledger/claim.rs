@@ -7,7 +7,7 @@ use super::{Ledger, db};
 use crate::error::{ERR, Res, fail};
 use crate::leases;
 use fs2::FileExt;
-use rusqlite::{OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, params};
 use sha2::{Digest, Sha256};
 use std::fs::File;
 use std::path::PathBuf;
@@ -34,14 +34,14 @@ impl Drop for Claim {
 }
 
 /// The folder of the token files, next to the store; `None` for a store in memory.
-fn folder(l: &Ledger) -> Option<PathBuf> {
-    let store = std::path::Path::new(l.conn.path().filter(|p| !p.is_empty())?);
+fn folder(conn: &Connection) -> Option<PathBuf> {
+    let store = std::path::Path::new(conn.path().filter(|p| !p.is_empty())?);
     Some(store.parent()?.join("deliver-claims"))
 }
 
 /// Makes the token file of this process and locks it.
-fn hold(l: &Ledger, token: &str) -> Res<Option<(File, PathBuf)>> {
-    let Some(dir) = folder(l) else {
+fn hold(conn: &Connection, token: &str) -> Res<Option<(File, PathBuf)>> {
+    let Some(dir) = folder(conn) else {
         return Ok(None);
     };
     let path = dir.join(token);
@@ -55,8 +55,8 @@ fn hold(l: &Ledger, token: &str) -> Res<Option<(File, PathBuf)>> {
 }
 
 /// Whether the process that wrote `token` still runs its delivery.
-fn alive(l: &Ledger, token: &str) -> bool {
-    let Some(path) = folder(l).map(|d| d.join(token)) else {
+fn alive(conn: &Connection, token: &str) -> bool {
+    let Some(path) = folder(conn).map(|d| d.join(token)) else {
         return false;
     };
     let Ok(f) = File::open(&path) else {
@@ -130,10 +130,8 @@ fn stored(l: &Ledger, role: &str) -> Res<Option<(i64, String, Vec<i64>)>> {
     }))
 }
 
-/// Claims the batch of `role` for the holder of `generation`. `None`: the holder changed (LSE-4),
-/// another pass is sending to it, or no row needs a delivery. A dead claim of the same generation
-/// goes first and alone, with its own rows.
-pub(crate) fn take(l: &Ledger, role: &str, generation: i64, ids: &[i64]) -> Res<Option<Claim>> {
+/// A claim of this process with its token file locked, not yet in the store.
+fn fresh_claim(conn: &Connection, role: &str, generation: i64) -> Res<Claim> {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let token = format!(
         "{}-{}-{}",
@@ -141,8 +139,8 @@ pub(crate) fn take(l: &Ledger, role: &str, generation: i64, ids: &[i64]) -> Res<
         std::time::UNIX_EPOCH.elapsed().map_or(0, |d| d.as_nanos()),
         NEXT.fetch_add(1, Ordering::Relaxed)
     );
-    let lock = hold(l, &token)?;
-    let mut claim = Claim {
+    let lock = hold(conn, &token)?;
+    Ok(Claim {
         role: role.to_string(),
         generation,
         token,
@@ -150,7 +148,40 @@ pub(crate) fn take(l: &Ledger, role: &str, generation: i64, ids: &[i64]) -> Res<
         rows: Vec::new(),
         session: String::new(),
         lock,
-    };
+    })
+}
+
+fn store(conn: &Connection, claim: &Claim, at: &str) -> Res<()> {
+    let set: Vec<String> = claim.set.iter().map(i64::to_string).collect();
+    conn.execute(
+        "INSERT OR REPLACE INTO delivery_claims (role_key, generation, token, row_ids, at) VALUES (?1,?2,?3,?4,?5)",
+        params![claim.role, claim.generation, claim.token, set.join(","), at],
+    )
+    .map_err(db)?;
+    Ok(())
+}
+
+/// The claim of a sender that owns the holder of `generation` before its lease is active: a cold
+/// rotation, which sends `ids` itself. It takes over any claim of the role: the old holder is
+/// gone. The caller releases it after its sends.
+pub(crate) fn reserve(
+    conn: &Connection,
+    role: &str,
+    generation: i64,
+    ids: Vec<i64>,
+    at: &str,
+) -> Res<Claim> {
+    let mut claim = fresh_claim(conn, role, generation)?;
+    claim.set = ids;
+    store(conn, &claim, at)?;
+    Ok(claim)
+}
+
+/// Claims the batch of `role` for the holder of `generation`. `None`: the holder changed (LSE-4),
+/// another pass is sending to it, or no row needs a delivery. A dead claim of the same generation
+/// goes first and alone, with its own rows.
+pub(crate) fn take(l: &Ledger, role: &str, generation: i64, ids: &[i64]) -> Res<Option<Claim>> {
+    let mut claim = fresh_claim(l.conn, role, generation)?;
     let taken = locked(l, || {
         let Some(lease) = leases::active(l.conn, role)? else {
             return Ok(false);
@@ -162,7 +193,7 @@ pub(crate) fn take(l: &Ledger, role: &str, generation: i64, ids: &[i64]) -> Res<
             .holder_session_id
             .expect("an active lease has a holder");
         if let Some((old, token, set)) = stored(l, role)? {
-            if alive(l, &token) {
+            if alive(l.conn, &token) {
                 return Ok(false);
             }
             if old == generation {
@@ -180,13 +211,7 @@ pub(crate) fn take(l: &Ledger, role: &str, generation: i64, ids: &[i64]) -> Res<
                 .map_err(db)?;
             return Ok(false);
         }
-        let set: Vec<String> = claim.set.iter().map(i64::to_string).collect();
-        l.conn
-            .execute(
-                "INSERT OR REPLACE INTO delivery_claims (role_key, generation, token, row_ids, at) VALUES (?1,?2,?3,?4,?5)",
-                params![role, generation, claim.token, set.join(","), l.now_text()],
-            )
-            .map_err(db)?;
+        store(l.conn, &claim, &l.now_text())?;
         Ok(true)
     })?;
     Ok(taken.then_some(claim))
@@ -212,13 +237,12 @@ impl Claim {
     }
 
     /// Drops the claim of a send that failed: the rows stay `queued`.
-    pub fn release(self, l: &Ledger) -> Res<()> {
-        l.conn
-            .execute(
-                "DELETE FROM delivery_claims WHERE role_key = ?1 AND token = ?2",
-                params![self.role, self.token],
-            )
-            .map_err(db)?;
+    pub fn release(self, conn: &Connection) -> Res<()> {
+        conn.execute(
+            "DELETE FROM delivery_claims WHERE role_key = ?1 AND token = ?2",
+            params![self.role, self.token],
+        )
+        .map_err(db)?;
         Ok(())
     }
 

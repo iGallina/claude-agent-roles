@@ -104,6 +104,10 @@ pub trait LeaseStore {
     fn retire(&self, role_key: &str, generation: u64) -> Res<Lease>;
 }
 
+/// See [`MessageStore::hold_rows`].
+pub trait RowHold {}
+impl RowHold for () {}
+
 /// Message table: only the steps lifecycle needs.
 pub trait MessageStore {
     fn enqueue(&self, m: Message) -> Message;
@@ -116,6 +120,17 @@ pub trait MessageStore {
     fn open_for(&self, to_role: &str) -> Vec<Message>;
     /// `delivered`, with a delivery record for the lease that now holds the role (`MSG-1`).
     fn mark_delivered(&self, m: &Message, to: &Lease);
+    /// Keeps `deliver` off `role_key` while the caller sends `ids` to the holder of `generation`,
+    /// until the returned value is dropped. A store with no `deliver` beside it holds nothing.
+    fn hold_rows(
+        &self,
+        role_key: &str,
+        generation: u64,
+        ids: &[u64],
+    ) -> Res<Box<dyn RowHold + '_>> {
+        let _ = (role_key, generation, ids);
+        Ok(Box::new(()))
+    }
     fn ack(&self, id: u64);
     /// A `DONE` report row from the role key at this generation exists (`LIF-8`).
     fn has_report_from(&self, from_role: &str, generation: u64) -> bool;
