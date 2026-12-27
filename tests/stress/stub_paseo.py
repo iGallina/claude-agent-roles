@@ -63,7 +63,8 @@ def main(argv):
     # Read at once: a stub whose rolekit is killed meanwhile is adopted by process 1.
     parent = os.getppid()
     d = os.environ["STUB_DIR"]
-    cfg = json.load(open(os.path.join(d, "config.json")))
+    with open(os.path.join(d, "config.json")) as f:
+        cfg = json.load(f)
     fault, lat = cfg.get("fault"), cfg.get("latency", {})
     if argv == ["--version"]:
         print("0.22.2")
@@ -129,6 +130,7 @@ def main(argv):
             agents.append({"id": new, "name": "child", "status": "idle", "labels": labels,
                            "workspace_labelled": True})
             save(d, agents)
+            append(d, "spawns.jsonl", {"agent": new, "role": labels.get("role")})
         print(json.dumps({"agentId": new}))
     elif verb in ("archive", "agent"):
         target = argv[2] if verb == "agent" else argv[-1]

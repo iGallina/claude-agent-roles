@@ -333,8 +333,9 @@ def day_at(a, scale):
 
 def all_errors(a):
     """Every listed agent in `error` for two simulated hours (a usage limit)."""
-    w = World(a, "errors", listed=20)
-    codes, into_error, alarms, waiting = [], 0, [], set()
+    w = World(a, "errors", listed=20, parent=ROLES[0])
+    transcripts(w, "limit")
+    codes, errors, into_error, alarms, waiting = [], [], 0, [], set()
     for i in range(24):
         w.now += 300
         w.status("error")
@@ -347,15 +348,24 @@ def all_errors(a):
         alarms += [line.split()[-1] for line in stdout.splitlines() if line.startswith("ALARM hold-ceiling ")]
         into_error += sum(r["state"] == "error" for r in w.receipts()[before:])
         if i % 4 == 3:
-            codes.append(w.run("tick")[0])
+            tick_code, _, stderr, _ = w.tick()
+            codes.append(tick_code)
+            errors.extend(stderr.splitlines())
     w.drain()
     reds = w.judge() + ([f"recover: {sum(c != 0 for c in codes)} calls exited non-zero"] if any(codes) else [])
+    spawns = stub.lines(w.stub, "spawns.jsonl")
+    archives = sum(m["verb"] == "archive" for m in stub.lines(w.stub, "mutations.jsonl"))
+    reds.extend(rotation_reds(spawns, 0))
+    if archives:
+        reds.append(f"rotated: {archives} archive calls during a usage limit")
+    if errors:
+        reds.append(f"stderr: {len(errors)} lines, first: {errors[0][:200]}")
     if into_error:
         reds.append(f"error: {into_error} rows were sent to a holder in error")
     if sorted(alarms) != sorted(waiting):
         reds.append(f"alarm: {sorted(alarms)} for the held roles {sorted(waiting)}")
-    changed = len(stub.lines(w.stub, "mutations.jsonl"))
-    return reds, f"{into_error} of {len(w.accepted)} rows were sent to a holder in error; {len(alarms)} hold alarms; {changed} calls changed an agent"
+    return reds, (f"{into_error} of {len(w.accepted)} rows sent to a holder in error; {len(alarms)} hold alarms; "
+                  f"{len(spawns)} run and {archives} archive calls")
 
 
 def child_in_error(a):
@@ -409,6 +419,11 @@ def transcripts(w, kind):
             f.write(json.dumps(ask) + "\n" + json.dumps(fail) + "\n")
 
 
+def rotation_reds(spawns, allowed):
+    by_role = collections.Counter(spawn["role"] for spawn in spawns)
+    return [f"rotated: {role} got {n} run calls" for role, n in by_role.items() if n > allowed]
+
+
 def parented_errors(a, kind):
     """11 parented holders and 2 spawned children in `error` for two simulated hours."""
     w = World(a, f"errors-{kind}", listed=20, parent=ROLES[0])
@@ -419,36 +434,35 @@ def parented_errors(a, kind):
     for i in range(2):
         w.must("spawn", "--role", f"task-worker+child{i}", "--brief", brief)
 
-    def calls(verb):
-        return stub.lines(w.stub, "calls.jsonl").count(verb)
-
     def archived():
-        # The stub keeps an archived agent live, so `tick` closes it again: count sessions, not calls.
-        return {m["agent"] for m in stub.lines(w.stub, "mutations.jsonl") if m["verb"] == "archive"}
+        return [m["agent"] for m in stub.lines(w.stub, "mutations.jsonl") if m["verb"] == "archive"]
 
-    runs, before, out, errors = calls("run"), archived(), [], []
+    run_start, archive_start = len(stub.lines(w.stub, "spawns.jsonl")), len(archived())
+    out, errors = [], []
     for _ in range(24):
         w.now += 300
         w.status("error")
         transcripts(w, kind)
-        code, stdout, stderr, _ = w.run("tick")
+        code, stdout, stderr, _ = w.tick()
         out += stdout.splitlines()
         errors += stderr.splitlines() + ([f"tick exited {code}"] if code else [])
-    with open(os.path.join(w.dir, "tick.stderr"), "w") as f:
-        f.write("\n".join(errors) + "\n")
     holders = w.store("SELECT role_key, max(generation) - min(generation), max(generation) FROM leases GROUP BY role_key")
-    runs, archives = calls("run") - runs, len(archived() - before)
+    spawns = stub.lines(w.stub, "spawns.jsonl")[run_start:]
+    archives = archived()[archive_start:]
+    retired = len(set(archives))
     allowed = 1 if kind == "other" else 0
     reds = [f"rotated: {k} got {n} replacements" for k, n, _ in holders if n > allowed]
-    if runs > allowed * len(holders) or archives > allowed * len(holders):
-        reds.append(f"calls: {runs} run and {archives} sessions archived for {len(holders)} holders")
+    reds.extend(rotation_reds(spawns, allowed))
+    if retired > allowed * len(holders):
+        reds.append(f"calls: {retired} sessions archived for {len(holders)} holders")
     for k, _, _ in holders:
         alarms = sum(line.startswith(f"ALARM {k} ") for line in out)
         if alarms != 1:
             reds.append(f"alarm: {k} had {alarms} alarms")
     if errors:
         reds.append(f"stderr: {len(errors)} lines, first: {errors[0][:200]}")
-    return reds, f"{len(holders)} holders, {runs} run, {archives} sessions archived, {sum(x.startswith('ALARM') for x in out)} alarms"
+    return reds, (f"{len(holders)} holders, {len(spawns)} run and {len(archives)} archive calls "
+                  f"({retired} sessions), {sum(x.startswith('ALARM') for x in out)} alarms")
 
 
 def logs_bound(a):

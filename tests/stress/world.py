@@ -136,6 +136,12 @@ class World:
             raise RuntimeError(f"setup call {args[:2]} exited {code}: {err.strip()[:300]}")
         return out
 
+    def tick(self):
+        result = self.run("tick")
+        with open(os.path.join(self.dir, "tick.stderr"), "a") as f:
+            f.write(result[2])
+        return result
+
     def ingest(self, sender, to, kind="notification", key=None, cut=None, payload=None):
         args = ["ingest", "--from-role", sender, "--to-role", to, "--kind", kind,
                 "--payload", payload or self.payload, "--generation", "1"]

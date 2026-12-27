@@ -6,6 +6,7 @@ import tempfile
 import unittest
 from unittest import mock
 
+import rolekit_stress
 import stub_paseo
 from oracle import judge
 from rolekit_stress import Refused, check_isolation
@@ -98,6 +99,19 @@ class StubSend(unittest.TestCase):
     def test_other_behaviour_is_red(self):
         for flags in (("--behavior", "interrupt"), ("--behavior", "steer"), ()):
             self.assertEqual([r.split(":")[0] for r in self.sent(*flags)], ["behavior"], flags)
+
+
+class Rotations(unittest.TestCase):
+    def test_two_runs_for_one_role_break_the_cap(self):
+        with tempfile.TemporaryDirectory() as d, mock.patch.dict(os.environ, {"STUB_DIR": d}):
+            stub_paseo.save(d, [{"id": "holder-b", "status": "idle"}])
+            with open(os.path.join(d, "config.json"), "w") as f:
+                json.dump({}, f)
+            for _ in range(2):
+                self.assertEqual(stub_paseo.main(["run", "--label", "role=holder-a"]), 0)
+            spawns = stub_paseo.lines(d, "spawns.jsonl")
+        self.assertEqual([s["role"] for s in spawns], ["holder-a", "holder-a"])
+        self.assertEqual(rolekit_stress.rotation_reds(spawns, 1), ["rotated: holder-a got 2 run calls"])
 
 
 if __name__ == "__main__":
