@@ -77,7 +77,11 @@ pub fn tick(d: &Deps, policy: &Policy) -> Res<TickReport> {
                 Failure::Other => Some("turn failed after one replacement, the owner decides"),
             };
             if let Some(why) = why {
-                if d.state.mark(key, generation, HELD) {
+                let first = d
+                    .leases
+                    .claim_held_alarm(key, generation)?
+                    .unwrap_or_else(|| d.state.mark(key, generation, HELD));
+                if first {
                     r.lines.push(format!("ALARM {key} held ({why})"));
                 }
                 continue;

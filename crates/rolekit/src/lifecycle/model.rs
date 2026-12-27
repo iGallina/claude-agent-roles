@@ -98,6 +98,10 @@ pub trait LeaseStore {
     fn take_error(&self) -> Res<()> {
         Ok(())
     }
+    /// Claim the hold alarm of a recorded error stretch. `None` means no stretch was recorded.
+    fn claim_held_alarm(&self, _role_key: &str, _generation: u64) -> Res<Option<bool>> {
+        Ok(None)
+    }
     /// Compare and swap `active` to `vacant`. `true` only for the caller that changed the row.
     fn set_vacant(&self, role_key: &str, generation: u64) -> bool;
     /// Compare and swap `active` to `retired` (the `archive` transition).

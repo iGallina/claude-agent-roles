@@ -281,7 +281,7 @@ pub fn state(l: &Ledger, role: &str) -> Res<Busy> {
 
 /// The recorded state of the role's holder, or `None` when the ledger never heard of its turn.
 pub fn recorded(l: &Ledger, role: &str) -> Res<Option<Busy>> {
-    Ok(entry(l, role)?.map(|e| e.0))
+    Ok(current_turn(l.conn, role)?.map(|turn| turn.state))
 }
 
 /// Whether the role's holder is idle and waits on something it started, for less than
@@ -307,36 +307,24 @@ pub(crate) fn waits_on_its_own(l: &Ledger, table: &TimingTable, role: &str) -> R
 /// An `error` holder gets its alarm after this long.
 const ERROR_ALARM_SECS: i64 = 60 * 60;
 
-/// The start of the error stretch of the role's holder and whether its alarm was raised; `None`
-/// for a holder whose last turn did not end in an error.
-fn error_stretch(conn: &rusqlite::Connection, role: &str) -> Res<Option<(String, bool)>> {
-    conn.query_row(
-        &format!(
-            "SELECT since, hold_alarm_at IS NOT NULL FROM agent_state
-             WHERE role_key = ?1 AND errored = 1 AND generation = {HOLDER}"
-        ),
-        [role],
-        |r| Ok((r.get(0)?, r.get(1)?)),
-    )
-    .optional()
-    .map_err(db)
-}
-
 /// Whether the holder's last turn ended in an error: nothing goes to it, however long it lasts.
 pub(crate) fn errored(conn: &rusqlite::Connection, role: &str) -> Res<bool> {
-    Ok(error_stretch(conn, role)?.is_some())
+    Ok(current_turn(conn, role)?.is_some_and(|turn| turn.errored))
 }
 
-/// The state, its start and whether the ceiling alarm was raised, of the role's holder.
-pub(crate) fn entry(l: &Ledger, role: &str) -> Res<Option<(Busy, String, bool)>> {
-    entry_of(l.conn, role)
+struct TurnState {
+    state: Busy,
+    since: String,
+    generation: i64,
+    errored: bool,
+    alarmed: bool,
 }
 
-fn entry_of(conn: &rusqlite::Connection, role: &str) -> Res<Option<(Busy, String, bool)>> {
+fn current_turn(conn: &rusqlite::Connection, role: &str) -> Res<Option<TurnState>> {
     Ok(conn
         .query_row(
             &format!(
-                "SELECT state, since, hold_alarm_at IS NOT NULL FROM agent_state
+                "SELECT state, since, generation, errored, hold_alarm_at IS NOT NULL FROM agent_state
                  WHERE role_key = ?1 AND generation = {HOLDER}"
             ),
             [role],
@@ -344,13 +332,64 @@ fn entry_of(conn: &rusqlite::Connection, role: &str) -> Res<Option<(Busy, String
                 Ok((
                     r.get::<_, String>(0)?,
                     r.get::<_, String>(1)?,
-                    r.get::<_, bool>(2)?,
+                    r.get::<_, i64>(2)?,
+                    r.get::<_, bool>(3)?,
+                    r.get::<_, bool>(4)?,
                 ))
             },
         )
         .optional()
         .map_err(db)?
-        .and_then(|(s, since, alarmed)| Busy::parse(&s).map(|b| (b, since, alarmed))))
+        .and_then(|(state, since, generation, errored, alarmed)| {
+            Busy::parse(&state).map(|state| TurnState {
+                state,
+                since,
+                generation,
+                errored,
+                alarmed,
+            })
+        }))
+}
+
+impl TurnState {
+    fn holds(&self, now: i64, table: &TimingTable) -> bool {
+        self.errored
+            || (self.state.is_busy()
+                && clock::parse_rfc3339(&self.since).is_some_and(|s| now - s < table.hold_max))
+    }
+
+    fn claim_alarm(&self, conn: &rusqlite::Connection, role: &str, now: &str) -> Res<bool> {
+        if self.alarmed {
+            return Ok(false);
+        }
+        let changed = conn
+            .execute(
+                &format!(
+                    "UPDATE agent_state SET hold_alarm_at = ?2
+                     WHERE role_key = ?1 AND generation = ?3 AND generation = {HOLDER}
+                       AND since = ?4 AND errored = ?5 AND hold_alarm_at IS NULL
+                       AND (errored = 1 OR state IN ('running','tool'))"
+                ),
+                params![role, now, self.generation, self.since, self.errored],
+            )
+            .map_err(db)?;
+        Ok(changed == 1)
+    }
+}
+
+/// Lifecycle and delivery claim the same mark for an error stretch.
+pub(crate) fn claim_held_alarm(
+    conn: &rusqlite::Connection,
+    role: &str,
+    generation: i64,
+    now: &str,
+) -> Res<Option<bool>> {
+    let Some(turn) = current_turn(conn, role)?.filter(|turn| turn.errored) else {
+        return Ok(None);
+    };
+    Ok(Some(
+        turn.generation == generation && turn.claim_alarm(conn, role, now)?,
+    ))
 }
 
 /// A4: whether the holder's turn holds rows now. A busy stretch past `hold_max` holds nothing; an
@@ -366,36 +405,20 @@ pub(crate) fn holds_at(
     table: &TimingTable,
     role: &str,
 ) -> Res<bool> {
-    if errored(conn, role)? {
-        return Ok(true);
-    }
-    Ok(entry_of(conn, role)?.is_some_and(|(b, since, _)| {
-        b.is_busy() && clock::parse_rfc3339(&since).is_some_and(|s| now - s < table.hold_max)
-    }))
+    Ok(current_turn(conn, role)?.is_some_and(|turn| turn.holds(now, table)))
 }
 
-/// The one alarm of a busy stretch that reached the ceiling: `true` the first time only.
+/// The one alarm of a busy or error stretch that reached the ceiling.
 pub(crate) fn ceiling_alarm(l: &Ledger, table: &TimingTable, role: &str) -> Res<bool> {
-    if let Some((since, alarmed)) = error_stretch(l.conn, role)? {
-        let due = clock::parse_rfc3339(&since).is_some_and(|s| l.now - s >= ERROR_ALARM_SECS);
-        if alarmed || !due {
-            return Ok(false);
-        }
+    let Some(turn) = current_turn(l.conn, role)? else {
+        return Ok(false);
+    };
+    let due = if turn.errored {
+        clock::parse_rfc3339(&turn.since).is_some_and(|s| l.now - s >= ERROR_ALARM_SECS)
     } else {
-        let Some((b, _, false)) = entry(l, role)? else {
-            return Ok(false);
-        };
-        if !b.is_busy() || holds(l, table, role)? {
-            return Ok(false);
-        }
-    }
-    l.conn
-        .execute(
-            "UPDATE agent_state SET hold_alarm_at = ?2 WHERE role_key = ?1",
-            params![role, l.now_text()],
-        )
-        .map_err(db)?;
-    Ok(true)
+        turn.state.is_busy() && !turn.holds(l.now, table)
+    };
+    Ok(due && turn.claim_alarm(l.conn, role, &l.now_text())?)
 }
 
 /// A1: the row answers an ask (or a blocked) that its target sent: the target awaits it. The link

@@ -143,6 +143,10 @@ impl SqlLeases<'_> {
 }
 
 impl LeaseStore for SqlLeases<'_> {
+    fn claim_held_alarm(&self, role_key: &str, generation: u64) -> Res<Option<bool>> {
+        crate::ledger::wake::claim_held_alarm(self.conn, role_key, generation as i64, &self.now)
+    }
+
     fn bind(&self, b: Bind) -> Res<Lease> {
         self.tx(|| {
             let top = self.current(&b.role_key);
