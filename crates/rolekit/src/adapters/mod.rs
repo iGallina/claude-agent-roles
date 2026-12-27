@@ -154,6 +154,10 @@ pub enum Obs {
 
 pub trait Adapter {
     fn capabilities(&self) -> Capabilities;
+    /// The untested runner version explicitly allowed by the operator, when one is in use.
+    fn untested_version(&self) -> Option<&str> {
+        None
+    }
     /// Start a session. The adapter sets `ROLEKIT_SESSION` to the new id in its environment.
     fn spawn(&self, spec: &SpawnSpec) -> Res<String>;
     fn send(&self, id: &str, text: &str) -> Res<()>;

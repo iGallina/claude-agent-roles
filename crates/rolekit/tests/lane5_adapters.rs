@@ -809,9 +809,9 @@ fn adp1_an_untested_version_is_refused_and_names_the_nearest_tested_one() {
     let base = paseo::fixture("0.22.2", "observations.json").unwrap();
     for (reported, nearest) in [
         ("0.19.0", "0.18.2"),
-        ("0.22.20", "0.22.2"),
-        ("0.23.0", "0.22.2"),
-        ("1.0.0", "0.22.2"),
+        ("0.22.20", "0.22.4"),
+        ("0.23.0", "0.22.4"),
+        ("1.0.0", "0.22.4"),
         ("0.1.0", "0.18.2"),
     ] {
         let text = base.replace(
@@ -859,8 +859,7 @@ fn adp1_shell_daemon_accepts_paseo_0_22_2_and_reads_its_recorded_ls() {
 
 // ---- Issue 31: inspect keys, send behavior, event source ----
 
-/// A stand-in `paseo`: `--version` prints 0.22.2, `ls` prints the file `ls.json`, `inspect`
-/// prints `inspect.json`, and every call is appended to `calls.log` (one line each).
+/// A stand-in `paseo` that serves recorded responses and appends each call to `calls.log`.
 fn stand_in(dir: &Path) -> String {
     let bin = dir.join("paseo");
     fs::write(
@@ -868,10 +867,11 @@ fn stand_in(dir: &Path) -> String {
         format!(
             "#!/bin/sh\necho \"$@\" >> '{d}/calls.log'\n\
              case \"$1\" in\n\
-             --version) echo 0.22.2;;\n\
-             ls) cat '{d}/ls.json';;\n\
+             --version) cat '{d}/version.txt' 2>/dev/null || echo 0.22.2;;\n\
+             ls) case \" $* \" in *' -a '*) cat '{d}/ls-all.json' 2>/dev/null || cat '{d}/ls.json';; *) cat '{d}/ls.json';; esac;;\n\
              permit) cat '{d}/permits.json' 2>/dev/null || echo '[]';;\n\
              inspect) cat '{d}/inspect.json';;\n\
+             logs) cat '{d}/logs.json';;\n\
              *) echo ok;;\nesac\n",
             d = dir.display()
         ),
@@ -879,6 +879,48 @@ fn stand_in(dir: &Path) -> String {
     .unwrap();
     fs::set_permissions(&bin, fs::Permissions::from_mode(0o755)).unwrap();
     bin.to_str().unwrap().to_string()
+}
+
+#[test]
+fn adp1_shell_wire_conforms_to_recorded_paseo_versions() {
+    use rolekit::ledger::wake::Busy;
+    for (version, last_text) in [
+        (
+            "0.22.2",
+            "Details at https://example.test/page?id=7 and the build passed.",
+        ),
+        ("0.22.4", "OK"),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        for name in [
+            "version.txt",
+            "ls.json",
+            "ls-all.json",
+            "inspect.json",
+            "logs.json",
+        ] {
+            let response = paseo::fixture(version, name)
+                .unwrap_or_else(|| panic!("{version} is missing {name}"));
+            fs::write(dir.path().join(name), response).unwrap();
+        }
+        let daemon = ShellDaemon::new(&stand_in(dir.path()));
+        assert_eq!(daemon.version().unwrap(), version);
+        let listed = daemon.agents().unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].id, "session-alpha-01");
+        assert_eq!(
+            daemon.turn_states().unwrap(),
+            [("session-alpha-01".into(), Busy::Idle)],
+            "{version}: an archived agent in ls -a holds no turn"
+        );
+        let live = daemon.inspect("session-alpha-01").unwrap();
+        assert_eq!(live.state, Agent::Live);
+        assert!(live.turn_healthy);
+        let ends = daemon.turn_ends(0, &|_| true).unwrap();
+        assert_eq!(ends.len(), 1);
+        assert_eq!(ends[0].session, "session-alpha-01");
+        assert_eq!(ends[0].text, last_text);
+    }
 }
 
 fn ls_row(id: &str, session: &str, status: &str, waiting: u32) -> String {

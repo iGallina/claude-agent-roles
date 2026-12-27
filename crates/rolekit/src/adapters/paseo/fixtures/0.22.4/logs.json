@@ -1,0 +1,10 @@
+{
+  "agentId": "agent-alpha-01",
+  "items": [
+    {
+      "type": "assistant_message",
+      "text": "OK",
+      "messageId": "msg-alpha-01"
+    }
+  ]
+}

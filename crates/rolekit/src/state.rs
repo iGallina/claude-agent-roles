@@ -173,6 +173,9 @@ pub struct Roster {
     /// A door table kept inside the roster (F-47): `door.rs` reads it; the roster only admits the key (N-07).
     #[serde(default)]
     pub door_table: Option<serde_json::Value>,
+    /// Exact Paseo version to allow without a conformance fixture, for example `"0.22.9"`.
+    #[serde(default)]
+    pub allow_untested_paseo_version: Option<String>,
 }
 
 /// The built-in preset: an owner-facing role, a worker and a researcher.

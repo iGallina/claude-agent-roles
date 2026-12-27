@@ -19,18 +19,18 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-/// Every `paseo` CLI version this adapter accepts. A version is listed only with a recorded
-/// fixture set under `fixtures/<version>/` (`ADP-1`). Add one with the steps in
+/// Every `paseo` CLI version this adapter accepts by default. A version is listed only with a
+/// recorded fixture set under `fixtures/<version>/` (`ADP-1`). Add one with the steps in
 /// `docs/adapter-guide.md`.
-pub const TESTED_RUNNERS: &[&str] = &["0.18.2", "0.22.2"];
-/// The newest tested version. `doctor` prints it, and the fixture replay is recorded against it.
-pub const PINNED_RUNNER: &str = "0.22.2";
+pub const TESTED_RUNNERS: &[&str] = &["0.18.2", "0.22.2", "0.22.4"];
+/// The newest tested version, printed by `doctor`.
+pub const PINNED_RUNNER: &str = TESTED_RUNNERS[TESTED_RUNNERS.len() - 1];
 /// A permission prompt older than this many seconds becomes one `BLOCKED` row (`PRE-2`).
 pub const PROMPT_LIMIT_SECS: u64 = 600;
 /// The replay fixture of the first tested version.
 pub const FIXTURE: &str = include_str!("fixtures/0.18.2/observations.json");
 
-/// One recorded file of a tested version: `observations.json`, and for 0.22.2 also `version.txt`,
+/// One recorded file of a version: `observations.json`, and for 0.22.x also `version.txt`,
 /// `ls.json`, `ls-all.json`, `inspect.json` and `logs.json`. `None` for a version or file with no
 /// record.
 pub fn fixture(version: &str, name: &str) -> Option<&'static str> {
@@ -42,6 +42,12 @@ pub fn fixture(version: &str, name: &str) -> Option<&'static str> {
         ("0.22.2", "ls-all.json") => include_str!("fixtures/0.22.2/ls-all.json"),
         ("0.22.2", "inspect.json") => include_str!("fixtures/0.22.2/inspect.json"),
         ("0.22.2", "logs.json") => include_str!("fixtures/0.22.2/logs.json"),
+        ("0.22.4", "observations.json") => include_str!("fixtures/0.22.4/observations.json"),
+        ("0.22.4", "version.txt") => include_str!("fixtures/0.22.4/version.txt"),
+        ("0.22.4", "ls.json") => include_str!("fixtures/0.22.4/ls.json"),
+        ("0.22.4", "ls-all.json") => include_str!("fixtures/0.22.4/ls-all.json"),
+        ("0.22.4", "inspect.json") => include_str!("fixtures/0.22.4/inspect.json"),
+        ("0.22.4", "logs.json") => include_str!("fixtures/0.22.4/logs.json"),
         _ => return None,
     })
 }
@@ -49,13 +55,16 @@ pub fn fixture(version: &str, name: &str) -> Option<&'static str> {
 fn version_key(v: &str) -> Option<(u64, u64, u64)> {
     let mut parts = v.trim().trim_start_matches('v').split('.');
     let mut next = || parts.next()?.parse::<u64>().ok();
-    Some((next()?, next()?, next()?))
+    let key = (next()?, next()?, next()?);
+    parts.next().is_none().then_some(key)
 }
 
 /// The tested version nearest to `reported`, for the `ADP-1` refusal text. A text that is not a
 /// version gives the newest tested one.
 pub fn nearest_tested(reported: &str) -> &'static str {
-    let flat = |(a, b, c): (u64, u64, u64)| a * 1_000_000 + b * 1_000 + c;
+    let flat = |(a, b, c): (u64, u64, u64)| {
+        u128::from(a) * 1_000_000 + u128::from(b) * 1_000 + u128::from(c)
+    };
     let newest = TESTED_RUNNERS[TESTED_RUNNERS.len() - 1];
     let Some(want) = reported.split_whitespace().find_map(version_key).map(flat) else {
         return newest;
@@ -63,7 +72,7 @@ pub fn nearest_tested(reported: &str) -> &'static str {
     TESTED_RUNNERS
         .iter()
         .copied()
-        .min_by_key(|t| version_key(t).map(flat).unwrap_or(u64::MAX).abs_diff(want))
+        .min_by_key(|t| version_key(t).map(flat).unwrap_or(u128::MAX).abs_diff(want))
         .unwrap_or(newest)
 }
 
@@ -1289,6 +1298,15 @@ fn extract_last_assistant_text(raw: &str) -> Option<String> {
         if let Some(arr) = v.as_array() {
             return arr.iter().rev().find_map(entry_assistant_text);
         }
+        if let Some(items) = v.get("items").and_then(|x| x.as_array()) {
+            return items
+                .iter()
+                .rev()
+                .filter(|item| {
+                    item.get("type").and_then(|t| t.as_str()) == Some("assistant_message")
+                })
+                .find_map(entry_assistant_text);
+        }
         for key in ["entries", "events", "logs", "messages"] {
             if let Some(arr) = v.get(key).and_then(|x| x.as_array()) {
                 return arr.iter().rev().find_map(entry_assistant_text);
@@ -1404,6 +1422,7 @@ pub struct PaseoAdapter<D: Daemon> {
     daemon: D,
     leases: Mutex<BTreeMap<String, LeaseRef>>,
     home: Option<PathBuf>,
+    untested_version: Option<String>,
     delivered_ids: Mutex<BTreeMap<String, Vec<String>>>,
 }
 
@@ -1413,8 +1432,8 @@ impl<D: Daemon> PaseoAdapter<D> {
         Self::build(daemon, leases, None)
     }
 
-    /// Like `new`, backed by a `rolekit` home directory so the retired-session guard checks SQLite
-    /// leases across processes (F-71).
+    /// Backed by a `rolekit` home directory for the retired-session guard and the roster's
+    /// explicit version opt-in.
     pub fn with_home(
         daemon: D,
         leases: BTreeMap<String, LeaseRef>,
@@ -1429,22 +1448,38 @@ impl<D: Daemon> PaseoAdapter<D> {
         home: Option<PathBuf>,
     ) -> Res<PaseoAdapter<D>> {
         let v = daemon.version()?;
-        if !version_matches(&v) {
-            return refuse_why(
-                "ADP-1",
-                format!(
-                    "paseo {} found, tested versions are {}; nearest tested version {}",
-                    v.trim(),
-                    TESTED_RUNNERS.join(", "),
-                    nearest_tested(&v)
-                ),
-                "ROLEKIT_RUNNER=fake rolekit doctor",
-            );
-        }
+        let untested_version = if version_matches(&v) {
+            None
+        } else {
+            let allowed = home
+                .as_deref()
+                .map(crate::state::Roster::load)
+                .transpose()?
+                .and_then(|roster| roster.allow_untested_paseo_version)
+                .filter(|expected| {
+                    version_key(expected).is_some()
+                        && v.split_whitespace()
+                            .any(|token| token.trim_start_matches('v') == expected)
+                });
+            let Some(version) = allowed else {
+                return refuse_why(
+                    "ADP-1",
+                    format!(
+                        "paseo {} found, tested versions are {}; nearest tested version {}",
+                        v.trim(),
+                        TESTED_RUNNERS.join(", "),
+                        nearest_tested(&v)
+                    ),
+                    "use a tested version or set allow_untested_paseo_version in roster.json",
+                );
+            };
+            Some(version)
+        };
         Ok(PaseoAdapter {
             daemon,
             leases: Mutex::new(leases),
             home,
+            untested_version,
             delivered_ids: Mutex::new(BTreeMap::new()),
         })
     }
@@ -1546,6 +1581,10 @@ impl<D: Daemon> PaseoAdapter<D> {
 }
 
 impl<D: Daemon> Adapter for PaseoAdapter<D> {
+    fn untested_version(&self) -> Option<&str> {
+        self.untested_version.as_deref()
+    }
+
     fn capabilities(&self) -> Capabilities {
         capabilities()
     }

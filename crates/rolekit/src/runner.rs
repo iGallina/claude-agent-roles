@@ -90,6 +90,9 @@ pub trait Runner {
     fn capabilities(&self) -> Capabilities {
         crate::adapters::Adapter::capabilities(&crate::adapters::FakeAdapter::new())
     }
+    fn untested_version(&self) -> Option<&str> {
+        None
+    }
 }
 
 fn default_true() -> bool {
@@ -620,6 +623,10 @@ impl<A: crate::adapters::Adapter> Runner for AdapterRunner<A> {
 
     fn capabilities(&self) -> Capabilities {
         self.inner.capabilities()
+    }
+
+    fn untested_version(&self) -> Option<&str> {
+        self.inner.untested_version()
     }
 
     fn turn_states(&self) -> Res<Vec<(String, Busy)>> {
